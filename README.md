@@ -124,6 +124,19 @@ tl-mltl evaluates tl-syntax formulas over traces. tl-rewrite and filament-mltl b
   <img alt="The TL crates. tl-syntax defines the formula graph, profiles and signal catalog, and tl-parse, tl-oracle, tl-mltl, tl-rewrite and filament-mltl all depend on it. tl-rewrite depends on tl-mltl. filament-mltl depends on tl-mltl and filament-observation, and is the single bridge to Filament. Dashed lines are development-only: tl-mltl and tl-rewrite test against tl-oracle, and tl-rewrite tests against tl-parse." src="docs/images/tl-stack-light.svg">
 </picture>
 
+## Sharing types across Git dependencies
+
+Before the alpha cut, pin Agent IX Git dependencies to full commit revisions
+from `main`. Package-manager pins are also allowed where published. At the cut,
+per-crate tags become the supported dependency form. Existing tags remain; check
+the latest tag before choosing a version.
+
+When your program uses a type directly and through another Git dependency, use
+the same Git URL and full revision for that dependency in both places. Cargo
+treats a `tag` and a `rev` as different sources, even when both point to the
+same commit. The current parser dependency uses `tl-syntax` revision
+`9f7b1c868df605cb6e885291db95a948cd08829c`.
+
 ## Building and testing
 
 ```sh
