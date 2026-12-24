@@ -12,7 +12,7 @@ cargo-fuzz = true
 libfuzzer-sys = "0.4"
 arbitrary = "1"
 serde_json = "=1.0.157"
-tl-oracle = { version = "=0.1.0", git = "https://github.com/agent-ix/tl-oracle.git", tag = "v0.1.0" }
+tl-oracle = { version = "=0.1.1", git = "https://github.com/agent-ix/tl-oracle.git", rev = "f3973328c072121dd1371d4d99c417ddc1c86f6f" }
 sha2 = "=0.10.9"
 tl-mltl = { path = "..", features = ["infinite-trace"] }
 tl-syntax = { version = "=0.4.0", git = "https://github.com/agent-ix/tl-syntax.git", rev = "9f7b1c868df605cb6e885291db95a948cd08829c", default-features = false, features = ["alloc", "serde"] }
