@@ -197,7 +197,7 @@ fn cli_non_utf8_and_malformed_stdin_are_refused_at_parse() {
     let non_utf8 = run_stdin_bytes(b"{\"schemaVersion\":\"\xff\"}");
     assert_refused(
         &non_utf8,
-        "parse request: invalid unicode code point at line 1 column 20",
+        "parse request: invalid unicode code point at line 1 column 19",
     );
 
     // Bytes that are not JSON at all.
