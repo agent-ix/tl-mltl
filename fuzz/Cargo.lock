@@ -275,7 +275,7 @@ dependencies = [
  "sha2",
  "tl-mltl",
  "tl-oracle",
- "tl-syntax 0.4.0 (git+https://github.com/agent-ix/tl-syntax.git?tag=v0.4.0)",
+ "tl-syntax 0.4.0 (git+https://github.com/agent-ix/tl-syntax.git?rev=9f7b1c868df605cb6e885291db95a948cd08829c)",
 ]
 
 [[package]]
