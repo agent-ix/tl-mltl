@@ -403,26 +403,16 @@ dependencies = [
  "sha2",
  "tempfile",
  "tl-oracle",
- "tl-syntax 0.4.0 (git+https://github.com/agent-ix/tl-syntax.git?rev=9f7b1c868df605cb6e885291db95a948cd08829c)",
+ "tl-syntax",
 ]
 
 [[package]]
 name = "tl-oracle"
 version = "0.1.1"
-source = "git+https://github.com/agent-ix/tl-oracle.git?tag=v0.1.1#15253a3da9003eb34faaf4884fd7d7f5acf7da5c"
+source = "git+https://github.com/agent-ix/tl-oracle.git?rev=f3973328c072121dd1371d4d99c417ddc1c86f6f#f3973328c072121dd1371d4d99c417ddc1c86f6f"
 dependencies = [
  "thiserror",
- "tl-syntax 0.4.0 (git+https://github.com/agent-ix/tl-syntax.git?tag=v0.4.0)",
-]
-
-[[package]]
-name = "tl-syntax"
-version = "0.4.0"
-source = "git+https://github.com/agent-ix/tl-syntax.git?tag=v0.4.0#9607722f24ac1978b5e0e0ceeb0cb2a828e10177"
-dependencies = [
- "serde",
- "serde_json",
- "sha2",
+ "tl-syntax",
 ]
 
 [[package]]
