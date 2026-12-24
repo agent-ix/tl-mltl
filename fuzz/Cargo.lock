@@ -185,9 +185,9 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
-version = "1.0.151"
+version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c841b55ecdae098c80dcae9cf767f6f8a0c2cdb3416bbef72181df4d0fe73f14"
+checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
  "itoa",
  "memchr",
@@ -262,7 +262,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
- "tl-syntax",
+ "tl-syntax 0.4.0 (git+https://github.com/agent-ix/tl-syntax.git?rev=9f7b1c868df605cb6e885291db95a948cd08829c)",
 ]
 
 [[package]]
@@ -275,7 +275,7 @@ dependencies = [
  "sha2",
  "tl-mltl",
  "tl-oracle",
- "tl-syntax",
+ "tl-syntax 0.4.0 (git+https://github.com/agent-ix/tl-syntax.git?tag=v0.4.0)",
 ]
 
 [[package]]
@@ -284,13 +284,23 @@ version = "0.1.0"
 source = "git+https://github.com/agent-ix/tl-oracle.git?tag=v0.1.0#c71d7410f9434675f30030036df742672254bec9"
 dependencies = [
  "thiserror",
- "tl-syntax",
+ "tl-syntax 0.4.0 (git+https://github.com/agent-ix/tl-syntax.git?tag=v0.4.0)",
 ]
 
 [[package]]
 name = "tl-syntax"
 version = "0.4.0"
 source = "git+https://github.com/agent-ix/tl-syntax.git?tag=v0.4.0#9607722f24ac1978b5e0e0ceeb0cb2a828e10177"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
+name = "tl-syntax"
+version = "0.4.0"
+source = "git+https://github.com/agent-ix/tl-syntax.git?rev=9f7b1c868df605cb6e885291db95a948cd08829c#9f7b1c868df605cb6e885291db95a948cd08829c"
 dependencies = [
  "serde",
  "serde_json",
