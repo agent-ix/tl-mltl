@@ -82,10 +82,12 @@ help:
 .PHONY: fmt
 fmt:
 	$(CARGO) fmt --all
+	$(CARGO) fmt --manifest-path fuzz/Cargo.toml --all
 
 .PHONY: fmt-check
 fmt-check:
 	$(CARGO) fmt --all -- --check
+	$(CARGO) fmt --manifest-path fuzz/Cargo.toml --all -- --check
 	$(CI_GUARD) record fmt-check
 
 .PHONY: lint
