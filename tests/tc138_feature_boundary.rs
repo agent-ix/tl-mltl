@@ -143,7 +143,7 @@ infinite-trace = ["tl-mltl/infinite-trace"]
 [dependencies]
 tl-mltl = {{ path = {owner}, default-features = false }}
 tl-syntax = {{ version = "=0.4.0", git = "https://github.com/agent-ix/tl-syntax.git", rev = "{syntax_rev}", features = ["alloc", "serde"] }}
-serde_json = "=1.0.151"
+serde_json = "=1.0.157"
 "#)).unwrap();
     fs::write(root.join("src/main.rs"), CONSUMER).unwrap();
     let (off_features, off_packages) = resolved_features(&manifest, &[]);
