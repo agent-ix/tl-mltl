@@ -1335,8 +1335,13 @@ fn evaluation_rows(
         let candidate_span = settle_rows
             .checked_add(loop_length)
             .ok_or(DiscreteEvaluationError::CountOverflow)?;
-        let extra = settle_rows
-            .checked_add(candidate_span)
+        let nested_windows = u64::try_from(property.plan.graph.nodes().len())
+            .map_err(|_| DiscreteEvaluationError::CountOverflow)?
+            .checked_add(1)
+            .ok_or(DiscreteEvaluationError::CountOverflow)?;
+        let extra = candidate_span
+            .checked_mul(nested_windows)
+            .and_then(|value| value.checked_add(settle_rows))
             .and_then(|value| value.checked_add(lookahead))
             .ok_or(DiscreteEvaluationError::CountOverflow)?;
         future = extra;

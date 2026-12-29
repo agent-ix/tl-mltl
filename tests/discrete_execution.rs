@@ -610,6 +610,128 @@ fn fairness_future_lookahead_does_not_accept_vacuous_tail_truth() {
     );
 }
 
+#[cfg(feature = "infinite-trace")]
+// Trace: FR-044-AC-5, TC-205
+#[test]
+fn nested_unbounded_future_does_not_reach_a_vacuous_tail() {
+    let nodes = [
+        DiscreteNode {
+            occurrence_index: 0,
+            subformula: PreparedSubformulaIdentity::new(1271),
+            kind: DiscreteNodeKind::False,
+        },
+        DiscreteNode {
+            occurrence_index: 1,
+            subformula: PreparedSubformulaIdentity::new(1272),
+            kind: DiscreteNodeKind::Globally {
+                interval: DiscreteInterval {
+                    start: 1,
+                    end: Some(1),
+                },
+                operand: 0,
+            },
+        },
+        DiscreteNode {
+            occurrence_index: 2,
+            subformula: PreparedSubformulaIdentity::new(1273),
+            kind: DiscreteNodeKind::Future {
+                interval: DiscreteInterval {
+                    start: 0,
+                    end: None,
+                },
+                operand: 1,
+            },
+        },
+        DiscreteNode {
+            occurrence_index: 3,
+            subformula: PreparedSubformulaIdentity::new(1274),
+            kind: DiscreteNodeKind::Future {
+                interval: DiscreteInterval {
+                    start: 0,
+                    end: None,
+                },
+                operand: 2,
+            },
+        },
+        DiscreteNode {
+            occurrence_index: 4,
+            subformula: PreparedSubformulaIdentity::new(1275),
+            kind: DiscreteNodeKind::Future {
+                interval: DiscreteInterval {
+                    start: 0,
+                    end: None,
+                },
+                operand: 3,
+            },
+        },
+    ];
+    let slots = one_slot();
+    let graph = atom_graph(
+        "mltl.infinite-trace/v1",
+        DiscreteExtent::Open { origin: 0 },
+        &nodes,
+        &slots,
+    );
+    let (plan, mut host) = prepare_plan(graph, ExecutionRegistryIdentity::new(127), limits());
+    host.cell = Some(AtomCell::Known(true));
+    let property = plan.property();
+    let mut state = ExecutionState::new(
+        property,
+        ExecutionBindingIdentity::new(127),
+        execution_stream(property),
+        execution_limits(16),
+        &mut host,
+    )
+    .expect("lasso word allocates");
+    for (cursor, position, closes_loop, loop_start) in [
+        (0, 0, false, None),
+        (1, 1, false, None),
+        (2, 2, false, None),
+        (3, 3, false, None),
+        (4, 4, false, None),
+        (5, 5, false, None),
+        (6, 6, false, None),
+        (7, 7, false, None),
+        (8, 8, false, None),
+        (9, 9, false, None),
+        (10, 0, true, Some(0)),
+    ] {
+        state
+            .advance(
+                property,
+                AdvanceInput {
+                    cursor,
+                    position,
+                    progressed: true,
+                    counted_edge: true,
+                    active: true,
+                    closes_loop,
+                    loop_start,
+                },
+                &mut host,
+            )
+            .expect("lasso row advances");
+    }
+    let outcome = tl_mltl::evaluate_at(
+        property,
+        &state,
+        0,
+        DistanceMode::Position,
+        DiscreteEvaluationLimits {
+            max_diagnostic_polls: 1,
+            max_work: 200_000,
+            max_completions: 8,
+            max_scratch_bytes: 2_000_000,
+        },
+        &mut host,
+    )
+    .expect("nested lasso formula evaluates");
+    assert_eq!(
+        outcome.completed[0].possibilities,
+        DiscreteEvaluationPossibilities::False
+    );
+}
+
 fn prepare_plan<'a>(
     graph: DiscreteGraphInput<'a>,
     registry: ExecutionRegistryIdentity,
