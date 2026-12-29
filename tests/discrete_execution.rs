@@ -5287,6 +5287,203 @@ fn all_short_lasso_decompositions_match_the_independent_fixpoint_oracle() {
     assert_eq!(checked, 102);
 }
 
+// Trace: FR-044-AC-5, FR-044-AC-6
+#[cfg(feature = "infinite-trace")]
+#[test]
+fn ten_infinite_formulae_match_fixpoints_on_all_short_lassos() {
+    use tl_oracle::Formula as F;
+    let atom = || Box::new(F::Atom(PropositionId(0)));
+    let negated = || Box::new(F::Not(atom()));
+    let unbounded = |start| tl_oracle::Interval::Unbounded { start };
+    let formulas = vec![
+        F::Atom(PropositionId(0)),
+        F::Not(atom()),
+        F::Future(unbounded(0), atom()),
+        F::Globally(unbounded(0), atom()),
+        F::Until(unbounded(0), atom(), negated()),
+        F::Release(unbounded(0), atom(), negated()),
+        F::Once(unbounded(0), atom()),
+        F::Historically(unbounded(0), atom()),
+        F::Since(unbounded(0), atom(), negated()),
+        F::Triggered(unbounded(0), atom(), negated()),
+    ];
+    assert_eq!(formulas.len(), 10);
+    let slots = one_slot();
+    for (formula_index, oracle) in formulas.iter().enumerate() {
+        let mut nodes = Vec::new();
+        let root = lower_discrete_oracle_formula(oracle, &mut nodes);
+        for len in 1..=3_u32 {
+            for prefix in 0..len {
+                for code in 0..3_u32.pow(len) {
+                    let mut digits = code;
+                    let values: Vec<u32> = (0..len)
+                        .map(|_| {
+                            let value = digits % 3;
+                            digits /= 3;
+                            value
+                        })
+                        .collect();
+                    let graph = DiscreteGraphInput {
+                        edition: DISCRETE_GRAPH_V1,
+                        profile: "mltl.infinite-trace/v1",
+                        extent: DiscreteExtent::Open { origin: 0 },
+                        root,
+                        prepared_formula: PreparedFormulaIdentity::new(
+                            30_000 + u64::try_from(formula_index).expect("small formula list"),
+                        ),
+                        nodes: &nodes,
+                        atom_slots: &slots,
+                    };
+                    let registry = ExecutionRegistryIdentity::new(
+                        300 + u64::try_from(formula_index).expect("small formula list"),
+                    );
+                    let mut host = TestHost::default();
+                    host.position_cells = values
+                        .iter()
+                        .enumerate()
+                        .map(|(position, value)| {
+                            (
+                                u64::try_from(position).expect("short lasso"),
+                                slots[0].identity(),
+                                match value {
+                                    0 => AtomCell::Known(false),
+                                    1 => AtomCell::Known(true),
+                                    _ => AtomCell::Missing(AtomCellIdentity::new(
+                                        u64::try_from(position).expect("short lasso") + 1,
+                                    )),
+                                },
+                            )
+                        })
+                        .collect();
+                    let plan = PreparedPlan::prepare(graph, registry, limits(), &mut host)
+                        .expect("formula graph prepares");
+                    let property = plan.property();
+                    let binding = ExecutionBindingIdentity::new(
+                        300 + u64::try_from(formula_index).expect("small formula list"),
+                    );
+                    let mut state = ExecutionState::new(
+                        property,
+                        binding,
+                        execution_stream(property),
+                        execution_limits(8),
+                        &mut host,
+                    )
+                    .expect("lasso state allocates");
+                    for (position, _) in values.iter().enumerate() {
+                        let cursor = u64::try_from(position).expect("short lasso");
+                        state
+                            .advance(
+                                property,
+                                AdvanceInput {
+                                    cursor,
+                                    position: cursor,
+                                    progressed: true,
+                                    counted_edge: true,
+                                    active: true,
+                                    closes_loop: false,
+                                    loop_start: None,
+                                },
+                                &mut host,
+                            )
+                            .expect("lasso position advances");
+                    }
+                    let closure_cursor = u64::try_from(values.len()).expect("short lasso");
+                    state
+                        .advance(
+                            property,
+                            AdvanceInput {
+                                cursor: closure_cursor,
+                                position: u64::from(prefix),
+                                progressed: true,
+                                counted_edge: true,
+                                active: true,
+                                closes_loop: true,
+                                loop_start: Some(u64::from(prefix)),
+                            },
+                            &mut host,
+                        )
+                        .expect("lasso closes on a retained loop row");
+                    let anchors: Vec<u64> = (0..=closure_cursor).collect();
+                    let actual = tl_mltl::evaluate_all(
+                        property,
+                        &state,
+                        &anchors,
+                        DistanceMode::Position,
+                        DiscreteEvaluationLimits {
+                            max_diagnostic_polls: 8,
+                            max_work: 100_000,
+                            max_completions: 64,
+                            max_scratch_bytes: 10_000_000,
+                        },
+                        &mut host,
+                    )
+                    .expect("all lasso anchors evaluate");
+                    assert!(actual.stopped_at.is_none());
+                    let unknown_positions = values
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(position, value)| (*value == 2).then_some(position))
+                        .collect::<Vec<_>>();
+                    let mut expected = vec![BTreeSet::new(); actual.completed.len()];
+                    for completion in 0..(1_usize << unknown_positions.len()) {
+                        let cells: Vec<BTreeMap<PropositionId, bool>> = values
+                            .iter()
+                            .enumerate()
+                            .map(|(position, value)| {
+                                let value = match *value {
+                                    0 => false,
+                                    1 => true,
+                                    _ => {
+                                        let unknown = unknown_positions
+                                            .iter()
+                                            .position(|candidate| *candidate == position)
+                                            .expect("unknown lasso position has an index");
+                                        completion & (1 << unknown) != 0
+                                    }
+                                };
+                                BTreeMap::from([(PropositionId(0), value)])
+                            })
+                            .collect();
+                        for (position, outcomes) in expected.iter_mut().enumerate() {
+                            let oracle_position = if position < values.len() {
+                                position
+                            } else {
+                                prefix as usize
+                                    + (position - prefix as usize)
+                                        % (values.len() - prefix as usize)
+                            };
+                            outcomes.insert(
+                                tl_oracle::fixpoint::decide_complete(
+                                    oracle,
+                                    &cells,
+                                    prefix as usize,
+                                    oracle_position,
+                                    tl_oracle::Limits::default(),
+                                )
+                                .expect("independent fixpoint settles the completed lasso"),
+                            );
+                        }
+                    }
+                    for (position, (result, outcomes)) in
+                        actual.completed.iter().zip(expected.iter()).enumerate()
+                    {
+                        assert!(result.active);
+                        assert_eq!(
+                            result.possibilities,
+                            match (outcomes.contains(&false), outcomes.contains(&true)) {
+                                (true, false) => DiscreteEvaluationPossibilities::False,
+                                (false, true) => DiscreteEvaluationPossibilities::True,
+                                _ => DiscreteEvaluationPossibilities::Both,
+                            },
+                            "formula={formula_index} prefix={prefix} values={values:?} position={position}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
 // Trace: FR-044-AC-2
 #[test]
 fn until_lower_bound_excludes_earlier_guard_positions_and_selects_witness() {
