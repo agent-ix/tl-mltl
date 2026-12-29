@@ -20,7 +20,7 @@ use tl_syntax::formula::discrete::{
 };
 use tl_syntax::{
     InfiniteClock, InfiniteFormulaDocument, InfiniteNode, InfiniteNodeKind, LassoTraceDocument,
-    PartialValuation, PartialValue, PropositionId, SemanticProfile, TemporalInterval,
+    NodeId, PartialValuation, PartialValue, PropositionId, SemanticProfile, TemporalInterval,
     TraceObservation, UnboundedInterval, ValuationEntry,
 };
 
