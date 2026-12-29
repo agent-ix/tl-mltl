@@ -432,6 +432,10 @@ impl<'plan, 'graph, Activation> ResidualExecution<'plan, 'graph, Activation> {
         host: &mut H,
     ) -> Result<DiscreteEvaluationBatch<H::Payload>, DiscreteEvaluationError> {
         let count_error = DiscreteEvaluationError::CountOverflow;
+        self.execution
+            .last_position
+            .and_then(|last| last.checked_add(self.end))
+            .ok_or(count_error)?;
         let stop = |stop| {
             Ok(DiscreteEvaluationBatch {
                 completed: Vec::new(),

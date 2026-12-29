@@ -1842,7 +1842,7 @@ fn bounded_future_checkpoint_refuses_impossible_evicted_history() {
 
         let mut malformed = fixture;
         corrupt(&mut malformed);
-        let (refusal, host) = restore(&malformed);
+        let (refusal, _) = restore(&malformed);
         assert_eq!(
             refusal.unwrap_err(),
             ResidualRestoreError::InvalidContinuation
@@ -2419,6 +2419,110 @@ fn handoff_restores_lasso_closing_row_without_observing() {
             .unwrap();
     assert_eq!(restored_host.reads, 0);
     assert_eq!(carry_data(&restored), (header, rows, cells));
+}
+
+// Trace: TC-210, FR-044-AC-13
+#[test]
+fn bounded_future_residual_checks_finite_tail_position() {
+    let nodes = [
+        one_atom_nodes()[0],
+        DiscreteNode {
+            occurrence_index: 1,
+            subformula: PreparedSubformulaIdentity::new(1002),
+            kind: DiscreteNodeKind::Future {
+                interval: DiscreteInterval {
+                    start: 1,
+                    end: Some(1),
+                },
+                operand: 0,
+            },
+        },
+    ];
+    let slots = one_slot();
+    let evaluation = DiscreteEvaluationLimits {
+        max_diagnostic_polls: 10,
+        max_work: 100,
+        max_completions: 1,
+        max_scratch_bytes: 16_384,
+    };
+    for origin in [u64::MAX - 1, u64::MAX] {
+        let graph = atom_graph(
+            "mltl.online-prefix/v1",
+            DiscreteExtent::Open { origin },
+            &nodes,
+            &slots,
+        );
+        let (plan, _) = prepare_plan(graph, ExecutionRegistryIdentity::new(1), limits());
+        let property = plan.property();
+        let stream = execution_stream(property);
+        let binding = ExecutionBindingIdentity::new(1);
+        let mut host = TestHost {
+            value: true,
+            ..TestHost::default()
+        };
+        let mut retained =
+            ExecutionState::new(property, binding, stream, execution_limits(1), &mut host).unwrap();
+        let mut residual = property
+            .residual_program()
+            .unwrap()
+            .start(
+                binding,
+                stream,
+                execution_limits(1),
+                "origin",
+                ResidualLimits {
+                    max_evidence_keys: 1,
+                    max_undo_bytes: 4096,
+                },
+                &mut host,
+            )
+            .unwrap();
+        let input = AdvanceInput {
+            position: origin,
+            ..transition_input(0)
+        };
+        retained.advance(property, input, &mut host).unwrap();
+        drop(residual.advance(input, &mut host).unwrap().1);
+        let closure = ExecutionClosure {
+            last: Some(ExecutionEnd {
+                cursor: input.cursor,
+                position: origin,
+            }),
+        };
+        drop(retained.close(property, closure, &mut host).unwrap());
+        let open = residual_data(&residual);
+        let callbacks = (host.availability_reads, host.reads);
+        let expected = tl_mltl::evaluate_at(
+            property,
+            &retained,
+            input.cursor,
+            DistanceMode::Position,
+            evaluation,
+            &mut host,
+        );
+        if origin == u64::MAX {
+            assert_eq!(
+                expected,
+                Err(tl_mltl::DiscreteEvaluationError::CountOverflow)
+            );
+            assert_eq!(
+                residual.close(closure, evaluation, &mut host).unwrap_err(),
+                ResidualError::Evaluation(tl_mltl::DiscreteEvaluationError::CountOverflow)
+            );
+        } else {
+            let (batch, undo) = residual.close(closure, evaluation, &mut host).unwrap();
+            assert_eq!(batch, expected.unwrap());
+            assert_eq!(
+                batch.completed[0].possibilities,
+                DiscreteEvaluationPossibilities::False
+            );
+            assert!(batch.completed[0].support.is_empty());
+            residual.rollback(&mut undo.unwrap()).unwrap();
+        }
+        assert_eq!(residual.execution().closure(), None);
+        assert_eq!(residual_data(&residual), open);
+        assert_eq!((host.availability_reads, host.reads), callbacks);
+    }
 }
 
 // Trace: TC-210, FR-044-AC-13
