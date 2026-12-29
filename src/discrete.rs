@@ -100,8 +100,21 @@ pub struct PreparedPlanSummary {
     pub lookahead: TemporalReach,
     /// Maximum past history reach from the root.
     pub past_reach: TemporalReach,
+    /// Temporal families and lasso mode admitted by this plan.
+    pub capabilities: PreparedCapabilities,
     /// Scratch bytes used to produce the immutable summary.
     pub scratch_bytes: u64,
+}
+
+/// Temporal execution families supported by the admitted graph and build.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PreparedCapabilities {
+    /// The graph contains supported future-time operators.
+    pub future: bool,
+    /// The graph contains supported past-time operators.
+    pub past: bool,
+    /// The plan profile and feature set permit lasso execution.
+    pub lasso: bool,
 }
 
 /// Failure to admit or prepare a wide discrete graph.
@@ -131,6 +144,64 @@ impl From<DiscreteGraphError> for PreparationError {
     }
 }
 
+/// Preparation failure that preserves any stop supplied by the host.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum PlanPreparationError<P> {
+    /// The graph or caller-provided preparation budget was invalid.
+    Invalid(PreparationError),
+    /// The host refused cancellation, work, or storage before preparation.
+    Host(HostStop<P>),
+}
+
+impl<P> From<PreparationError> for PlanPreparationError<P> {
+    fn from(error: PreparationError) -> Self {
+        Self::Invalid(error)
+    }
+}
+
+fn operand_work(kind: DiscreteNodeKind) -> u64 {
+    match kind {
+        DiscreteNodeKind::False | DiscreteNodeKind::True | DiscreteNodeKind::Atom { .. } => 0,
+        DiscreteNodeKind::Not { .. }
+        | DiscreteNodeKind::Future { .. }
+        | DiscreteNodeKind::Globally { .. }
+        | DiscreteNodeKind::Once { .. }
+        | DiscreteNodeKind::Historically { .. }
+        | DiscreteNodeKind::StrongPrevious { .. } => 1,
+        DiscreteNodeKind::And { .. }
+        | DiscreteNodeKind::Or { .. }
+        | DiscreteNodeKind::Implies { .. }
+        | DiscreteNodeKind::Equivalent { .. }
+        | DiscreteNodeKind::Until { .. }
+        | DiscreteNodeKind::Release { .. }
+        | DiscreteNodeKind::Since { .. }
+        | DiscreteNodeKind::Triggered { .. } => 2,
+    }
+}
+
+struct PreparationReservation<'host, H: ExecutionHost> {
+    host: &'host mut H,
+    bytes: u64,
+    retained: bool,
+}
+
+impl<H: ExecutionHost> Drop for PreparationReservation<'_, H> {
+    fn drop(&mut self) {
+        if !self.retained {
+            self.host.release_storage(self.bytes);
+        }
+    }
+}
+
+impl<H: ExecutionHost> PreparationReservation<'_, H> {
+    fn retain(&mut self, bytes: u64) {
+        let release = self.bytes - bytes;
+        self.host.release_storage(release);
+        self.bytes = bytes;
+        self.retained = true;
+    }
+}
+
 /// Immutable, borrowed graph preparation shared by multiple bindings.
 #[derive(Debug)]
 pub struct PreparedPlan<'a> {
@@ -138,64 +209,130 @@ pub struct PreparedPlan<'a> {
     registry: ExecutionRegistryIdentity,
     summary: PreparedPlanSummary,
     read_order: Vec<u64>,
+    storage_bytes: u64,
 }
 
 impl<'a> PreparedPlan<'a> {
     /// Validates a graph and derives its reusable plan with host-provided limits.
-    pub fn prepare(
+    pub fn prepare<H: ExecutionHost>(
         input: DiscreteGraphInput<'a>,
         registry: ExecutionRegistryIdentity,
         limits: PreparationLimits,
-    ) -> Result<Self, PreparationError> {
-        let graph = DiscreteGraphView::new(input, limits.graph)?;
+        host: &mut H,
+    ) -> Result<Self, PlanPreparationError<H::Payload>> {
+        host.poll_cancel().map_err(PlanPreparationError::Host)?;
+        let node_count = u64::try_from(input.nodes.len())
+            .map_err(|_| PlanPreparationError::Invalid(PreparationError::CountOverflow))?;
+        let slot_count = u64::try_from(input.atom_slots.len())
+            .map_err(|_| PlanPreparationError::Invalid(PreparationError::CountOverflow))?;
+        let operand_count = input.nodes.iter().try_fold(0_u64, |total, node| {
+            total
+                .checked_add(operand_work(node.kind))
+                .ok_or(PlanPreparationError::Invalid(
+                    PreparationError::CountOverflow,
+                ))
+        })?;
+        let graph_work = node_count
+            .checked_add(slot_count)
+            .and_then(|work| work.checked_add(operand_count))
+            .ok_or(PlanPreparationError::Invalid(
+                PreparationError::CountOverflow,
+            ))?;
+        let preparation_work =
+            node_count
+                .checked_add(operand_count)
+                .ok_or(PlanPreparationError::Invalid(
+                    PreparationError::CountOverflow,
+                ))?;
+        if preparation_work > limits.max_work {
+            return Err(PlanPreparationError::Invalid(
+                PreparationError::WorkLimitExceeded {
+                    work: preparation_work,
+                    limit: limits.max_work,
+                },
+            ));
+        }
+        host.charge_work(graph_work)
+            .map_err(PlanPreparationError::Host)?;
+        let graph = DiscreteGraphView::new(input, limits.graph)
+            .map_err(PreparationError::Graph)
+            .map_err(PlanPreparationError::Invalid)?;
         if graph.profile() == DiscreteProfile::InfiniteTraceV1 && !cfg!(feature = "infinite-trace")
         {
-            return Err(PreparationError::InfiniteFeatureDisabled);
+            return Err(PlanPreparationError::Invalid(
+                PreparationError::InfiniteFeatureDisabled,
+            ));
         }
+        host.charge_work(preparation_work)
+            .map_err(PlanPreparationError::Host)?;
         let nodes = graph.nodes();
         if nodes.is_empty() {
-            return Err(PreparationError::EmptyGraph);
+            return Err(PlanPreparationError::Invalid(PreparationError::EmptyGraph));
         }
-        let node_count = u64::try_from(nodes.len()).map_err(|_| PreparationError::CountOverflow)?;
-        let slot_count =
-            u64::try_from(graph.atom_slots().len()).map_err(|_| PreparationError::CountOverflow)?;
-        let node_size =
-            u64::try_from(size_of::<NodeReach>()).map_err(|_| PreparationError::CountOverflow)?;
+        let node_count = u64::try_from(nodes.len())
+            .map_err(|_| PlanPreparationError::Invalid(PreparationError::CountOverflow))?;
+        let slot_count = u64::try_from(graph.atom_slots().len())
+            .map_err(|_| PlanPreparationError::Invalid(PreparationError::CountOverflow))?;
+        let node_size = u64::try_from(size_of::<NodeReach>())
+            .map_err(|_| PlanPreparationError::Invalid(PreparationError::CountOverflow))?;
         let node_bytes = node_count
             .checked_mul(node_size)
-            .ok_or(PreparationError::CountOverflow)?;
+            .ok_or(PlanPreparationError::Invalid(
+                PreparationError::CountOverflow,
+            ))?;
         let seen_bytes = slot_count;
-        let order_bytes = slot_count
-            .checked_mul(size_of::<u64>() as u64)
-            .ok_or(PreparationError::CountOverflow)?;
+        let order_bytes = slot_count.checked_mul(size_of::<u64>() as u64).ok_or(
+            PlanPreparationError::Invalid(PreparationError::CountOverflow),
+        )?;
         let scratch_bytes = node_bytes
             .checked_add(seen_bytes)
             .and_then(|bytes| bytes.checked_add(order_bytes))
-            .ok_or(PreparationError::CountOverflow)?;
+            .ok_or(PlanPreparationError::Invalid(
+                PreparationError::CountOverflow,
+            ))?;
         if scratch_bytes > limits.max_plan_bytes {
-            return Err(PreparationError::ScratchLimitExceeded {
-                bytes: scratch_bytes,
-                limit: limits.max_plan_bytes,
-            });
+            return Err(PlanPreparationError::Invalid(
+                PreparationError::ScratchLimitExceeded {
+                    bytes: scratch_bytes,
+                    limit: limits.max_plan_bytes,
+                },
+            ));
         }
+        host.reserve_storage(scratch_bytes)
+            .map_err(PlanPreparationError::Host)?;
+        let mut reservation = PreparationReservation {
+            host,
+            bytes: scratch_bytes,
+            retained: false,
+        };
         let mut reaches = Vec::new();
-        reaches.try_reserve_exact(nodes.len()).map_err(|_| {
-            PreparationError::AllocationFailure {
-                requested_bytes: node_bytes,
-            }
-        })?;
+        if reaches.try_reserve_exact(nodes.len()).is_err() {
+            return Err(PlanPreparationError::Invalid(
+                PreparationError::AllocationFailure {
+                    requested_bytes: node_bytes,
+                },
+            ));
+        }
         let mut seen = Vec::new();
-        seen.try_reserve_exact(graph.atom_slots().len())
-            .map_err(|_| PreparationError::AllocationFailure {
-                requested_bytes: seen_bytes,
-            })?;
+        if seen.try_reserve_exact(graph.atom_slots().len()).is_err() {
+            return Err(PlanPreparationError::Invalid(
+                PreparationError::AllocationFailure {
+                    requested_bytes: seen_bytes,
+                },
+            ));
+        }
         seen.resize(graph.atom_slots().len(), false);
         let mut read_order = Vec::new();
-        read_order
+        if read_order
             .try_reserve_exact(graph.atom_slots().len())
-            .map_err(|_| PreparationError::AllocationFailure {
-                requested_bytes: order_bytes,
-            })?;
+            .is_err()
+        {
+            return Err(PlanPreparationError::Invalid(
+                PreparationError::AllocationFailure {
+                    requested_bytes: order_bytes,
+                },
+            ));
+        }
         let mut work = 0_u64;
         for node in nodes {
             work = work.checked_add(1).ok_or(PreparationError::CountOverflow)?;
@@ -203,7 +340,8 @@ impl<'a> PreparedPlan<'a> {
                 return Err(PreparationError::WorkLimitExceeded {
                     work,
                     limit: limits.max_work,
-                });
+                }
+                .into());
             }
             let child = |index: u64| -> Result<NodeReach, PreparationError> {
                 let index = usize::try_from(index).map_err(|_| PreparationError::CountOverflow)?;
@@ -233,7 +371,8 @@ impl<'a> PreparedPlan<'a> {
                         return Err(PreparationError::WorkLimitExceeded {
                             work,
                             limit: limits.max_work,
-                        });
+                        }
+                        .into());
                     }
                     reach = child(operand)?;
                     if matches!(node.kind, DiscreteNodeKind::StrongPrevious { .. }) {
@@ -249,7 +388,8 @@ impl<'a> PreparedPlan<'a> {
                         return Err(PreparationError::WorkLimitExceeded {
                             work,
                             limit: limits.max_work,
-                        });
+                        }
+                        .into());
                     }
                     reach = child(left)?.max(child(right)?);
                 }
@@ -262,7 +402,8 @@ impl<'a> PreparedPlan<'a> {
                         return Err(PreparationError::WorkLimitExceeded {
                             work,
                             limit: limits.max_work,
-                        });
+                        }
+                        .into());
                     }
                     reach = child(operand)?;
                     if matches!(
@@ -300,7 +441,8 @@ impl<'a> PreparedPlan<'a> {
                         return Err(PreparationError::WorkLimitExceeded {
                             work,
                             limit: limits.max_work,
-                        });
+                        }
+                        .into());
                     }
                     reach = child(left)?.max(child(right)?);
                     if matches!(
@@ -327,13 +469,40 @@ impl<'a> PreparedPlan<'a> {
                 .map_err(|_| PreparationError::CountOverflow)?,
             lookahead: root_reach.future,
             past_reach: root_reach.past,
+            capabilities: PreparedCapabilities {
+                future: nodes.iter().any(|node| {
+                    matches!(
+                        node.kind,
+                        DiscreteNodeKind::Future { .. }
+                            | DiscreteNodeKind::Globally { .. }
+                            | DiscreteNodeKind::Until { .. }
+                            | DiscreteNodeKind::Release { .. }
+                    )
+                }),
+                past: nodes.iter().any(|node| {
+                    matches!(
+                        node.kind,
+                        DiscreteNodeKind::Once { .. }
+                            | DiscreteNodeKind::Historically { .. }
+                            | DiscreteNodeKind::StrongPrevious { .. }
+                            | DiscreteNodeKind::Since { .. }
+                            | DiscreteNodeKind::Triggered { .. }
+                    )
+                }),
+                lasso: cfg!(feature = "infinite-trace")
+                    && graph.profile() == DiscreteProfile::InfiniteTraceV1,
+            },
             scratch_bytes,
         };
+        drop(reaches);
+        drop(seen);
+        reservation.retain(order_bytes);
         Ok(Self {
             graph,
             registry,
             summary,
             read_order,
+            storage_bytes: order_bytes,
         })
     }
 
@@ -350,6 +519,11 @@ impl<'a> PreparedPlan<'a> {
     /// Returns the graph-local atom-slot indices in deterministic first-use order.
     pub fn atom_read_order(&self) -> &[u64] {
         &self.read_order
+    }
+
+    /// Releases preparation storage charged to the host and consumes this plan.
+    pub fn release<H: ExecutionHost>(self, host: &mut H) {
+        host.release_storage(self.storage_bytes);
     }
 
     /// Creates a cheap identity-bearing handle for sharing the immutable property.
@@ -442,15 +616,53 @@ pub struct ExecutionLimits {
     pub max_storage_bytes: u64,
 }
 
+/// Binding-specific stream extent, origin/cutoff, and initial activation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ExecutionStream {
+    /// Caller assertion of the graph extent; it must match the admitted plan.
+    pub extent: DiscreteExtent,
+    /// First position this binding may append.
+    pub origin: u64,
+    /// Optional finite cutoff for this binding.
+    pub cutoff: Option<u64>,
+    /// Whether this binding is active at its origin.
+    pub active: bool,
+}
+
+/// Opaque identity for a missing or conflicting owner completion.
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct AtomCellIdentity(u64);
+
+impl AtomCellIdentity {
+    /// Creates an identity assigned by the observation owner.
+    pub const fn new(value: u64) -> Self {
+        Self(value)
+    }
+
+    /// Returns the opaque owner-assigned value.
+    pub const fn value(self) -> u64 {
+        self.0
+    }
+}
+
 /// One atom cell supplied by the owner for a single observation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AtomCell {
     /// Complete known Boolean value.
     Known(bool),
     /// Value is explicitly unavailable.
-    Missing,
+    Missing(AtomCellIdentity),
     /// More than one owner source gave conflicting values.
-    Conflicting,
+    Conflicting(AtomCellIdentity),
+}
+
+/// Stable binding-local key for one observed atom cell.
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct AtomCellKey {
+    /// Owner position at which the cell was observed.
+    pub position: u64,
+    /// Caller-owned identity of the shared atom read slot.
+    pub slot: AtomSlotIdentity,
 }
 
 /// A host stop category with the host's original payload intact.
@@ -481,6 +693,8 @@ pub trait ExecutionHost {
     fn reserve_storage(&mut self, bytes: u64) -> Result<(), HostStop<Self::Payload>>;
     /// Releases the reservation made by `reserve_storage`.
     fn release_storage(&mut self, bytes: u64);
+    /// Reports whether an open-trace position exists before any atom reads.
+    fn position_available(&mut self, position: u64) -> Result<bool, HostStop<Self::Payload>>;
     /// Reads one graph-local atom slot at an owner position.
     fn read_atom(
         &mut self,
@@ -502,6 +716,12 @@ pub enum ExecutionError<P> {
     CarryBoundTooSmall { required: u64, limit: u64 },
     /// The plan's unbounded past history cannot fit a finite state.
     UnboundedPastReach,
+    /// A caller-supplied stream extent contradicts the admitted graph.
+    StreamExtentMismatch,
+    /// The binding origin or cutoff is outside the admitted graph extent.
+    InvalidStreamWindow,
+    /// The first position's activation contradicts the checked stream descriptor.
+    ActivationMismatch,
     /// State size exceeds the caller's byte limit.
     StorageLimitTooSmall { bytes: u64, limit: u64 },
     /// A size or usage counter overflowed.
@@ -510,6 +730,9 @@ pub enum ExecutionError<P> {
     AllocationFailure { requested_bytes: u64 },
     /// The host stopped the operation with its original payload.
     Host(HostStop<P>),
+    /// The lasso closure does not point to an earlier retained position.
+    #[cfg(feature = "infinite-trace")]
+    InvalidLoopClosure,
 }
 
 /// Metadata for one position retained in a binding's carry window.
@@ -521,8 +744,14 @@ pub struct CarriedPosition {
     pub progressed: bool,
     /// Whether this edge contributes to the requested count.
     pub counted_edge: bool,
+    /// Whether this binding is active at the carried position.
+    pub active: bool,
     /// Whether this is the lasso-closing edge.
+    #[cfg(feature = "infinite-trace")]
     pub closes_loop: bool,
+    /// Earlier retained position targeted by the lasso-closing edge.
+    #[cfg(feature = "infinite-trace")]
+    pub loop_start: Option<u64>,
     /// Whether the position is a closed-trace synthetic false extension.
     pub synthetic_false: bool,
 }
@@ -534,6 +763,8 @@ pub enum AdvanceResult {
     Observed,
     /// Closed-trace post-end extension; no owner read was performed.
     SyntheticFalse,
+    /// Open-trace boundary; no position or atom valuation was committed.
+    OpenBoundary,
 }
 
 /// Cumulative work and peak state usage for a prepared execution.
@@ -569,8 +800,9 @@ pub struct ExecutionUsage {
 
 /// State and ring storage for one binding or monitor.
 #[derive(Debug)]
-pub struct ExecutionState {
-    property: PreparedPropertyKey,
+pub struct ExecutionState<'plan, 'graph> {
+    property: PreparedProperty<'plan, 'graph>,
+    stream: ExecutionStream,
     binding: ExecutionBindingIdentity,
     positions: Vec<Option<CarriedPosition>>,
     cells: Vec<Option<AtomCell>>,
@@ -583,14 +815,29 @@ pub struct ExecutionState {
     usage: ExecutionUsage,
 }
 
-impl ExecutionState {
+impl<'plan, 'graph> ExecutionState<'plan, 'graph> {
     /// Creates an isolated state after checking the required carry bound.
     pub fn new<H: ExecutionHost>(
-        property: PreparedProperty<'_, '_>,
+        property: PreparedProperty<'plan, 'graph>,
         binding: ExecutionBindingIdentity,
+        stream: ExecutionStream,
         limits: ExecutionLimits,
         host: &mut H,
     ) -> Result<Self, ExecutionError<H::Payload>> {
+        let graph_extent = property.plan.graph.extent();
+        if stream.extent != graph_extent {
+            return Err(ExecutionError::StreamExtentMismatch);
+        }
+        let graph_origin = match graph_extent {
+            DiscreteExtent::Closed { .. } => 0,
+            DiscreteExtent::Open { origin } => origin,
+        };
+        if stream.origin < graph_origin
+            || stream.cutoff.is_some_and(|cutoff| cutoff < stream.origin)
+            || matches!(graph_extent, DiscreteExtent::Closed { last } if stream.origin > last || stream.cutoff.is_some_and(|cutoff| cutoff > last))
+        {
+            return Err(ExecutionError::InvalidStreamWindow);
+        }
         let required = property
             .plan
             .summary
@@ -661,9 +908,9 @@ impl ExecutionState {
                     .map_err(|_| ExecutionError::CountOverflow)?,
             });
         }
-        scratch.resize(slot_count, AtomCell::Missing);
         Ok(Self {
-            property: property.key,
+            property,
+            stream,
             binding,
             positions,
             cells,
@@ -689,7 +936,12 @@ impl ExecutionState {
 
     /// Returns the property key this state was created for.
     pub const fn property_key(&self) -> PreparedPropertyKey {
-        self.property
+        self.property.key
+    }
+
+    /// Returns this binding's checked stream shape and activation.
+    pub const fn stream(&self) -> ExecutionStream {
+        self.stream
     }
 
     /// Returns cumulative and peak usage.
@@ -734,14 +986,34 @@ impl ExecutionState {
         None
     }
 
+    /// Returns the exact key for a retained non-synthetic cell.
+    pub fn cell_key_by_read_order(&self, position: u64, read_order: u64) -> Option<AtomCellKey> {
+        let read_order = usize::try_from(read_order).ok()?;
+        if read_order >= self.slot_count {
+            return None;
+        }
+        let carried = (0..self.len)
+            .filter_map(|offset| self.carried_position(offset))
+            .find(|row| row.position == position)?;
+        if carried.synthetic_false {
+            return None;
+        }
+        let slot = usize::try_from(*self.property.plan.read_order.get(read_order)?).ok()?;
+        let identity = self.property.plan.graph.atom_slots().get(slot)?.identity();
+        Some(AtomCellKey {
+            position,
+            slot: identity,
+        })
+    }
+
     /// Advances one binding with a single new owner position.
     pub fn advance<H: ExecutionHost>(
         &mut self,
-        property: PreparedProperty<'_, '_>,
+        property: PreparedProperty<'plan, 'graph>,
         input: AdvanceInput,
         host: &mut H,
     ) -> Result<AdvanceResult, ExecutionError<H::Payload>> {
-        if property.key != self.property {
+        if property.key != self.property.key || !std::ptr::eq(property.plan, self.property.plan) {
             return Err(ExecutionError::PropertyMismatch);
         }
         if self
@@ -750,15 +1022,44 @@ impl ExecutionState {
         {
             return Err(ExecutionError::PositionOrder);
         }
+        #[cfg(feature = "infinite-trace")]
+        if (input.closes_loop
+            && input.loop_start.is_none_or(|start| {
+                start >= input.position
+                    || !(0..self.len).any(|offset| {
+                        self.carried_position(offset)
+                            .is_some_and(|row| row.position == start)
+                    })
+            }))
+            || (!input.closes_loop && input.loop_start.is_some())
+        {
+            return Err(ExecutionError::InvalidLoopClosure);
+        }
         let extent = property.plan.graph.extent();
         if let DiscreteExtent::Open { origin } = extent {
-            if input.position < origin {
+            if input.position < origin || input.position < self.stream.origin {
                 return Err(ExecutionError::PositionOrder);
             }
         }
+        if input.position < self.stream.origin {
+            return Err(ExecutionError::PositionOrder);
+        }
+        if matches!(extent, DiscreteExtent::Open { .. })
+            && self
+                .stream
+                .cutoff
+                .is_some_and(|cutoff| input.position > cutoff)
+        {
+            return Ok(AdvanceResult::OpenBoundary);
+        }
+        if self.last_position.is_none()
+            && input.position == self.stream.origin
+            && input.active != self.stream.active
+        {
+            return Err(ExecutionError::ActivationMismatch);
+        }
         host.poll_cancel().map_err(ExecutionError::Host)?;
-        let synthetic_false =
-            matches!(extent, DiscreteExtent::Closed { last } if input.position > last);
+        let synthetic_false = matches!(extent, DiscreteExtent::Closed { last } if input.position > self.stream.cutoff.map_or(last, |cutoff| cutoff.min(last)));
         let charge = if synthetic_false {
             1
         } else {
@@ -797,7 +1098,15 @@ impl ExecutionState {
             .peak_history
             .max(u64::try_from(next_len).map_err(|_| ExecutionError::CountOverflow)?);
         host.charge_work(charge).map_err(ExecutionError::Host)?;
+        if matches!(extent, DiscreteExtent::Open { .. })
+            && !host
+                .position_available(input.position)
+                .map_err(ExecutionError::Host)?
+        {
+            return Ok(AdvanceResult::OpenBoundary);
+        }
         if !synthetic_false {
+            self.scratch.clear();
             for (offset, slot_index) in property.plan.read_order.iter().copied().enumerate() {
                 let slot =
                     usize::try_from(slot_index).map_err(|_| ExecutionError::CountOverflow)?;
@@ -808,9 +1117,13 @@ impl ExecutionState {
                     .get(slot)
                     .ok_or(ExecutionError::CountOverflow)?
                     .identity();
-                self.scratch[offset] = host
+                let cell = host
                     .read_atom(input.position, slot_identity)
                     .map_err(ExecutionError::Host)?;
+                if offset != self.scratch.len() {
+                    return Err(ExecutionError::CountOverflow);
+                }
+                self.scratch.push(cell);
             }
         }
         let index = if self.len < self.positions.len() {
@@ -826,7 +1139,11 @@ impl ExecutionState {
             position: input.position,
             progressed: input.progressed,
             counted_edge: input.counted_edge,
+            active: input.active,
+            #[cfg(feature = "infinite-trace")]
             closes_loop: input.closes_loop,
+            #[cfg(feature = "infinite-trace")]
+            loop_start: input.loop_start,
             synthetic_false,
         });
         let cells_start = index * self.slot_count;
@@ -864,6 +1181,12 @@ pub struct AdvanceInput {
     pub progressed: bool,
     /// Whether the edge contributes to a statistical count.
     pub counted_edge: bool,
+    /// Whether the binding is active at this position.
+    pub active: bool,
     /// Whether this edge closes a lasso.
+    #[cfg(feature = "infinite-trace")]
     pub closes_loop: bool,
+    /// Earlier retained position targeted by the lasso-closing edge.
+    #[cfg(feature = "infinite-trace")]
+    pub loop_start: Option<u64>,
 }

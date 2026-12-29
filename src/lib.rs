@@ -57,9 +57,10 @@ pub use differential::{
     ExternalStatus, ExternalVerdict, ToolIdentity,
 };
 pub use discrete::{
-    AdvanceInput, AdvanceResult, AtomCell, CarriedPosition, ExecutionBindingIdentity,
-    ExecutionError, ExecutionHost, ExecutionLimits, ExecutionRegistryIdentity, ExecutionState,
-    ExecutionUsage, HostStop, PreparationError, PreparationLimits, PreparedPlan,
+    AdvanceInput, AdvanceResult, AtomCell, AtomCellIdentity, AtomCellKey, CarriedPosition,
+    ExecutionBindingIdentity, ExecutionError, ExecutionHost, ExecutionLimits,
+    ExecutionRegistryIdentity, ExecutionState, ExecutionStream, ExecutionUsage, HostStop,
+    PlanPreparationError, PreparationError, PreparationLimits, PreparedCapabilities, PreparedPlan,
     PreparedPlanSummary, PreparedProperty, PreparedPropertyKey, TemporalReach,
     DISCRETE_EXECUTION_V1,
 };
