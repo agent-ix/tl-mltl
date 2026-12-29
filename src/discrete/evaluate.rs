@@ -125,6 +125,8 @@ pub enum DiscreteEvaluationError {
     AnchorNotRetained { index: usize, cursor: u64 },
     /// A supplied fairness root is outside the prepared graph.
     FairnessRootNotPrepared { root: u64 },
+    /// A fairness root references an atom that the prepared plan does not read.
+    FairnessInputsNotRead,
     /// Fairness premises require an admitted lasso.
     FairnessRequiresLasso,
     /// A closed finite word has not reached its declared end yet.
@@ -288,7 +290,18 @@ fn evaluate_all_internal<H: ExecutionHost>(
     }
     let nodes = property.plan.graph.nodes();
     let slots = property.plan.graph.atom_slots();
-    let used_slots = reachable_slots(property)?;
+    let used_slots = reachable_slots(property, fairness_roots)?;
+    if !fairness_roots.is_empty()
+        && used_slots.iter().any(|slot| {
+            !property
+                .plan
+                .read_order
+                .iter()
+                .any(|read| usize::try_from(*read).ok() == Some(*slot))
+        })
+    {
+        return Err(DiscreteEvaluationError::FairnessInputsNotRead);
+    }
     let mut unknowns = Vec::new();
     let mut unknown_indices = BTreeMap::new();
     for row in &rows.rows {
@@ -396,8 +409,21 @@ fn evaluate_all_internal<H: ExecutionHost>(
         .and_then(|bytes| {
             cursors
                 .len()
-                .checked_mul(size_of::<DiscreteEvaluation>())
+                .checked_mul(
+                    size_of::<DiscreteEvaluation>().checked_add(size_of::<StorageReservation>())?,
+                )
                 .and_then(|result_bytes| bytes.checked_add(result_bytes))
+        })
+        .and_then(|bytes| {
+            if distance == DistanceMode::Counted {
+                state_rows
+                    .len()
+                    .checked_add(1)?
+                    .checked_mul(size_of::<u64>())
+                    .and_then(|prefix_bytes| bytes.checked_add(prefix_bytes))
+            } else {
+                Some(bytes)
+            }
         })
         .ok_or(DiscreteEvaluationError::CountOverflow)?;
     let table_bytes_u64 =
@@ -432,6 +458,36 @@ fn evaluate_all_internal<H: ExecutionHost>(
         }
     };
     let _reservation = reservation;
+    let counted_prefix = if distance == DistanceMode::Counted {
+        let mut prefix = Vec::new();
+        prefix
+            .try_reserve_exact(
+                state_rows
+                    .len()
+                    .checked_add(1)
+                    .ok_or(DiscreteEvaluationError::CountOverflow)?,
+            )
+            .map_err(|_| DiscreteEvaluationError::Allocation)?;
+        prefix.push(0_u64);
+        for (index, (_, row)) in state_rows.iter().enumerate() {
+            let prior = *prefix
+                .last()
+                .ok_or(DiscreteEvaluationError::CountOverflow)?;
+            let edge = if index == 0 {
+                0
+            } else {
+                u64::from(row.counted_edge)
+            };
+            prefix.push(
+                prior
+                    .checked_add(edge)
+                    .ok_or(DiscreteEvaluationError::CountOverflow)?,
+            );
+        }
+        Some(prefix)
+    } else {
+        None
+    };
     let mut output_reservations = Vec::new();
     output_reservations
         .try_reserve_exact(cursors.len())
@@ -456,21 +512,39 @@ fn evaluate_all_internal<H: ExecutionHost>(
         values.resize_with(nodes.len() * rows.rows.len(), || None);
         memos.push(values);
     }
-    let mut work = 0_u64;
+    let mut work = if distance == DistanceMode::Counted {
+        u64::try_from(state_rows.len()).map_err(|_| DiscreteEvaluationError::CountOverflow)?
+    } else {
+        0
+    };
+    if work > limits.max_work {
+        return Ok(DiscreteEvaluationBatch {
+            completed,
+            stopped_at: Some((
+                0,
+                cursors[0],
+                DiscreteEvaluationStop::Limit(DiscreteEvaluationStopLimit::Work),
+            )),
+        });
+    }
+    if work > 0 {
+        if let Err(host_stop) = host.charge_work(work) {
+            return Ok(DiscreteEvaluationBatch {
+                completed,
+                stopped_at: Some((0, cursors[0], DiscreteEvaluationStop::Host(host_stop))),
+            });
+        }
+    }
     let mut completion_work = 0_u64;
+    let mut retained_support_bytes = 0_u64;
     for (anchor_index, (&cursor, &anchor_row)) in cursors.iter().zip(&anchors).enumerate() {
         let retained_anchor = anchor_row.saturating_sub(prefix);
         let available_past = match distance {
             DistanceMode::Position => u64::try_from(retained_anchor).unwrap_or(u64::MAX),
-            DistanceMode::Counted => u64::try_from(
-                state_rows
-                    .iter()
-                    .take(retained_anchor.saturating_add(1))
-                    .skip(1)
-                    .filter(|(_, row)| row.counted_edge)
-                    .count(),
-            )
-            .unwrap_or(u64::MAX),
+            DistanceMode::Counted => *counted_prefix
+                .as_ref()
+                .and_then(|prefix| prefix.get(retained_anchor))
+                .ok_or(DiscreteEvaluationError::CountOverflow)?,
         };
         let has_past_operator = nodes.iter().any(|node| {
             matches!(
@@ -490,7 +564,10 @@ fn evaluate_all_internal<H: ExecutionHost>(
                 // Keep one extra counted position before the requested reach:
                 // an evicted row can tie the oldest retained row when uncounted
                 // edges precede it, and traversal order distinguishes those rows.
-                TemporalReach::Finite(required) => available_past <= required,
+                TemporalReach::Finite(required) => match distance {
+                    DistanceMode::Position => available_past < required,
+                    DistanceMode::Counted => available_past <= required,
+                },
                 TemporalReach::Unbounded => true,
             };
         if history_missing {
@@ -538,11 +615,14 @@ fn evaluate_all_internal<H: ExecutionHost>(
         for (completion, memo) in memos.iter_mut().enumerate() {
             if let Some(cycle) = rows.cycle {
                 let mut fair = true;
+                let settled_cycle_start = cycle
+                    .start
+                    .checked_add(cycle.settle_rows)
+                    .ok_or(DiscreteEvaluationError::CountOverflow)?;
                 for root in fairness_roots {
                     let mut premise_holds = false;
                     for offset in 0..cycle.length {
-                        let at = cycle
-                            .start
+                        let at = settled_cycle_start
                             .checked_add(offset)
                             .ok_or(DiscreteEvaluationError::CountOverflow)?;
                         match evaluate_node(
@@ -707,13 +787,8 @@ fn evaluate_all_internal<H: ExecutionHost>(
             .ok_or(DiscreteEvaluationError::CountOverflow)?;
         let support_bytes_u64 =
             u64::try_from(support_bytes).map_err(|_| DiscreteEvaluationError::CountOverflow)?;
-        let retained_support_bytes = output_reservations
-            .iter()
-            .try_fold(0_u64, |total, reservation: &StorageReservation| {
-                total.checked_add(reservation.bytes())
-            });
         let total_scratch = table_bytes_u64
-            .checked_add(retained_support_bytes.ok_or(DiscreteEvaluationError::CountOverflow)?)
+            .checked_add(retained_support_bytes)
             .and_then(|value| value.checked_add(support_bytes_u64))
             .ok_or(DiscreteEvaluationError::CountOverflow)?;
         if total_scratch > limits.max_scratch_bytes {
@@ -762,6 +837,9 @@ fn evaluate_all_internal<H: ExecutionHost>(
         }
         work = next_work;
         support_keys.extend(support);
+        retained_support_bytes = retained_support_bytes
+            .checked_add(output_reservation.bytes())
+            .ok_or(DiscreteEvaluationError::CountOverflow)?;
         output_reservations.push(output_reservation);
         let possibilities = match (can_be_false, can_be_true) {
             (true, false) => DiscreteEvaluationPossibilities::False,
@@ -792,13 +870,20 @@ fn evaluate_all_internal<H: ExecutionHost>(
 
 fn reachable_slots(
     property: PreparedProperty<'_, '_>,
+    extra_roots: &[u64],
 ) -> Result<BTreeSet<usize>, DiscreteEvaluationError> {
     let nodes = property.plan.graph.nodes();
     let mut pending = Vec::new();
     pending
-        .try_reserve_exact(nodes.len())
+        .try_reserve_exact(
+            nodes
+                .len()
+                .checked_add(extra_roots.len())
+                .ok_or(DiscreteEvaluationError::CountOverflow)?,
+        )
         .map_err(|_| DiscreteEvaluationError::Allocation)?;
     pending.push(property.root());
+    pending.extend(extra_roots.iter().copied());
     let mut visited = BTreeSet::new();
     let mut slots = BTreeSet::new();
     while let Some(node_index) = pending.pop() {
@@ -1085,26 +1170,31 @@ fn evaluation_rows(
             .iter()
             .filter(|(_, metadata)| metadata.counted_edge)
             .count();
-        let past_rows = match distance {
-            DistanceMode::Position => past_margin,
-            DistanceMode::Counted if counted_progress == 0 => loop_length
-                .checked_mul(
-                    u64::try_from(property.plan.graph.nodes().len())
-                        .map_err(|_| DiscreteEvaluationError::CountOverflow)?
-                        .checked_add(1)
-                        .ok_or(DiscreteEvaluationError::CountOverflow)?,
-                )
-                .ok_or(DiscreteEvaluationError::CountOverflow)?,
-            DistanceMode::Counted => {
-                let counted_progress = u64::try_from(counted_progress)
-                    .map_err(|_| DiscreteEvaluationError::CountOverflow)?;
-                let cycles = past_margin
-                    .checked_add(counted_progress - 1)
-                    .ok_or(DiscreteEvaluationError::CountOverflow)?
-                    / counted_progress;
-                cycles
-                    .checked_mul(loop_length)
-                    .ok_or(DiscreteEvaluationError::CountOverflow)?
+        let recurrence_rows = loop_length
+            .checked_mul(
+                u64::try_from(property.plan.graph.nodes().len())
+                    .map_err(|_| DiscreteEvaluationError::CountOverflow)?
+                    .checked_add(1)
+                    .ok_or(DiscreteEvaluationError::CountOverflow)?,
+            )
+            .ok_or(DiscreteEvaluationError::CountOverflow)?;
+        let past_rows = if matches!(property.plan.summary.past_reach, TemporalReach::Unbounded) {
+            recurrence_rows
+        } else {
+            match distance {
+                DistanceMode::Position => past_margin,
+                DistanceMode::Counted if counted_progress == 0 => recurrence_rows,
+                DistanceMode::Counted => {
+                    let counted_progress = u64::try_from(counted_progress)
+                        .map_err(|_| DiscreteEvaluationError::CountOverflow)?;
+                    let cycles = past_margin
+                        .checked_add(counted_progress - 1)
+                        .ok_or(DiscreteEvaluationError::CountOverflow)?
+                        / counted_progress;
+                    cycles
+                        .checked_mul(loop_length)
+                        .ok_or(DiscreteEvaluationError::CountOverflow)?
+                }
             }
         };
         cycle_settle_rows = Some(
