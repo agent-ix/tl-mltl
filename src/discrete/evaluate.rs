@@ -1808,7 +1808,7 @@ fn candidates(
         }
         let recurrence_bound =
             cycle.is_some_and(|cycle| cycle.zero_count && distance_mode == DistanceMode::Counted);
-        if (end.is_none() && !past) || recurrence_bound {
+        if (end.is_none() && !past) || (!past && recurrence_bound) {
             if let Some(cycle) = cycle {
                 let cycle_start = cycle.start;
                 let cycle_len = cycle.length;

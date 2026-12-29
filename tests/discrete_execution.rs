@@ -917,6 +917,101 @@ fn zero_count_bounded_future_scans_the_recurrent_tied_positions() {
     );
 }
 
+#[cfg(feature = "infinite-trace")]
+// Trace: FR-044-AC-4, FR-044-AC-5, TC-191
+#[test]
+fn zero_count_past_keeps_the_stem_witness_across_loop_visits() {
+    let nodes = [
+        DiscreteNode {
+            occurrence_index: 0,
+            subformula: PreparedSubformulaIdentity::new(1321),
+            kind: DiscreteNodeKind::Atom { slot: 0 },
+        },
+        DiscreteNode {
+            occurrence_index: 1,
+            subformula: PreparedSubformulaIdentity::new(1322),
+            kind: DiscreteNodeKind::Once {
+                interval: DiscreteInterval {
+                    start: 0,
+                    end: Some(0),
+                },
+                operand: 0,
+            },
+        },
+        DiscreteNode {
+            occurrence_index: 2,
+            subformula: PreparedSubformulaIdentity::new(1323),
+            kind: DiscreteNodeKind::Globally {
+                interval: DiscreteInterval {
+                    start: 0,
+                    end: Some(0),
+                },
+                operand: 1,
+            },
+        },
+    ];
+    let slots = one_slot();
+    let graph = atom_graph(
+        "mltl.infinite-trace/v1",
+        DiscreteExtent::Open { origin: 0 },
+        &nodes,
+        &slots,
+    );
+    let (plan, mut host) = prepare_plan(graph, ExecutionRegistryIdentity::new(132), limits());
+    host.position_cells = vec![
+        (0, slots[0].identity(), AtomCell::Known(true)),
+        (1, slots[0].identity(), AtomCell::Known(false)),
+    ];
+    let property = plan.property();
+    let mut state = ExecutionState::new(
+        property,
+        ExecutionBindingIdentity::new(132),
+        execution_stream(property),
+        execution_limits(4),
+        &mut host,
+    )
+    .expect("stem and loop allocate");
+    for (cursor, position, closes_loop, loop_start) in [
+        (0, 0, false, None),
+        (1, 1, false, None),
+        (2, 1, true, Some(1)),
+    ] {
+        state
+            .advance(
+                property,
+                AdvanceInput {
+                    cursor,
+                    position,
+                    progressed: true,
+                    counted_edge: false,
+                    active: true,
+                    closes_loop,
+                    loop_start,
+                },
+                &mut host,
+            )
+            .expect("stem and loop rows advance");
+    }
+    let outcome = tl_mltl::evaluate_at(
+        property,
+        &state,
+        0,
+        DistanceMode::Counted,
+        DiscreteEvaluationLimits {
+            max_diagnostic_polls: 1,
+            max_work: 100_000,
+            max_completions: 8,
+            max_scratch_bytes: 1_000_000,
+        },
+        &mut host,
+    )
+    .expect("stem witness remains in recurrent history");
+    assert_eq!(
+        outcome.completed[0].possibilities,
+        DiscreteEvaluationPossibilities::True
+    );
+}
+
 fn prepare_plan<'a>(
     graph: DiscreteGraphInput<'a>,
     registry: ExecutionRegistryIdentity,
