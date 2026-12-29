@@ -177,6 +177,17 @@ pub fn evaluate_all<H: ExecutionHost>(
     limits: DiscreteEvaluationLimits,
     host: &mut H,
 ) -> Result<DiscreteEvaluationBatch<H::Payload>, DiscreteEvaluationError> {
+    evaluate_all_internal(property, state, cursors, distance, limits, host)
+}
+
+fn evaluate_all_internal<H: ExecutionHost>(
+    property: PreparedProperty<'_, '_>,
+    state: &ExecutionState<'_, '_>,
+    cursors: &[u64],
+    distance: DistanceMode,
+    limits: DiscreteEvaluationLimits,
+    host: &mut H,
+) -> Result<DiscreteEvaluationBatch<H::Payload>, DiscreteEvaluationError> {
     if property.key != state.property.key || !std::ptr::eq(property.plan, state.property.plan) {
         return Err(DiscreteEvaluationError::PropertyMismatch);
     }
@@ -595,6 +606,17 @@ fn state_rows(
 fn minimum_future_offset(
     property: PreparedProperty<'_, '_>,
 ) -> Result<u64, DiscreteEvaluationError> {
+    required_temporal_offset(property, true)
+}
+
+fn maximum_past_offset(property: PreparedProperty<'_, '_>) -> Result<u64, DiscreteEvaluationError> {
+    required_temporal_offset(property, false)
+}
+
+fn required_temporal_offset(
+    property: PreparedProperty<'_, '_>,
+    future: bool,
+) -> Result<u64, DiscreteEvaluationError> {
     let nodes = property.plan.graph.nodes();
     let mut values = Vec::new();
     values
@@ -643,11 +665,21 @@ fn minimum_future_offset(
                     .ok_or(DiscreteEvaluationError::CountOverflow)?,
             );
         }
-        let interval_extent = match node.kind {
-            DiscreteNodeKind::Future { interval, .. }
-            | DiscreteNodeKind::Globally { interval, .. }
-            | DiscreteNodeKind::Until { interval, .. }
-            | DiscreteNodeKind::Release { interval, .. } => interval.end.unwrap_or(interval.start),
+        let interval_extent = match (future, node.kind) {
+            (
+                true,
+                DiscreteNodeKind::Future { interval, .. }
+                | DiscreteNodeKind::Globally { interval, .. }
+                | DiscreteNodeKind::Until { interval, .. }
+                | DiscreteNodeKind::Release { interval, .. },
+            )
+            | (
+                false,
+                DiscreteNodeKind::Once { interval, .. }
+                | DiscreteNodeKind::Historically { interval, .. }
+                | DiscreteNodeKind::Since { interval, .. }
+                | DiscreteNodeKind::Triggered { interval, .. },
+            ) => interval.end.unwrap_or(interval.start),
             _ => 0,
         };
         let offset = offset
@@ -751,6 +783,8 @@ fn evaluation_rows(
     #[cfg(feature = "infinite-trace")]
     let mut cycle_start_state_index = None;
     #[cfg(feature = "infinite-trace")]
+    let mut cycle_settle_rows = None;
+    #[cfg(feature = "infinite-trace")]
     if state.loop_closed {
         let closure_index = state_rows
             .iter()
@@ -777,9 +811,20 @@ fn evaluation_rows(
         loop_rows.extend((cycle_start..=closure_index).map(|index| state_rows[index]));
         let past_margin = match property.plan.summary.past_reach {
             TemporalReach::Finite(value) => value,
-            TemporalReach::Unbounded => u64::try_from(property.plan.graph.nodes().len())
-                .map_err(|_| DiscreteEvaluationError::CountOverflow)?,
+            TemporalReach::Unbounded => maximum_past_offset(property)?,
         };
+        cycle_settle_rows = Some(
+            property
+                .plan
+                .graph
+                .nodes()
+                .len()
+                .checked_add(
+                    usize::try_from(past_margin)
+                        .map_err(|_| DiscreteEvaluationError::CountOverflow)?,
+                )
+                .ok_or(DiscreteEvaluationError::CountOverflow)?,
+        );
         let loop_length =
             u64::try_from(loop_rows.len()).map_err(|_| DiscreteEvaluationError::CountOverflow)?;
         let lookahead = match distance {
@@ -806,7 +851,7 @@ fn evaluation_rows(
     let cycle = cycle_start_state_index.map(|index| CycleRange {
         start: past_usize + index,
         length: loop_rows.len(),
-        settle_rows: property.plan.graph.nodes().len(),
+        settle_rows: cycle_settle_rows.unwrap_or(property.plan.graph.nodes().len()),
     });
     #[cfg(not(feature = "infinite-trace"))]
     let cycle = None;
@@ -847,6 +892,9 @@ fn evaluation_rows(
         });
     }
     for (storage_index, metadata) in state_rows.iter().copied() {
+        let origin_row = state_rows.first().is_some_and(|(first_index, first)| {
+            *first_index == storage_index && first.position == state.stream.origin
+        });
         rows.push(EvaluationRow {
             source: if metadata.synthetic_false {
                 RowSource::False
@@ -854,11 +902,7 @@ fn evaluation_rows(
                 RowSource::State { storage_index }
             },
             metadata: Some(metadata),
-            counted_edge: if metadata.position == state.stream.origin
-                && state_rows
-                    .first()
-                    .is_some_and(|(_, first)| first.position == state.stream.origin)
-            {
+            counted_edge: if origin_row {
                 true
             } else {
                 metadata.counted_edge

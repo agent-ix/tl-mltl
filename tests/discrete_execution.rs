@@ -2142,12 +2142,18 @@ fn unbounded_future_observes_lasso_past_after_its_transient() {
         DiscreteNode {
             occurrence_index: 0,
             subformula: PreparedSubformulaIdentity::new(1091),
-            kind: DiscreteNodeKind::True,
+            kind: DiscreteNodeKind::Atom { slot: 0 },
         },
         DiscreteNode {
             occurrence_index: 1,
             subformula: PreparedSubformulaIdentity::new(1092),
-            kind: DiscreteNodeKind::StrongPrevious { operand: 0 },
+            kind: DiscreteNodeKind::Once {
+                interval: DiscreteInterval {
+                    start: 20,
+                    end: Some(20),
+                },
+                operand: 0,
+            },
         },
         DiscreteNode {
             occurrence_index: 2,
@@ -2161,7 +2167,7 @@ fn unbounded_future_observes_lasso_past_after_its_transient() {
             },
         },
     ];
-    let slots = [];
+    let slots = one_slot();
     let graph = atom_graph(
         "mltl.infinite-trace/v1",
         DiscreteExtent::Open { origin: 0 },
@@ -2169,12 +2175,13 @@ fn unbounded_future_observes_lasso_past_after_its_transient() {
         &slots,
     );
     let (plan, mut host) = prepare_plan(graph, ExecutionRegistryIdentity::new(109), limits());
+    host.cell = Some(AtomCell::Known(true));
     let property = plan.property();
     let mut state = ExecutionState::new(
         property,
         ExecutionBindingIdentity::new(109),
         execution_stream(property),
-        execution_limits(2),
+        execution_limits(32),
         &mut host,
     )
     .expect("lasso word allocates");
@@ -2225,6 +2232,96 @@ fn unbounded_future_observes_lasso_past_after_its_transient() {
     assert_eq!(
         outcome.completed[0].possibilities,
         DiscreteEvaluationPossibilities::True
+    );
+}
+
+#[cfg(feature = "infinite-trace")]
+// Trace: FR-044-AC-4, FR-044-AC-5
+#[test]
+fn counted_lasso_does_not_invent_progress_on_a_zero_count_cycle() {
+    let nodes = [
+        DiscreteNode {
+            occurrence_index: 0,
+            subformula: PreparedSubformulaIdentity::new(1095),
+            kind: DiscreteNodeKind::Atom { slot: 0 },
+        },
+        DiscreteNode {
+            occurrence_index: 1,
+            subformula: PreparedSubformulaIdentity::new(1096),
+            kind: DiscreteNodeKind::Future {
+                interval: DiscreteInterval {
+                    start: 1,
+                    end: Some(1),
+                },
+                operand: 0,
+            },
+        },
+    ];
+    let slots = one_slot();
+    let graph = atom_graph(
+        "mltl.infinite-trace/v1",
+        DiscreteExtent::Open { origin: 0 },
+        &nodes,
+        &slots,
+    );
+    let (plan, mut host) = prepare_plan(graph, ExecutionRegistryIdentity::new(109), limits());
+    host.cell = Some(AtomCell::Known(true));
+    let property = plan.property();
+    let mut state = ExecutionState::new(
+        property,
+        ExecutionBindingIdentity::new(109),
+        execution_stream(property),
+        execution_limits(2),
+        &mut host,
+    )
+    .expect("lasso word allocates");
+    state
+        .advance(
+            property,
+            AdvanceInput {
+                cursor: 0,
+                position: 0,
+                progressed: true,
+                counted_edge: true,
+                active: true,
+                closes_loop: false,
+                loop_start: None,
+            },
+            &mut host,
+        )
+        .expect("lasso stem advances");
+    state
+        .advance(
+            property,
+            AdvanceInput {
+                cursor: 1,
+                position: 0,
+                progressed: true,
+                counted_edge: false,
+                active: true,
+                closes_loop: true,
+                loop_start: Some(0),
+            },
+            &mut host,
+        )
+        .expect("lasso closes at its admitted row");
+    let outcome = tl_mltl::evaluate_at(
+        property,
+        &state,
+        0,
+        DistanceMode::Counted,
+        DiscreteEvaluationLimits {
+            max_diagnostic_polls: 1,
+            max_work: 10_000,
+            max_completions: 8,
+            max_scratch_bytes: 100_000,
+        },
+        &mut host,
+    )
+    .expect("anchor is retained");
+    assert_eq!(
+        outcome.completed[0].possibilities,
+        DiscreteEvaluationPossibilities::False
     );
 }
 
