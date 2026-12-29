@@ -3,6 +3,20 @@
 All notable user-visible changes to `tl-mltl` are recorded here. The crate is
 distributed as a git source release (`publish = false`); versions are git tags.
 
+## 0.4.2
+
+### Added
+
+- **Incremental discrete residual execution.** `ResidualProgram` supports bounded
+  positional `Future` over one atom on a finite trace and, with `infinite-trace`,
+  unbounded `Globally` from the origin over one atom on an open prefix. Callers
+  can advance and roll back within the declared retention limits and settle an
+  admitted prefix or committed closure according to its trace profile.
+- **Authenticated residual checkpoints.** Callers can restore versioned state
+  through the original owner's authentication after earlier rows have been evicted.
+  `ResidualDetail` selects outcome-only settlement or explicitly requests ordered
+  supporting evidence. Both retain the available decisive evidence and typed reasons.
+
 ## 0.4.0
 
 Part of the second coordinated release of the MLTL crates (`tl-syntax`,
