@@ -1310,6 +1310,12 @@ fn evaluation_rows(
                 }
             }
         };
+        let lookahead = match distance {
+            DistanceMode::Position => future,
+            DistanceMode::Counted => future
+                .checked_mul(loop_length.max(1))
+                .ok_or(DiscreteEvaluationError::CountOverflow)?,
+        };
         cycle_settle_rows = Some(
             property
                 .plan
@@ -1322,22 +1328,16 @@ fn evaluation_rows(
                 )
                 .ok_or(DiscreteEvaluationError::CountOverflow)?,
         );
-        let lookahead = match distance {
-            DistanceMode::Position => future,
-            DistanceMode::Counted => future
-                .checked_mul(loop_length.max(1))
-                .ok_or(DiscreteEvaluationError::CountOverflow)?,
-        };
-        let convergence_cycles = u64::try_from(property.plan.graph.nodes().len())
+        let settle_rows = u64::try_from(property.plan.graph.nodes().len())
             .map_err(|_| DiscreteEvaluationError::CountOverflow)?
-            .checked_add(1)
-            .ok_or(DiscreteEvaluationError::CountOverflow)?;
-        let convergence = loop_length
-            .checked_mul(convergence_cycles)
-            .ok_or(DiscreteEvaluationError::CountOverflow)?;
-        let extra = lookahead
             .checked_add(past_rows)
-            .and_then(|value| value.checked_add(convergence))
+            .ok_or(DiscreteEvaluationError::CountOverflow)?;
+        let candidate_span = settle_rows
+            .checked_add(loop_length)
+            .ok_or(DiscreteEvaluationError::CountOverflow)?;
+        let extra = settle_rows
+            .checked_add(candidate_span)
+            .and_then(|value| value.checked_add(lookahead))
             .ok_or(DiscreteEvaluationError::CountOverflow)?;
         future = extra;
     }
