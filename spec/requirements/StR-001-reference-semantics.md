@@ -35,4 +35,4 @@ Inputs have passed the exact tl-syntax structural validation contract.
 
 ## Traceability
 
-This need is realized by FR-001 and FR-005 and verified by TM-001.
+This need is realized by FR-001, FR-005, and FR-044 and verified by TM-001.

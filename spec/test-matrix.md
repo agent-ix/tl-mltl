@@ -55,6 +55,7 @@ until tagged.
 | FR-027 | FR-027-AC-1 through FR-027-AC-3 | TC-086, TC-138 | ✅ implemented |
 | FR-028 | FR-028-AC-1 through FR-028-AC-3 | TC-087, TC-138, TC-139 | ✅ implemented |
 | FR-029 | FR-029-AC-2 (FR-029-AC-1 and FR-029-AC-3 withdrawn) | TC-089, TC-140 | ✅ implemented |
+| FR-044 | FR-044-AC-1 through FR-044-AC-10 | TC-188 through TC-197 | 🚧 planned |
 
 FR-027 through FR-034 and TC-138 through TC-159 are detailed in
 [TM-004](infinite-trace-test-matrix.md), the accepted TL-13 provider matrix.
@@ -63,7 +64,7 @@ FR-027 through FR-034 and TC-138 through TC-159 are detailed in
 
 | Stakeholder Req | Trace to US/FR | Test/Validation | Status |
 |---|---|---|---|
-| StR-001 | FR-001, FR-005, FR-016 | TC-001, TC-002, TC-015, TC-076 | ✅ covered |
+| StR-001 | FR-001, FR-005, FR-016, FR-044 | TC-001, TC-002, TC-015, TC-076, TC-188 through TC-197 | 🚧 FR-044 planned |
 | StR-002 | FR-002, FR-003, FR-004, FR-017 | TC-006, TC-009, TC-011, TC-081 | ✅ covered |
 | StR-003 | FR-007 | TC-025 through TC-028, TC-031, TC-034 | ✅ covered |
 
@@ -130,3 +131,13 @@ FR-027 through FR-034 and TC-138 through TC-159 are detailed in
 | TC-176 | Produce every variant of every public error and error-code enumeration by at least one test that matches the variant; a variant no reachable input produces is removed in the same change | Unit | P0 | NFR-001-AC-4 | ✅ implemented |
 | TC-177 | Run the unit and property suites under Miri on the pinned nightly named in the Makefile with the recorded flags and reduced property case counts, heavy limits lowered as the Limit Register states, and observe no undefined-behavior report | Unit | P0 | NFR-001-AC-5 | ✅ implemented |
 | TC-187 | Emit evaluation records for the true, false and pending fixtures and compare them to the evaluator, the request file and the checked-in record schema; a removed or renamed field fails | Integration | P0 | FR-005-AC-4 | ✅ implemented |
+| TC-188 | Compare one-anchor and ordered multi-anchor evaluation at origin and interior anchors against an independent direct word evaluator; cover repeated/empty anchor lists, exact result order, and stop-prefix attribution | Property | P0 | FR-044-AC-1 | 🚧 planned |
+| TC-189 | Enumerate nested future, past and mixed formulas over inclusive intervals, checking nonzero guards, origin extension, cutoff refusal, and exact W/M lowering against independent definitions | Property | P0 | FR-044-AC-2 | 🚧 planned |
+| TC-190 | Compare closed/open event and sample words through silent positions, progress without event rows, origin/each activation, unknown future, closure, first-failure ordering, and `F[0,) p` at origin with `p` true at the first observed position, without liveness settlement | Property | P0 | FR-044-AC-3 | 🚧 planned |
+| TC-191 | Compare positional and counted interval evaluation with independent edge-distance vectors, including uncounted positions, zero-count loops, counted loops, and the closing edge | Property | P0 | FR-044-AC-4 | 🚧 planned |
+| TC-192 | Compare profile-bound infinite-prefix outcomes, FR-033 settlement, lasso past transients/fixed points, common partial-cell completions including correlated `p or not p`, and fair projections with independent semantics | Property | P0 | FR-044-AC-5 | 🚧 planned |
+| TC-193 | Check every activation and first failure across 120 finite words and 102 lasso decompositions using independent native and development-only oracles; use `evaluate_closed_trace_v1` and `evaluate_origin_complete` instead of legacy clipping; require constructor-independent vectors and zero-guard/clipping mutations to fail | Property | P0 | FR-044-AC-6 | 🚧 planned |
+| TC-194 | Compare the two `mltl_differential.rs` suites for TC-2604/3024 and verify mixed export remains refused under FR-932 | Integration | P0 | FR-044-AC-7 | 🚧 planned |
+| TC-195 | Exercise all existing finite, prefix, past, and infinite entry points through the shared evaluator and compare profile, result, and refusal behavior to their prior contracts | Integration | P0 | FR-044-AC-8 | 🚧 planned |
+| TC-196 | Submit anchors outside each admitted binding domain and observe the typed refusal before atom reads or a partial result | Unit | P0 | FR-044-AC-9 | 🚧 planned |
+| TC-197 | Compare TL and current FSL on their same supported semantics and outputs including cold preparation; measure cold/warm scaling across word length, formula DAG size, repeated subformulas, ambiguous cells, and anchor count; reconcile charged work, decoding, materialization, cancellation, and peak scratch, and disposition each reported phase regression before promotion | Benchmark | P0 | FR-044-AC-10 | 🚧 planned |
