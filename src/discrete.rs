@@ -1540,6 +1540,8 @@ pub use evaluate::{
     evaluate_all, evaluate_all_with_fairness, evaluate_at, evaluate_at_with_fairness,
     DiscreteEvaluation, DiscreteEvaluationBatch, DiscreteEvaluationError, DiscreteEvaluationLimits,
     DiscreteEvaluationPossibilities, DiscreteEvaluationReason, DiscreteEvaluationStop,
-    DiscreteEvaluationStopLimit, DistanceMode, ResidualError, ResidualExecution,
-    ResidualInstruction, ResidualLimits, ResidualProgram, ResidualUndo, RESIDUAL_PROGRAM_V1,
+    DiscreteEvaluationStopLimit, DistanceMode, ResidualCheckpointHeader, ResidualCheckpointInput,
+    ResidualError, ResidualExecution, ResidualInstruction, ResidualLimits, ResidualProgram,
+    ResidualRestoreError, ResidualRestoreHost, ResidualRestoreRequest, ResidualUndo,
+    RESIDUAL_CHECKPOINT_V1, RESIDUAL_PROGRAM_V1,
 };

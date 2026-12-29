@@ -117,7 +117,21 @@ impl<'plan, 'graph> ExecutionState<'plan, 'graph> {
         carry: ExecutionCarryInput<'_>,
         host: &mut H,
     ) -> Result<Self, ExecutionRestoreError<H::Payload>> {
-        let header = carry.header;
+        Self::check_restore_header(property, stream, limits, carry.header)?;
+        let host_error = |error| ExecutionRestoreError::Execution(ExecutionError::Host(error));
+        host.poll_cancel().map_err(host_error)?;
+        host.authenticate_carry(property, binding, &carry)
+            .map_err(host_error)?;
+        Self::validate_restore_rows(property, &carry, host)?;
+        Self::install_restore_rows(property, binding, stream, limits, carry, host)
+    }
+
+    pub(super) fn check_restore_header<P>(
+        property: PreparedProperty<'plan, 'graph>,
+        stream: ExecutionStream,
+        limits: ExecutionLimits,
+        header: ExecutionCarryHeader,
+    ) -> Result<(), ExecutionRestoreError<P>> {
         if header.version != EXECUTION_CARRY_V1 {
             return Err(ExecutionRestoreError::UnsupportedVersion {
                 version: header.version,
@@ -132,12 +146,16 @@ impl<'plan, 'graph> ExecutionState<'plan, 'graph> {
         {
             return Err(ExecutionRestoreError::StreamMismatch);
         }
-        let host_error = |error| ExecutionRestoreError::Execution(ExecutionError::Host(error));
-        host.poll_cancel().map_err(host_error)?;
-        host.authenticate_carry(property, binding, &carry)
-            .map_err(host_error)?;
+        Ok(())
+    }
+
+    pub(super) fn validate_restore_rows<H: ExecutionHost>(
+        property: PreparedProperty<'plan, 'graph>,
+        carry: &ExecutionCarryInput<'_>,
+        host: &mut H,
+    ) -> Result<(), ExecutionRestoreError<H::Payload>> {
         let slots = property.plan.read_order.len();
-        if carry.rows.len() as u64 > header.capacity
+        if carry.rows.len() as u64 > carry.header.capacity
             || carry.rows.len().checked_mul(slots) != Some(carry.cells.len())
         {
             return Err(ExecutionRestoreError::CarryShape);
@@ -150,7 +168,17 @@ impl<'plan, 'graph> ExecutionState<'plan, 'graph> {
                 ExecutionError::CountOverflow,
             ))?;
         charge_restore(host, work)?;
-        validate_carry(property, slots, &carry, host)?;
+        validate_carry(property, slots, carry, host)
+    }
+
+    pub(super) fn install_restore_rows<H: ExecutionHost>(
+        property: PreparedProperty<'plan, 'graph>,
+        binding: ExecutionBindingIdentity,
+        stream: ExecutionStream,
+        limits: ExecutionLimits,
+        carry: ExecutionCarryInput<'_>,
+        host: &mut H,
+    ) -> Result<Self, ExecutionRestoreError<H::Payload>> {
         let mut restored = Self::new(property, binding, stream, limits, host)
             .map_err(ExecutionRestoreError::Execution)?;
         for (row, saved) in restored.positions.iter_mut().zip(carry.rows) {
@@ -166,8 +194,8 @@ impl<'plan, 'graph> ExecutionState<'plan, 'graph> {
                 restored.loop_closed = last.closes_loop;
             }
         }
-        restored.usage = header.usage;
-        restored.closure = header.closure;
+        restored.usage = carry.header.usage;
+        restored.closure = carry.header.closure;
         Ok(restored)
     }
 }

@@ -210,7 +210,7 @@ the continuation SHALL keep the original observation path and its debits.
 
 The checkpoint for the bounded positional future continuation SHALL include
 the base carry, the TL program version and instruction, the original anchor,
-the capped completion count input, the first missing or conflicting reason,
+the saturated count of unknown cells, the first missing or conflicting reason,
 both completion extremes' first decisive keys, and the ordered support keys.
 The host SHALL encode the checkpoint and authenticate the entire payload in
 one operation against the current prepared owner, binding, admitted stream
@@ -219,8 +219,9 @@ checkpoint or an unsupported checkpoint version with a typed version
 refusal. TL SHALL reject incompatible instructions and, before allocation,
 validate the base carry, anchor and support ordering against the retained
 rows and current limits. It SHALL precharge one unit for the continuation
-plus one per support key for validation and one per support key for
-installation, separately from host authentication and base restore work.
+plus one per retained cell and support key for validation, and one per
+support key for installation, separately from host authentication and
+base restore work.
 TL SHALL reserve restored storage under the current owner and install a
 fresh undo identity. Restoration SHALL preserve the exact continuation
 facts and SHALL perform no historical observation read or evaluation.

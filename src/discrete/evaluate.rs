@@ -15,8 +15,10 @@ use super::{
 #[path = "evaluate/residual.rs"]
 mod residual;
 pub use residual::{
-    ResidualError, ResidualExecution, ResidualInstruction, ResidualLimits, ResidualProgram,
-    ResidualUndo, RESIDUAL_PROGRAM_V1,
+    ResidualCheckpointHeader, ResidualCheckpointInput, ResidualError, ResidualExecution,
+    ResidualInstruction, ResidualLimits, ResidualProgram, ResidualRestoreError,
+    ResidualRestoreHost, ResidualRestoreRequest, ResidualUndo, RESIDUAL_CHECKPOINT_V1,
+    RESIDUAL_PROGRAM_V1,
 };
 
 /// Distance used by temporal intervals while traversing a word.

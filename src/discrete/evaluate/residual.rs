@@ -8,6 +8,13 @@ use crate::discrete::{
 };
 use tl_syntax::formula::discrete::DiscreteExtent;
 
+#[path = "residual/checkpoint.rs"]
+mod checkpoint;
+pub use checkpoint::{
+    ResidualCheckpointHeader, ResidualCheckpointInput, ResidualRestoreError, ResidualRestoreHost,
+    ResidualRestoreRequest, RESIDUAL_CHECKPOINT_V1,
+};
+
 /// First executable instruction set for discrete residuals.
 pub const RESIDUAL_PROGRAM_V1: u16 = 1;
 
@@ -229,24 +236,11 @@ impl<'plan, 'graph, Activation> ResidualExecution<'plan, 'graph, Activation> {
             return Err(ResidualError::UnsupportedProperty);
         }
         let ResidualInstruction::ExistsOverPositions { atom, start, end } = program.instruction;
-        let capacity = end
-            .checked_sub(start)
-            .and_then(|distance| distance.checked_add(1))
-            .ok_or(ResidualError::UnsupportedProperty)?
-            .min(limits.max_evidence_keys);
-        let capacity = usize::try_from(capacity).map_err(|_| ResidualError::Allocation)?;
-        let evidence_bytes = bytes_for::<AtomCellKey>(capacity).ok_or(ResidualError::Allocation)?;
-        let storage_bytes = bytes_for::<Continuation>(1)
-            .and_then(|bytes| bytes.checked_add(evidence_bytes))
-            .ok_or(ResidualError::Allocation)?;
+        let storage = ResidualStorage::for_window(start, end, limits)?;
         let execution =
             ExecutionState::new(program.property, binding, stream, execution_limits, host)
                 .map_err(ResidualError::Execution)?;
-        let storage = retention_storage(host, storage_bytes)?;
-        let mut evidence = Vec::new();
-        evidence
-            .try_reserve_exact(capacity)
-            .map_err(|_| ResidualError::Allocation)?;
+        let (evidence, storage) = storage.reserve(host)?;
         Ok(Self {
             execution,
             activation,
@@ -330,11 +324,7 @@ impl<'plan, 'graph, Activation> ResidualExecution<'plan, 'graph, Activation> {
         let Some((row, [Some(cell)])) = self.execution.carry_row(self.execution.len - 1) else {
             return Err(ResidualError::UnsupportedProperty);
         };
-        let (known, reason) = match cell {
-            AtomCell::Known(value) => (Some(*value), None),
-            AtomCell::Missing(_) => (None, Some(DiscreteEvaluationReason::MissingCell)),
-            AtomCell::Conflicting(_) => (None, Some(DiscreteEvaluationReason::ConflictingCell)),
-        };
+        let (known, reason) = residual_cell(*cell);
         // Counts above 63 all have the identical completion refusal.
         self.continuation.unknowns =
             (self.continuation.unknowns + usize::from(known.is_none())).min(u64::BITS as usize);
@@ -543,6 +533,50 @@ impl<'plan, 'graph, Activation> ResidualExecution<'plan, 'graph, Activation> {
             completed,
             stopped_at: None,
         })
+    }
+}
+
+fn residual_cell(cell: AtomCell) -> (Option<bool>, Option<DiscreteEvaluationReason>) {
+    match cell {
+        AtomCell::Known(value) => (Some(value), None),
+        AtomCell::Missing(_) => (None, Some(DiscreteEvaluationReason::MissingCell)),
+        AtomCell::Conflicting(_) => (None, Some(DiscreteEvaluationReason::ConflictingCell)),
+    }
+}
+
+struct ResidualStorage {
+    capacity: usize,
+    bytes: u64,
+}
+
+impl ResidualStorage {
+    fn for_window<P>(
+        start: u64,
+        end: u64,
+        limits: ResidualLimits,
+    ) -> Result<Self, ResidualError<P>> {
+        let capacity = end
+            .checked_sub(start)
+            .and_then(|distance| distance.checked_add(1))
+            .ok_or(ResidualError::UnsupportedProperty)?
+            .min(limits.max_evidence_keys);
+        let capacity = usize::try_from(capacity).map_err(|_| ResidualError::Allocation)?;
+        let bytes = bytes_for::<AtomCellKey>(capacity)
+            .and_then(|evidence| evidence.checked_add(bytes_for::<Continuation>(1)?))
+            .ok_or(ResidualError::Allocation)?;
+        Ok(Self { capacity, bytes })
+    }
+
+    fn reserve<H: ExecutionHost>(
+        self,
+        host: &mut H,
+    ) -> Result<(Vec<AtomCellKey>, StorageReservation), ResidualError<H::Payload>> {
+        let storage = retention_storage(host, self.bytes)?;
+        let mut evidence = Vec::new();
+        evidence
+            .try_reserve_exact(self.capacity)
+            .map_err(|_| ResidualError::Allocation)?;
+        Ok((evidence, storage))
     }
 }
 
