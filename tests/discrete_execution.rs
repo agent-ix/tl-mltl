@@ -1026,7 +1026,7 @@ fn detached_atoms_do_not_enter_read_order_and_future_reach_does_not_add_history(
         ),
         Err(PlanPreparationError::Invalid(
             PreparationError::WorkLimitExceeded {
-                work: 16,
+                work: 17,
                 limit: 10,
             }
         ))

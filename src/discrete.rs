@@ -277,10 +277,12 @@ impl<'a> PreparedPlan<'a> {
         }
         let nodes = graph.nodes();
         // Preflight the worst-case aggregate without walking operand rows.
-        // Four full-node scans run, and reachability and reach-fold each
-        // inspect at most two operands per row.
+        // Four full-node scans run, reachability and reach-fold each inspect
+        // at most two operands per row, and the atom-slot seen table is
+        // initialized once.
         let preparation_work = node_count
             .checked_mul(8)
+            .and_then(|work| work.checked_add(slot_count))
             .ok_or(PlanPreparationError::Invalid(
                 PreparationError::CountOverflow,
             ))?;
@@ -508,20 +510,22 @@ impl<'a> PreparedPlan<'a> {
                         }
                         .into());
                     }
-                    reach = child(left)?.max(child(right)?);
+                    let left_reach = child(left)?;
+                    let right_reach = child(right)?;
+                    reach = left_reach.max(right_reach);
                     if matches!(
                         node.kind,
                         DiscreteNodeKind::Until { .. } | DiscreteNodeKind::Release { .. }
                     ) {
                         reach.future = reach.future.add(interval.end)?;
-                        reach.past = child(left)?
+                        reach.past = left_reach
                             .past
-                            .max(child(right)?.past.subtract(interval.start));
+                            .max(right_reach.past.subtract(interval.start));
                     } else {
                         reach.past = reach.past.add(interval.end)?;
-                        reach.future = child(left)?
+                        reach.future = left_reach
                             .future
-                            .max(child(right)?.future.subtract(interval.start));
+                            .max(right_reach.future.subtract(interval.start));
                     }
                 }
             }

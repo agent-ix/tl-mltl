@@ -127,9 +127,10 @@ that visit. Existing public evaluator APIs remain adapters to the same
 preparation semantics; they do not silently select new defaults.
 
 The preparation work ceiling SHALL cover the complete preparation walk,
-including operand accounting, root reachability, reach derivation, and
-capability discovery. TL SHALL check a conservative worst-case aggregate from
-the row count before scanning operand rows or reserving preparation scratch.
+including operand accounting, root reachability, reach derivation, capability
+discovery, and atom-slot seen-table initialization. TL SHALL check a
+conservative worst-case aggregate from the row and slot counts before scanning
+operand rows or reserving preparation scratch.
 A stop on a later stream append
 SHALL preserve all previously committed carry rows and usage; the owner can
 resume by retrying that same next input. The host MAY report lineage entries
