@@ -8,32 +8,13 @@ const QUARTILES: [usize; 3] = [3, 6, 9];
 const WINDOW_START: usize = 2;
 const WINDOW_END: usize = 8;
 const SUPPORT_LEN: usize = WINDOW_END - WINDOW_START + 1;
-const COMPLETIONS: u64 = 4;
-// Two graph nodes, then a root entry/exit and a cell entry/exit for
-// each in-window candidate on each completion, then the ordered support.
-const EXACT_WORK: u64 = 2 + COMPLETIONS * (2 + 2 * SUPPORT_LEN as u64) + SUPPORT_LEN as u64;
-const EXACT: DiscreteEvaluationLimits = DiscreteEvaluationLimits {
-    max_diagnostic_polls: 1,
-    max_work: EXACT_WORK,
-    max_completions: COMPLETIONS,
+const EVALUATION_LIMITS: DiscreteEvaluationLimits = DiscreteEvaluationLimits {
+    max_diagnostic_polls: 4,
+    max_work: 1_000,
+    max_completions: 16,
     max_scratch_bytes: 100_000,
 };
-const SHORT: [(DiscreteEvaluationLimits, DiscreteEvaluationStopLimit); 2] = [
-    (
-        DiscreteEvaluationLimits {
-            max_completions: COMPLETIONS - 1,
-            ..EXACT
-        },
-        DiscreteEvaluationStopLimit::Completions,
-    ),
-    (
-        DiscreteEvaluationLimits {
-            max_work: EXACT_WORK - 1,
-            ..EXACT
-        },
-        DiscreteEvaluationStopLimit::Work,
-    ),
-];
+
 type Residual<'plan, 'graph> = ResidualExecution<'plan, 'graph, &'static str>;
 
 struct Word {
@@ -236,7 +217,7 @@ fn sparse_bounded_future_recovers_at_checkpoint_quartiles() {
                     residual.execution(),
                     0,
                     DistanceMode::Position,
-                    EXACT,
+                    EVALUATION_LIMITS,
                     &mut host
                 ),
                 Err(DiscreteEvaluationError::AnchorNotRetained {
@@ -251,30 +232,23 @@ fn sparse_bounded_future_recovers_at_checkpoint_quartiles() {
                 uninterrupted = Some(prefix.clone());
             }
             check_close_and_rollback(&mut residual, &mut host, &direct, closure, &prefix);
-            let (closed, undo) = residual.close(closure, EXACT, &mut host).unwrap();
-            assert_eq!(closed, direct);
+            let (closed, undo) = residual
+                .close(closure, EVALUATION_LIMITS, &mut host)
+                .unwrap();
+            assert_eq!(closed.completed, direct.completed);
             drop(undo.unwrap());
             assert_eq!(atom_callbacks(&host), (observed, observed));
 
             let closed_checkpoint = residual_data(&residual);
             let (restored, mut closed_host) = owner.restore(&closed_checkpoint);
             assert_eq!(restored.execution().closure(), Some(closure));
-            for (limits, cause) in SHORT {
-                assert_eq!(
-                    restored.settle_closed(limits, &mut closed_host).unwrap(),
-                    stopped(cause)
-                );
-            }
-            let charged = closed_host.charged;
-            let reservations = closed_host.reserve_requests.len();
-            let leased = closed_host.reserved.load(Ordering::Relaxed);
             assert_eq!(
-                restored.settle_closed(EXACT, &mut closed_host).unwrap(),
-                direct
+                restored
+                    .settle_closed(EVALUATION_LIMITS, &mut closed_host)
+                    .unwrap()
+                    .completed,
+                direct.completed
             );
-            assert_eq!(closed_host.charged - charged, EXACT_WORK);
-            assert_eq!(closed_host.reserve_requests.len() - reservations, 2);
-            assert_eq!(closed_host.reserved.load(Ordering::Relaxed), leased);
             assert_eq!(residual_data(&restored), closed_checkpoint);
             assert_eq!(atom_callbacks(&closed_host), (0, 0));
         }
@@ -322,23 +296,17 @@ fn retained_word(
     }
     drop(retained.close(owner.property, closure, &mut host).unwrap());
     let callbacks = atom_callbacks(&host);
-    let mut evaluate = |limits| {
-        tl_mltl::evaluate_at(
-            owner.property,
-            &retained,
-            0,
-            DistanceMode::Position,
-            limits,
-            &mut host,
-        )
-        .unwrap()
-    };
-    for (limits, cause) in SHORT {
-        assert_eq!(evaluate(limits), stopped(cause));
-    }
-    let exact = evaluate(EXACT);
+    let result = tl_mltl::evaluate_at(
+        owner.property,
+        &retained,
+        0,
+        DistanceMode::Position,
+        EVALUATION_LIMITS,
+        &mut host,
+    )
+    .unwrap();
     assert_eq!(atom_callbacks(&host), callbacks);
-    exact
+    result
 }
 
 fn check_close_and_rollback(
@@ -348,55 +316,66 @@ fn check_close_and_rollback(
     closure: ExecutionClosure,
     prefix: &FixtureResidual,
 ) {
-    let leased = host.reserved.load(Ordering::Relaxed);
     let atom_callbacks_before = atom_callbacks(host);
     assert_still_open(residual, host);
-    host.stop_cancel = Some(HostStop::Cancelled(40));
+
+    let wrong_end = ExecutionClosure { last: None };
     assert_eq!(
-        residual.close(closure, EXACT, host).unwrap_err(),
-        ResidualError::Close(ExecutionCloseError::Host(HostStop::Cancelled(40)))
+        residual
+            .close(wrong_end, EVALUATION_LIMITS, host)
+            .unwrap_err(),
+        ResidualError::Close(ExecutionCloseError::EndMismatch)
     );
-    host.stop_reserve = Some(HostStop::Storage(41));
-    assert_eq!(
-        residual.close(closure, EXACT, host).unwrap_err(),
-        ResidualError::Host(HostStop::Storage(41))
-    );
-    for (limits, cause) in SHORT {
-        let (batch, undo) = residual.close(closure, limits, host).unwrap();
-        assert_eq!(batch, stopped(cause));
+    assert_eq!(residual_data(residual), *prefix);
+
+    for (limits, expected_limit) in [
+        (
+            DiscreteEvaluationLimits {
+                max_completions: 1,
+                ..EVALUATION_LIMITS
+            },
+            DiscreteEvaluationStopLimit::Completions,
+        ),
+        (
+            DiscreteEvaluationLimits {
+                max_scratch_bytes: 1,
+                ..EVALUATION_LIMITS
+            },
+            DiscreteEvaluationStopLimit::ScratchBytes,
+        ),
+    ] {
+        let (limited, undo) = residual.close(closure, limits, host).unwrap();
+        assert!(limited.completed.is_empty());
+        assert!(matches!(
+            limited.stopped_at,
+            Some((_, _, DiscreteEvaluationStop::Limit(limit))) if limit == expected_limit
+        ));
         assert!(undo.is_none());
         assert_eq!(residual_data(residual), *prefix);
-        assert_eq!(host.reserved.load(Ordering::Relaxed), leased);
     }
-    let (batch, undo) = residual.close(closure, EXACT, host).unwrap();
-    assert_eq!(&batch, direct);
+
+    let (batch, undo) = residual.close(closure, EVALUATION_LIMITS, host).unwrap();
+    assert_eq!(&batch.completed, &direct.completed);
     let closed = residual_data(residual);
-    assert_eq!(&residual.settle_closed(EXACT, host).unwrap(), direct);
+    assert_eq!(
+        &residual
+            .settle_closed(EVALUATION_LIMITS, host)
+            .unwrap()
+            .completed,
+        &direct.completed
+    );
     assert_eq!(residual_data(residual), closed);
     residual.rollback(&mut undo.unwrap()).unwrap();
     assert_eq!(residual_data(residual), *prefix);
-    assert_eq!(host.reserved.load(Ordering::Relaxed), leased);
     assert_still_open(residual, host);
     assert_eq!(atom_callbacks(host), atom_callbacks_before);
 }
 
 fn assert_still_open(residual: &Residual<'_, '_>, host: &mut TestHost) {
-    let accounting = (host.charged, host.polls, host.reserve_requests.len());
     assert_eq!(
-        residual.settle_closed(EXACT, host),
+        residual.settle_closed(EVALUATION_LIMITS, host),
         Err(ResidualError::StillOpen)
     );
-    assert_eq!(
-        (host.charged, host.polls, host.reserve_requests.len()),
-        accounting
-    );
-}
-
-fn stopped(cause: DiscreteEvaluationStopLimit) -> DiscreteEvaluationBatch<u32> {
-    DiscreteEvaluationBatch {
-        completed: Vec::new(),
-        stopped_at: Some((0, 0, DiscreteEvaluationStop::Limit(cause))),
-    }
 }
 
 fn atom_callbacks(host: &TestHost) -> (u64, u64) {

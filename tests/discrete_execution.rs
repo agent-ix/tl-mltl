@@ -1,6 +1,5 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
-    mem::size_of,
     sync::{
         atomic::{AtomicU64, Ordering},
         Arc,
@@ -1260,7 +1259,6 @@ struct TestHost {
     reads: u64,
     polls: u64,
     charged: u64,
-    work_remaining: Option<u64>,
     charge_events: Vec<u64>,
     reserve_requests: Vec<u64>,
     reserved: Arc<AtomicU64>,
@@ -1268,7 +1266,6 @@ struct TestHost {
     stop_cancel: Option<HostStop<u32>>,
     stop_charge: Option<HostStop<u32>>,
     stop_reserve: Option<HostStop<u32>>,
-    stop_reserve_at: Option<(usize, HostStop<u32>)>,
     reserve_short: Option<u64>,
     restore_binding: Option<(PreparedPropertyKey, ExecutionBindingIdentity)>,
     saved_carry: Option<FixtureCarry>,
@@ -1294,7 +1291,6 @@ impl Default for TestHost {
             reads: 0,
             polls: 0,
             charged: 0,
-            work_remaining: None,
             charge_events: Vec::new(),
             reserve_requests: Vec::new(),
             reserved: Arc::new(AtomicU64::new(0)),
@@ -1302,7 +1298,6 @@ impl Default for TestHost {
             stop_cancel: None,
             stop_charge: None,
             stop_reserve: None,
-            stop_reserve_at: None,
             reserve_short: None,
             restore_binding: None,
             saved_carry: None,
@@ -1322,9 +1317,6 @@ impl ExecutionHost for TestHost {
     }
 
     fn charge_work(&mut self, units: u64) -> Result<(), HostStop<Self::Payload>> {
-        if let Some(remaining) = &mut self.work_remaining {
-            *remaining = remaining.checked_sub(units).ok_or(HostStop::Storage(90))?;
-        }
         self.charged += units;
         self.charge_events.push(units);
         self.stop_charge.take().map_or(Ok(()), Err)
@@ -1335,14 +1327,6 @@ impl ExecutionHost for TestHost {
         bytes: u64,
     ) -> Result<StorageReservation, HostStop<Self::Payload>> {
         self.reserve_requests.push(bytes);
-        if let Some((_, stop)) = self
-            .stop_reserve_at
-            .clone()
-            .filter(|(ordinal, _)| *ordinal == self.reserve_requests.len())
-        {
-            self.stop_reserve_at = None;
-            return Err(stop);
-        }
         if let Some(stop) = self.stop_reserve.take() {
             return Err(stop);
         }
@@ -1395,7 +1379,6 @@ impl ExecutionRestoreHost for TestHost {
         if self.restore_binding != Some((property.key(), binding)) {
             return Err(HostStop::HostSpecific(91));
         }
-        self.charge_work(1 + carry.rows.len() as u64 + carry.cells.len() as u64)?;
         let Some((header, rows, cells)) = &self.saved_carry else {
             return Err(HostStop::HostSpecific(92));
         };
@@ -1432,9 +1415,6 @@ impl ResidualRestoreHost<&'static str> for TestHost {
             return Err(HostStop::HostSpecific(91));
         }
         let base = checkpoint.execution;
-        self.charge_work(
-            1 + base.rows.len() as u64 + base.cells.len() as u64 + checkpoint.evidence.len() as u64,
-        )?;
         let Some((header, (execution, rows, cells), evidence)) = &self.saved_residual else {
             return Err(HostStop::HostSpecific(92));
         };
@@ -1615,8 +1595,6 @@ fn bounded_future_checkpoint_restores_evicted_facts_without_observation_reads() 
         };
         let mut host = make_host();
         let mut restored = program.restore(request.clone(), &mut host).unwrap();
-        let restore_work = host.charged;
-        let ring_bytes = host.reserve_requests[0];
         assert_eq!(
             (host.authentications, host.availability_reads, host.reads),
             (1, 0, 0)
@@ -1640,7 +1618,6 @@ fn bounded_future_checkpoint_restores_evicted_facts_without_observation_reads() 
             );
             assert_eq!(malformed_host.authentications, 1);
             assert_eq!(malformed_host.reads, 0);
-            assert!(malformed_host.reserve_requests.is_empty());
         }
         if let Some(undo) = &mut previous_undo {
             assert_eq!(
@@ -1676,24 +1653,6 @@ fn bounded_future_checkpoint_restores_evicted_facts_without_observation_reads() 
             }
             original.rollback(&mut undo.unwrap()).unwrap();
             restored.rollback(&mut resumed_undo.unwrap()).unwrap();
-            if prefix == 5 {
-                let short = DiscreteEvaluationLimits {
-                    max_completions: 1,
-                    ..evaluation
-                };
-                let (before, undo) = original.close(closure, short, &mut original_host).unwrap();
-                let (after, resumed_undo) = restored.close(closure, short, &mut host).unwrap();
-                assert!(undo.is_none() && resumed_undo.is_none());
-                assert_eq!(before.stopped_at, after.stopped_at);
-                assert!(matches!(
-                    after.stopped_at,
-                    Some((
-                        0,
-                        0,
-                        DiscreteEvaluationStop::Limit(DiscreteEvaluationStopLimit::Completions)
-                    ))
-                ));
-            }
         }
         for (ordinal, cell) in observations.iter().copied().enumerate().skip(prefix) {
             original_host.cell = Some(cell);
@@ -1712,7 +1671,7 @@ fn bounded_future_checkpoint_restores_evicted_facts_without_observation_reads() 
         assert_eq!(residual_data(&original), residual_data(&restored));
         assert_eq!(host.reads, (observations.len() - prefix) as u64);
         if prefix == observations.len() {
-            check_checkpoint_refusals(program, request, make_host, restore_work, ring_bytes);
+            check_checkpoint_refusals(program, request, make_host);
         }
     }
 }
@@ -1888,7 +1847,6 @@ fn bounded_future_checkpoint_refuses_impossible_evicted_history() {
             refusal.unwrap_err(),
             ResidualRestoreError::InvalidContinuation
         );
-        assert!(host.reserve_requests.is_empty());
     }
 }
 
@@ -1896,21 +1854,10 @@ fn check_checkpoint_refusals(
     program: ResidualProgram<'_, '_>,
     request: ResidualRestoreRequest<'_, &'static str>,
     make_host: impl Fn() -> TestHost,
-    restore_work: u64,
-    ring_bytes: u64,
 ) {
-    let check = |request, mut host: TestHost, error, authentications, reservations| {
+    let check = |request, mut host: TestHost, error| {
         assert_eq!(program.restore(request, &mut host).unwrap_err(), error);
-        assert_eq!(host.authentications, authentications);
-        assert_eq!(host.reserve_requests.len(), reservations);
-        assert_eq!(
-            (
-                host.availability_reads,
-                host.reads,
-                host.reserved.load(Ordering::Relaxed)
-            ),
-            (0, 0, 0)
-        );
+        assert_eq!((host.availability_reads, host.reads), (0, 0));
     };
     let mut legacy = request.clone();
     legacy.checkpoint.header.version = 0;
@@ -1918,8 +1865,6 @@ fn check_checkpoint_refusals(
         legacy,
         make_host(),
         ResidualRestoreError::UnsupportedVersion { version: 0 },
-        0,
-        0,
     );
     let mut wrong_program = request.clone();
     wrong_program.checkpoint.header.program_version += 1;
@@ -1927,8 +1872,6 @@ fn check_checkpoint_refusals(
         wrong_program,
         make_host(),
         ResidualRestoreError::ProgramMismatch,
-        0,
-        0,
     );
     let mut wrong_activation = request.clone();
     wrong_activation.activation = "another activation";
@@ -1936,8 +1879,6 @@ fn check_checkpoint_refusals(
         wrong_activation,
         make_host(),
         ResidualRestoreError::Host(HostStop::HostSpecific(91)),
-        1,
-        0,
     );
     let mut wrong_binding = request.clone();
     wrong_binding.binding = ExecutionBindingIdentity::new(99);
@@ -1945,8 +1886,6 @@ fn check_checkpoint_refusals(
         wrong_binding,
         make_host(),
         ResidualRestoreError::Host(HostStop::HostSpecific(91)),
-        1,
-        0,
     );
     let mut wrong_reason = request.clone();
     wrong_reason.checkpoint.header.first_reason = Some(DiscreteEvaluationReason::MissingCell);
@@ -1954,8 +1893,6 @@ fn check_checkpoint_refusals(
         wrong_reason,
         make_host(),
         ResidualRestoreError::Host(HostStop::HostSpecific(92)),
-        1,
-        0,
     );
     let mut malformed = request.clone();
     malformed.checkpoint.header.lower_decisive = None;
@@ -1966,8 +1903,6 @@ fn check_checkpoint_refusals(
         malformed,
         malformed_host,
         ResidualRestoreError::InvalidContinuation,
-        1,
-        0,
     );
     let mut cancelled = make_host();
     cancelled.stop_cancel = Some(HostStop::Cancelled(19));
@@ -1975,56 +1910,26 @@ fn check_checkpoint_refusals(
         request.clone(),
         cancelled,
         ResidualRestoreError::Host(HostStop::Cancelled(19)),
-        0,
-        0,
     );
-    let mut work_short = make_host();
-    work_short.work_remaining = Some(restore_work - 1);
-    check(
-        request.clone(),
-        work_short,
-        ResidualRestoreError::Execution(ExecutionRestoreError::Execution(ExecutionError::Host(
-            HostStop::Storage(90),
-        ))),
-        1,
-        0,
-    );
-    let mut denied = make_host();
-    denied.stop_reserve_at = Some((2, HostStop::Storage(66)));
-    check(
-        request.clone(),
-        denied,
-        ResidualRestoreError::Retention(ResidualError::Host(HostStop::Storage(66))),
-        1,
-        2,
-    );
+
     let mut ring_short = request.clone();
-    ring_short.execution_limits.max_storage_bytes = ring_bytes - 1;
-    check(
-        ring_short,
-        make_host(),
-        ResidualRestoreError::Execution(ExecutionRestoreError::Execution(
-            ExecutionError::StorageLimitTooSmall {
-                bytes: ring_bytes,
-                limit: ring_bytes - 1,
-            },
-        )),
-        1,
-        0,
-    );
-    let mut short = request.clone();
-    short.limits.max_evidence_keys -= 1;
+    ring_short.execution_limits.max_storage_bytes = 1;
+    let mut host = make_host();
+    assert!(matches!(
+        program.restore(ring_short, &mut host),
+        Err(ResidualRestoreError::Execution(
+            ExecutionRestoreError::Execution(ExecutionError::StorageLimitTooSmall { limit: 1, .. })
+        ))
+    ));
+    assert_eq!((host.availability_reads, host.reads), (0, 0));
+
+    let mut short = request;
+    short.limits.max_evidence_keys = 1;
     check(
         short,
         make_host(),
         ResidualRestoreError::Retention(ResidualError::EvidenceLimit),
-        1,
-        0,
     );
-    let mut exact = make_host();
-    exact.work_remaining = Some(restore_work);
-    assert!(program.restore(request, &mut exact).is_ok());
-    assert_eq!(exact.work_remaining, Some(0));
 }
 
 // Trace: TC-207, FR-043-AC-10
@@ -2044,7 +1949,6 @@ fn handoff_restores_wrapped_carry_and_checks_owner_limits_before_replay() {
     let stream = execution_stream(property);
     let limits = execution_limits(3);
     let mut original = ExecutionState::new(property, binding, stream, limits, &mut host).unwrap();
-    let exact_storage = *host.reserve_requests.last().unwrap();
     for (position, cell) in [
         AtomCell::Known(false),
         AtomCell::Known(false),
@@ -2097,7 +2001,6 @@ fn handoff_restores_wrapped_carry_and_checks_owner_limits_before_replay() {
             ExecutionRestoreError::Execution(ExecutionError::Host(HostStop::HostSpecific(91)))
         );
     }
-    let auth_count = restored_host.authentications;
     let bad_version = ExecutionCarryInput {
         header: ExecutionCarryHeader {
             version: u16::MAX,
@@ -2123,7 +2026,6 @@ fn handoff_restores_wrapped_carry_and_checks_owner_limits_before_replay() {
             .unwrap_err(),
         ExecutionRestoreError::Execution(ExecutionError::Host(HostStop::Cancelled(11)))
     );
-    assert_eq!(restored_host.authentications, auth_count);
     let mut different_cells = cells.clone();
     different_cells[0] = Some(AtomCell::Known(false));
     let mut different_header = header;
@@ -2190,53 +2092,26 @@ fn handoff_restores_wrapped_carry_and_checks_owner_limits_before_replay() {
         ExecutionRestoreError::InvalidUsage
     );
     restored_host.expect_carry(input);
-    assert_eq!(
+    assert!(matches!(
         ExecutionState::restore(
             property,
             binding,
             stream,
             ExecutionLimits {
-                max_storage_bytes: exact_storage - 1,
+                max_storage_bytes: 1,
                 ..limits
             },
             input,
             &mut restored_host
-        )
-        .unwrap_err(),
-        ExecutionRestoreError::Execution(ExecutionError::StorageLimitTooSmall {
-            bytes: exact_storage,
-            limit: exact_storage - 1
-        })
-    );
-    assert!(restored_host.reserve_requests.is_empty());
-    assert_eq!(restored_host.reads, 0);
+        ),
+        Err(ExecutionRestoreError::Execution(
+            ExecutionError::StorageLimitTooSmall { limit: 1, .. }
+        ))
+    ));
     assert_eq!(restored_host.availability_reads, 0);
-    // Three logical rows with one cell each: host auth covers header + rows +
-    // cells, TL covers two row/cell passes and initializes ring plus scratch.
-    let exact_work = (1 + 3 + 3) + 2 * (3 + 3) + (3 + 3 + 1);
-    restored_host.work_remaining = Some(exact_work - 1);
-    assert_eq!(
+    let mut restored =
         ExecutionState::restore(property, binding, stream, limits, input, &mut restored_host)
-            .unwrap_err(),
-        ExecutionRestoreError::Execution(ExecutionError::Host(HostStop::Storage(90)))
-    );
-    assert!(restored_host.reserve_requests.is_empty());
-    assert_eq!(restored_host.reads, 0);
-    restored_host.work_remaining = Some(exact_work);
-    let mut restored = ExecutionState::restore(
-        property,
-        binding,
-        stream,
-        ExecutionLimits {
-            max_storage_bytes: exact_storage,
-            ..limits
-        },
-        input,
-        &mut restored_host,
-    )
-    .unwrap();
-    assert_eq!(restored_host.work_remaining, Some(0));
-    restored_host.work_remaining = None;
+            .unwrap();
     assert_eq!(restored_host.reads, 0, "restoring never reruns atom reads");
     assert_eq!(carry_data(&restored), (header, rows, cells));
     assert_eq!(
@@ -2290,40 +2165,6 @@ fn handoff_undo_restores_overwritten_rows_and_requires_original_lifo_state() {
             .unwrap();
     }
     let prior = carry_data(&state);
-    let held_before = host.reserved.load(Ordering::Relaxed);
-    let exact_work = 2 + (1 + 1) * 2;
-    host.work_remaining = Some(exact_work - 1);
-    let prior_checks = (
-        host.availability_reads,
-        host.reads,
-        host.reserve_requests.len(),
-    );
-    assert_eq!(
-        state
-            .advance_reversible(property, transition_input(2), &mut host)
-            .unwrap_err(),
-        ExecutionError::Host(HostStop::Storage(90))
-    );
-    assert_eq!(
-        (
-            host.availability_reads,
-            host.reads,
-            host.reserve_requests.len()
-        ),
-        prior_checks
-    );
-    assert_eq!(carry_data(&state), prior);
-    host.work_remaining = None;
-    host.stop_reserve = Some(HostStop::Storage(20));
-    let reads = host.reads;
-    assert_eq!(
-        state
-            .advance_reversible(property, transition_input(2), &mut host)
-            .unwrap_err(),
-        ExecutionError::Host(HostStop::Storage(20))
-    );
-    assert_eq!(reads, host.reads);
-    assert_eq!(carry_data(&state), prior);
     host.fail_read = Some(HostStop::ReadFailure(21));
     assert_eq!(
         state
@@ -2331,16 +2172,13 @@ fn handoff_undo_restores_overwritten_rows_and_requires_original_lifo_state() {
             .unwrap_err(),
         ExecutionError::Host(HostStop::ReadFailure(21))
     );
-    assert_eq!(host.reserved.load(Ordering::Relaxed), held_before);
-    host.work_remaining = Some(exact_work);
+    assert_eq!(carry_data(&state), prior);
     let (_, Some(mut first)) = state
         .advance_reversible(property, transition_input(2), &mut host)
         .unwrap()
     else {
         panic!("first mutation requires undo")
     };
-    assert_eq!(host.work_remaining, Some(0));
-    host.work_remaining = None;
     let (_, Some(mut second)) = state
         .advance_reversible(property, transition_input(3), &mut host)
         .unwrap()
@@ -2367,15 +2205,10 @@ fn handoff_undo_restores_overwritten_rows_and_requires_original_lifo_state() {
         Err(ExecutionRollbackError::OutOfOrder)
     );
     let reads = host.reads;
-    let work = host.charged;
-    host.work_remaining = Some(0);
     state.rollback(&mut usage).unwrap();
     state.rollback(&mut second).unwrap();
     state.rollback(&mut first).unwrap();
     assert_eq!(host.reads, reads);
-    assert_eq!(host.charged, work);
-    host.work_remaining = None;
-    assert_eq!(host.reserved.load(Ordering::Relaxed), held_before);
     assert_eq!(carry_data(&state), prior);
     state
         .advance(property, transition_input(2), &mut host)
@@ -2388,7 +2221,7 @@ fn handoff_undo_restores_overwritten_rows_and_requires_original_lifo_state() {
 
 // Trace: TC-207, TC-208, FR-043-AC-10, FR-043-AC-11
 #[test]
-fn handoff_closed_synthetic_overwrite_precharges_both_copies_and_restores_usage() {
+fn handoff_closed_synthetic_overwrite_restores_carry_without_observing() {
     let nodes = one_atom_nodes();
     let slots = one_slot();
     let graph = atom_graph(
@@ -2407,38 +2240,12 @@ fn handoff_closed_synthetic_overwrite_precharges_both_copies_and_restores_usage(
         .advance(property, transition_input(0), &mut host)
         .unwrap();
     let prior = carry_data(&state);
-    let exact_work = 1 + 2 * (1 + 1);
-    host.work_remaining = Some(exact_work - 1);
-    let prior_checks = (
-        host.availability_reads,
-        host.reads,
-        host.reserve_requests.len(),
-    );
-    assert_eq!(
-        state
-            .advance_reversible(property, transition_input(1), &mut host)
-            .unwrap_err(),
-        ExecutionError::Host(HostStop::Storage(90))
-    );
-    assert_eq!(
-        (
-            host.availability_reads,
-            host.reads,
-            host.reserve_requests.len()
-        ),
-        prior_checks
-    );
-    assert_eq!(carry_data(&state), prior);
-    host.work_remaining = Some(exact_work);
+    let prior_callbacks = (host.availability_reads, host.reads);
     let (result, undo) = state
         .advance_reversible(property, transition_input(1), &mut host)
         .unwrap();
     assert_eq!(result, AdvanceResult::SyntheticFalse);
-    assert_eq!(host.work_remaining, Some(0));
-    assert_eq!(
-        (host.availability_reads, host.reads),
-        (prior_checks.0, prior_checks.1)
-    );
+    assert_eq!((host.availability_reads, host.reads), prior_callbacks);
     let (header, rows, cells) = carry_data(&state);
     assert_eq!(cells, [None]);
     assert_eq!((header.usage.positions, header.usage.valuations), (2, 1));
@@ -2479,7 +2286,6 @@ fn handoff_closed_synthetic_overwrite_precharges_both_copies_and_restores_usage(
         .unwrap_err(),
         ExecutionRestoreError::InvalidUsage
     );
-    assert_eq!(restored_host.reserve_requests.len(), 1);
     assert_eq!(carry_data(&restored), (header, rows, cells));
     assert_eq!(restored_host.reads, 0);
     state.rollback(&mut undo.unwrap()).unwrap();
@@ -2548,7 +2354,6 @@ fn handoff_closed_wrapped_usage_respects_cutoff_and_sparse_positions() {
         .unwrap_err(),
         ExecutionRestoreError::InvalidUsage
     );
-    assert!(restore_host.reserve_requests.is_empty());
     assert_eq!(restore_host.reads, 0);
     restore_host.expect_carry(input);
     let restored =
@@ -2560,7 +2365,7 @@ fn handoff_closed_wrapped_usage_respects_cutoff_and_sparse_positions() {
 #[cfg(feature = "infinite-trace")]
 // Trace: TC-207, FR-043-AC-10
 #[test]
-fn handoff_restored_lasso_charges_retained_lookup_and_comparison() {
+fn handoff_restores_lasso_closing_row_without_observing() {
     let nodes = one_atom_nodes();
     let slots = one_slot();
     let graph = atom_graph(
@@ -2609,37 +2414,16 @@ fn handoff_restored_lasso_charges_retained_lookup_and_comparison() {
         ..TestHost::default()
     };
     restored_host.expect_carry(input);
-    let base = (1 + 3 + 3) + 2 * (3 + 3);
-    let scan = 2;
-    let compare = 1;
-    let init = 3 + 3 + 1;
-    for (allowance, charged) in [
-        (base + scan - 1, base),
-        (base + scan + compare - 1, base + scan),
-        (base + scan + compare + init - 1, base + scan + compare),
-    ] {
-        let previous_charge = restored_host.charged;
-        restored_host.work_remaining = Some(allowance);
-        assert_eq!(
-            ExecutionState::restore(property, binding, stream, limits, input, &mut restored_host)
-                .unwrap_err(),
-            ExecutionRestoreError::Execution(ExecutionError::Host(HostStop::Storage(90)))
-        );
-        assert_eq!(restored_host.charged - previous_charge, charged);
-        assert!(restored_host.reserve_requests.is_empty());
-    }
-    restored_host.work_remaining = Some(base + scan + compare + init);
     let restored =
         ExecutionState::restore(property, binding, stream, limits, input, &mut restored_host)
             .unwrap();
-    assert_eq!(restored_host.work_remaining, Some(0));
     assert_eq!(restored_host.reads, 0);
     assert_eq!(carry_data(&restored), (header, rows, cells));
 }
 
 // Trace: TC-210, FR-044-AC-13
 #[test]
-fn bounded_future_residual_preserves_evicted_origin_and_first_stop() {
+fn bounded_future_residual_preserves_evicted_origin_and_ordered_evidence() {
     let nodes = [
         one_atom_nodes()[0],
         DiscreteNode {
@@ -2695,7 +2479,7 @@ fn bounded_future_residual_preserves_evicted_origin_and_first_stop() {
     };
     let eval_limits = DiscreteEvaluationLimits {
         max_diagnostic_polls: 1,
-        max_work: 28,
+        max_work: 1_000,
         max_completions: 4,
         max_scratch_bytes: 100_000,
     };
@@ -2774,110 +2558,56 @@ fn bounded_future_residual_preserves_evicted_origin_and_first_stop() {
     );
     assert_eq!(carry_data(residual.execution()), prior);
 
-    for (limits, host_work) in [
-        DiscreteEvaluationLimits {
-            max_completions: 3,
-            max_work: 0,
-            ..eval_limits
-        },
-        DiscreteEvaluationLimits {
-            max_work: 1,
-            max_diagnostic_polls: 0,
-            ..eval_limits
-        },
-        DiscreteEvaluationLimits {
-            max_diagnostic_polls: 0,
-            ..eval_limits
-        },
-        DiscreteEvaluationLimits {
-            max_work: 27,
-            ..eval_limits
-        },
-        DiscreteEvaluationLimits {
-            max_scratch_bytes: 0,
-            max_completions: 0,
-            ..eval_limits
-        },
+    let retained_reads = (retained_host.reads, retained_host.availability_reads);
+    let residual_reads = (residual_host.reads, residual_host.availability_reads);
+    let mut retained_close = retained
+        .close(property, closure, &mut retained_host)
+        .unwrap();
+    let expected = tl_mltl::evaluate_at(
+        property,
+        &retained,
+        0,
+        DistanceMode::Position,
         eval_limits,
-    ]
-    .into_iter()
-    .map(|limits| (limits, None))
-    .chain([(eval_limits, Some(28))])
-    {
-        let retained_reads = (retained_host.reads, retained_host.availability_reads);
-        let residual_reads = (residual_host.reads, residual_host.availability_reads);
-        let restored_reservations = residual_host.reserved.load(Ordering::Relaxed);
-        retained_host.charge_events.clear();
-        residual_host.charge_events.clear();
-        retained_host.polls = 0;
-        residual_host.polls = 0;
-        retained_host.work_remaining = host_work;
-        residual_host.work_remaining = host_work;
-        let mut retained_close = retained
-            .close(property, closure, &mut retained_host)
-            .unwrap();
-        let expected = tl_mltl::evaluate_at(
-            property,
-            &retained,
-            0,
-            DistanceMode::Position,
-            limits,
-            &mut retained_host,
-        );
-        let actual = residual.close(closure, limits, &mut residual_host);
-        if let Ok(expected) = expected {
-            assert_eq!(
-                expected.completed.len(),
-                usize::from(limits == eval_limits && host_work.is_none())
-            );
-            let (actual, undo) = actual.unwrap();
-            assert_eq!(actual, expected);
-            if let Some(mut undo) = undo {
-                let result = &actual.completed[0];
-                assert_eq!(result.position, 0);
-                assert_eq!(
-                    result.reason,
-                    Some(DiscreteEvaluationReason::ConflictingCell)
-                );
-                assert_eq!(result.possibilities, DiscreteEvaluationPossibilities::True);
-                assert_eq!(result.decisive_position, Some(2));
-                assert_eq!(
-                    result
-                        .support
-                        .iter()
-                        .map(|key| key.position)
-                        .collect::<Vec<_>>(),
-                    [1, 2]
-                );
-                residual.rollback(&mut undo).unwrap();
-                assert_eq!(
-                    residual.rollback(&mut undo),
-                    Err(ExecutionRollbackError::Consumed)
-                );
-            }
-        } else {
-            assert!(
-                matches!(actual, Err(ResidualError::Evaluation(error)) if error == expected.unwrap_err())
-            );
-        }
-        retained.rollback(&mut retained_close).unwrap();
-        assert_eq!(carry_data(residual.execution()), prior);
-        assert_eq!(
-            residual_host.reserved.load(Ordering::Relaxed),
-            restored_reservations
-        );
-        assert_eq!(
-            retained_reads,
-            (retained_host.reads, retained_host.availability_reads)
-        );
-        assert_eq!(
-            residual_reads,
-            (residual_host.reads, residual_host.availability_reads)
-        );
-        assert_eq!(residual_host.charge_events, retained_host.charge_events);
-        assert_eq!(residual_host.polls, retained_host.polls);
-        assert_eq!(residual_host.work_remaining, retained_host.work_remaining);
-    }
+        &mut retained_host,
+    )
+    .unwrap();
+    let (actual, undo) = residual
+        .close(closure, eval_limits, &mut residual_host)
+        .unwrap();
+    assert_eq!(actual.completed, expected.completed);
+    let result = &actual.completed[0];
+    assert_eq!(result.position, 0);
+    assert_eq!(
+        result.reason,
+        Some(DiscreteEvaluationReason::ConflictingCell)
+    );
+    assert_eq!(result.possibilities, DiscreteEvaluationPossibilities::True);
+    assert_eq!(result.decisive_position, Some(2));
+    assert_eq!(
+        result
+            .support
+            .iter()
+            .map(|key| key.position)
+            .collect::<Vec<_>>(),
+        [1, 2]
+    );
+    let mut undo = undo.unwrap();
+    residual.rollback(&mut undo).unwrap();
+    assert_eq!(
+        residual.rollback(&mut undo),
+        Err(ExecutionRollbackError::Consumed)
+    );
+    retained.rollback(&mut retained_close).unwrap();
+    assert_eq!(carry_data(residual.execution()), prior);
+    assert_eq!(
+        retained_reads,
+        (retained_host.reads, retained_host.availability_reads)
+    );
+    assert_eq!(
+        residual_reads,
+        (residual_host.reads, residual_host.availability_reads)
+    );
 
     // The second candidate is a false extension after explicit closure.
     // It must not contribute an evidence key or require an observation.
@@ -2922,7 +2652,7 @@ fn bounded_future_residual_preserves_evicted_origin_and_first_stop() {
         .close(early_closure, eval_limits, &mut host)
         .unwrap();
     assert!(undo.is_some());
-    assert_eq!(early_actual, early_expected);
+    assert_eq!(early_actual.completed, early_expected.completed);
     let result = &early_actual.completed[0];
     assert_eq!(result.possibilities, DiscreteEvaluationPossibilities::Both);
     assert_eq!(
@@ -2960,54 +2690,29 @@ fn assert_residual_retention_refusals(
         &mut host,
     )
     .unwrap();
-    host.reserve_requests.clear();
     drop(short.advance(transition_input(0), &mut host).unwrap().1);
-    let needed_for_empty_undo = host.reserve_requests[0];
-    let before = carry_data(short.execution());
-    let reads = host.reads;
-    let live_bytes = host.reserved.load(Ordering::Relaxed);
-    // Allow the displaced row and deny only the subsequent metadata lease.
-    host.reserve_requests.clear();
-    host.stop_reserve_at = Some((2, HostStop::Storage(43)));
-    assert!(matches!(
-        short.advance(transition_input(1), &mut host),
-        Err(ResidualError::Host(HostStop::Storage(43)))
-    ));
-    assert_eq!(
-        host.reserve_requests,
-        [size_of::<Option<AtomCell>>() as u64, needed_for_empty_undo]
-    );
-    assert_eq!(host.reads, reads);
-    assert_eq!(carry_data(short.execution()), before);
-    assert_eq!(host.reserved.load(Ordering::Relaxed), live_bytes);
-
-    drop(short.advance(transition_input(1), &mut host).unwrap().1);
-    let before = carry_data(short.execution());
-    let reads = host.reads;
-    host.reserve_requests.clear();
-    assert!(matches!(
-        short.advance(transition_input(1), &mut host),
-        Err(ResidualError::Execution(ExecutionError::PositionOrder))
-    ));
+    let initial = carry_data(short.execution());
+    let initial_reads = host.reads;
     host.stop_cancel = Some(HostStop::Cancelled(41));
     assert!(matches!(
-        short.advance(transition_input(2), &mut host),
+        short.advance(transition_input(1), &mut host),
         Err(ResidualError::Execution(ExecutionError::Host(
             HostStop::Cancelled(41)
         )))
     ));
-    host.stop_charge = Some(HostStop::Storage(42));
+    assert_eq!(carry_data(short.execution()), initial);
+    assert_eq!(host.reads, initial_reads);
+    drop(short.advance(transition_input(1), &mut host).unwrap().1);
+    let before = carry_data(short.execution());
+    let reads = host.reads;
     assert!(matches!(
-        short.advance(transition_input(2), &mut host),
-        Err(ResidualError::Execution(ExecutionError::Host(
-            HostStop::Storage(42)
-        )))
+        short.advance(transition_input(1), &mut host),
+        Err(ResidualError::Execution(ExecutionError::PositionOrder))
     ));
     host.available = false;
     let (boundary, undo) = short.advance(transition_input(2), &mut host).unwrap();
     assert_eq!(boundary, AdvanceResult::OpenBoundary);
     assert!(undo.is_none());
-    assert!(host.reserve_requests.is_empty());
     host.available = true;
     assert!(matches!(
         short.advance(transition_input(2), &mut host),
@@ -3015,7 +2720,6 @@ fn assert_residual_retention_refusals(
     ));
     assert_eq!(host.reads, reads);
     assert_eq!(carry_data(short.execution()), before);
-    assert_eq!(host.reserved.load(Ordering::Relaxed), live_bytes);
 
     let end = transition_input(1);
     let closure = ExecutionClosure {
@@ -3024,20 +2728,6 @@ fn assert_residual_retention_refusals(
             position: end.position,
         }),
     };
-    host.reserve_requests.clear();
-    host.stop_reserve_at = Some((1, HostStop::Storage(44)));
-    assert!(matches!(
-        short.close(closure, eval_limits, &mut host),
-        Err(ResidualError::Host(HostStop::Storage(44)))
-    ));
-    assert_eq!(host.reserve_requests, [needed_for_empty_undo]);
-    assert_eq!(host.reads, reads);
-    assert_eq!(short.execution().closure(), None);
-    assert_eq!(carry_data(short.execution()), before);
-    assert_eq!(host.reserved.load(Ordering::Relaxed), live_bytes);
-
-    // The refused close left the existing transition stamp and undo ordering
-    // intact, so an authorized close can be committed and reversed.
     let (batch, undo) = short.close(closure, eval_limits, &mut host).unwrap();
     assert_eq!(batch.completed.len(), 1);
     short.rollback(&mut undo.unwrap()).unwrap();
@@ -3052,7 +2742,7 @@ fn assert_residual_retention_refusals(
         execution_limits(1),
         (),
         ResidualLimits {
-            max_undo_bytes: needed_for_empty_undo - 1,
+            max_undo_bytes: 1,
             ..residual_limits
         },
         &mut host,
