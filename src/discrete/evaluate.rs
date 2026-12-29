@@ -2242,10 +2242,14 @@ fn evaluate_kind(
                 all_candidates_resolved &= resolved;
                 if guard && witness {
                     output.value = !dual;
-                    output.decisive = right_value.decisive;
-                    extension_witness |= resolved;
+                    if resolved {
+                        // A stable witness is conclusive for both U and R.
+                        // Keep the first one in candidate order as evidence.
+                        output.decisive = right_value.decisive;
+                        extension_witness = true;
+                    }
                     merge(&mut output, right_value);
-                    if !dual && resolved {
+                    if resolved {
                         break;
                     }
                 } else {
