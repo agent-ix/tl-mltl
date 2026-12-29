@@ -20,6 +20,8 @@ use tl_syntax::formula::discrete::{
     PreparedSubformulaIdentity, DISCRETE_GRAPH_V1,
 };
 use tl_syntax::PropositionId;
+#[path = "support/finite_harness.rs"]
+mod finite_harness;
 #[cfg(feature = "infinite-trace")]
 use tl_syntax::{
     InfiniteClock, InfiniteFormulaDocument, InfiniteNode, InfiniteNodeKind, LassoTraceDocument,
@@ -1142,6 +1144,98 @@ fn one_atom_nodes() -> [DiscreteNode; 1] {
 
 fn one_slot() -> [DiscreteAtomSlot; 1] {
     [DiscreteAtomSlot::new(AtomSlotIdentity::new(501))]
+}
+
+fn lower_discrete_oracle_formula(
+    formula: &tl_oracle::Formula,
+    nodes: &mut Vec<DiscreteNode>,
+) -> u64 {
+    use tl_oracle::Formula as F;
+
+    let interval = |interval: tl_oracle::Interval| match interval {
+        tl_oracle::Interval::Closed { start, end } => DiscreteInterval {
+            start: u64::try_from(start).expect("small interval start"),
+            end: Some(u64::try_from(end).expect("small interval end")),
+        },
+        tl_oracle::Interval::Unbounded { start } => DiscreteInterval {
+            start: u64::try_from(start).expect("small interval start"),
+            end: None,
+        },
+    };
+    let child =
+        |formula: &F, nodes: &mut Vec<DiscreteNode>| lower_discrete_oracle_formula(formula, nodes);
+    let kind = match formula {
+        F::False => DiscreteNodeKind::False,
+        F::True => DiscreteNodeKind::True,
+        F::Atom(PropositionId(0)) => DiscreteNodeKind::Atom { slot: 0 },
+        F::Atom(PropositionId(1)) => DiscreteNodeKind::Atom { slot: 1 },
+        F::Atom(_) => panic!("the short corpus has only two proposition slots"),
+        F::Not(operand) => DiscreteNodeKind::Not {
+            operand: child(operand, nodes),
+        },
+        F::And(left, right) => DiscreteNodeKind::And {
+            left: child(left, nodes),
+            right: child(right, nodes),
+        },
+        F::Or(left, right) => DiscreteNodeKind::Or {
+            left: child(left, nodes),
+            right: child(right, nodes),
+        },
+        F::Implies(left, right) => DiscreteNodeKind::Implies {
+            left: child(left, nodes),
+            right: child(right, nodes),
+        },
+        F::Equivalent(left, right) => DiscreteNodeKind::Equivalent {
+            left: child(left, nodes),
+            right: child(right, nodes),
+        },
+        F::Future(range, operand) => DiscreteNodeKind::Future {
+            interval: interval(*range),
+            operand: child(operand, nodes),
+        },
+        F::Globally(range, operand) => DiscreteNodeKind::Globally {
+            interval: interval(*range),
+            operand: child(operand, nodes),
+        },
+        F::Until(range, left, right) => DiscreteNodeKind::Until {
+            interval: interval(*range),
+            left: child(left, nodes),
+            right: child(right, nodes),
+        },
+        F::Release(range, left, right) => DiscreteNodeKind::Release {
+            interval: interval(*range),
+            left: child(left, nodes),
+            right: child(right, nodes),
+        },
+        F::Once(range, operand) => DiscreteNodeKind::Once {
+            interval: interval(*range),
+            operand: child(operand, nodes),
+        },
+        F::Historically(range, operand) => DiscreteNodeKind::Historically {
+            interval: interval(*range),
+            operand: child(operand, nodes),
+        },
+        F::Since(range, left, right) => DiscreteNodeKind::Since {
+            interval: interval(*range),
+            left: child(left, nodes),
+            right: child(right, nodes),
+        },
+        F::Triggered(range, left, right) => DiscreteNodeKind::Triggered {
+            interval: interval(*range),
+            left: child(left, nodes),
+            right: child(right, nodes),
+        },
+        F::StrongPrevious(operand) => DiscreteNodeKind::StrongPrevious {
+            operand: child(operand, nodes),
+        },
+    };
+    let id = u64::try_from(nodes.len()).expect("small discrete formula");
+    nodes.push(DiscreteNode {
+        occurrence_index: id,
+        subformula: PreparedSubformulaIdentity::new(20_000 + id),
+        kind,
+    });
+    id
 }
 
 struct TestHost {
@@ -4385,16 +4479,29 @@ fn short_three_symbol_words_match_the_independent_closed_oracle_at_every_anchor(
                         BTreeMap::from([(PropositionId(0), value)])
                     })
                     .collect();
+                let complete_word = oracle_cells
+                    .iter()
+                    .map(|cell| [cell[&PropositionId(0)], false])
+                    .collect::<Vec<_>>();
                 for (position, outcomes) in expected.iter_mut().enumerate() {
-                    outcomes.insert(
-                        tl_oracle::evaluate_closed_trace_v1(
+                    let oracle_value = tl_oracle::evaluate_closed_trace_v1(
+                        &oracle,
+                        &oracle_cells,
+                        position,
+                        tl_oracle::Limits::default(),
+                    )
+                    .expect("oracle evaluates a bounded word");
+                    assert_eq!(
+                        finite_harness::production(
+                            finite_harness::Profile::ClosedFuture,
                             &oracle,
-                            &oracle_cells,
+                            &complete_word,
                             position,
-                            tl_oracle::Limits::default(),
-                        )
-                        .expect("oracle evaluates a bounded word"),
+                        ),
+                        finite_harness::CaseResult::Admitted(oracle_value),
+                        "legacy native evaluator agrees for word {values:?} at {position}"
                     );
+                    outcomes.insert(oracle_value);
                 }
             }
             assert_eq!(actual.completed.len(), values.len());
@@ -4452,6 +4559,391 @@ fn short_three_symbol_words_match_the_independent_closed_oracle_at_every_anchor(
                 first_actual_failure, first_expected_failure,
                 "word={values:?}"
             );
+            checked_words += 1;
+        }
+    }
+    assert_eq!(checked_words, 120);
+}
+
+// Trace: FR-044-AC-2, FR-044-AC-6
+#[test]
+fn fourteen_closed_formulae_match_both_oracles_on_all_short_words() {
+    use tl_oracle::Formula as F;
+    let atom = || Box::new(F::Atom(PropositionId(0)));
+    let interval = |start, end| tl_oracle::Interval::Closed { start, end };
+    let formulas = vec![
+        F::False,
+        F::True,
+        F::Atom(PropositionId(0)),
+        F::Not(atom()),
+        F::And(atom(), Box::new(F::True)),
+        F::Or(atom(), Box::new(F::False)),
+        F::Implies(atom(), Box::new(F::True)),
+        F::Equivalent(atom(), atom()),
+        F::Future(interval(0, 1), atom()),
+        F::Globally(interval(0, 1), atom()),
+        F::Until(interval(0, 1), atom(), Box::new(F::True)),
+        F::Release(interval(0, 1), atom(), Box::new(F::False)),
+        F::Future(
+            interval(1, 2),
+            Box::new(F::Or(atom(), Box::new(F::Not(atom())))),
+        ),
+        F::Globally(interval(1, 2), Box::new(F::Implies(atom(), atom()))),
+    ];
+    assert_eq!(formulas.len(), 14);
+    let slots = one_slot();
+    for (formula_index, oracle) in formulas.iter().enumerate() {
+        let mut nodes = Vec::new();
+        let root = lower_discrete_oracle_formula(oracle, &mut nodes);
+        for len in 1..=4_u32 {
+            for code in 0..3_u32.pow(len) {
+                let mut digits = code;
+                let values: Vec<u32> = (0..len)
+                    .map(|_| {
+                        let value = digits % 3;
+                        digits /= 3;
+                        value
+                    })
+                    .collect();
+                let last = u64::from(len - 1);
+                let graph = DiscreteGraphInput {
+                    edition: DISCRETE_GRAPH_V1,
+                    profile: "mltl.closed-trace/v1",
+                    extent: DiscreteExtent::Closed { last },
+                    root,
+                    prepared_formula: PreparedFormulaIdentity::new(
+                        20_000 + u64::try_from(formula_index).expect("small formula list"),
+                    ),
+                    nodes: &nodes,
+                    atom_slots: &slots,
+                };
+                let mut host = TestHost::default();
+                host.position_cells = values
+                    .iter()
+                    .enumerate()
+                    .map(|(position, value)| {
+                        (
+                            u64::try_from(position).expect("short word"),
+                            slots[0].identity(),
+                            match value {
+                                0 => AtomCell::Known(false),
+                                1 => AtomCell::Known(true),
+                                _ => AtomCell::Missing(AtomCellIdentity::new(
+                                    u64::try_from(position).expect("short word") + 1,
+                                )),
+                            },
+                        )
+                    })
+                    .collect();
+                let plan = PreparedPlan::prepare(
+                    graph,
+                    ExecutionRegistryIdentity::new(140 + formula_index as u64),
+                    limits(),
+                    &mut host,
+                )
+                .expect("formula graph prepares");
+                let property = plan.property();
+                let mut state = ExecutionState::new(
+                    property,
+                    ExecutionBindingIdentity::new(140 + formula_index as u64),
+                    execution_stream(property),
+                    execution_limits(5),
+                    &mut host,
+                )
+                .expect("word state allocates");
+                for (position, _) in values.iter().enumerate() {
+                    let cursor = u64::try_from(position).expect("short word");
+                    state
+                        .advance(
+                            property,
+                            AdvanceInput {
+                                cursor,
+                                position: cursor,
+                                progressed: true,
+                                counted_edge: true,
+                                active: true,
+                                #[cfg(feature = "infinite-trace")]
+                                closes_loop: false,
+                                #[cfg(feature = "infinite-trace")]
+                                loop_start: None,
+                            },
+                            &mut host,
+                        )
+                        .expect("word position advances");
+                }
+                let anchors: Vec<u64> = (0..len).map(u64::from).collect();
+                let actual = tl_mltl::evaluate_all(
+                    property,
+                    &state,
+                    &anchors,
+                    DistanceMode::Position,
+                    DiscreteEvaluationLimits {
+                        max_diagnostic_polls: 4,
+                        max_work: 50_000,
+                        max_completions: 64,
+                        max_scratch_bytes: 2_000_000,
+                    },
+                    &mut host,
+                )
+                .expect("formula evaluates at every anchor");
+                assert!(actual.stopped_at.is_none());
+                let unknown_positions = values
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(position, value)| (*value == 2).then_some(position))
+                    .collect::<Vec<_>>();
+                let mut expected = vec![BTreeSet::new(); values.len()];
+                for completion in 0..(1_usize << unknown_positions.len()) {
+                    let cells: Vec<BTreeMap<PropositionId, bool>> = values
+                        .iter()
+                        .enumerate()
+                        .map(|(position, value)| {
+                            let value = match *value {
+                                0 => false,
+                                1 => true,
+                                _ => {
+                                    let unknown = unknown_positions
+                                        .iter()
+                                        .position(|candidate| *candidate == position)
+                                        .expect("unknown position has a completion index");
+                                    completion & (1 << unknown) != 0
+                                }
+                            };
+                            BTreeMap::from([(PropositionId(0), value)])
+                        })
+                        .collect();
+                    let complete_word = cells
+                        .iter()
+                        .map(|cell| [cell[&PropositionId(0)], false])
+                        .collect::<Vec<_>>();
+                    for (position, outcomes) in expected.iter_mut().enumerate() {
+                        let reference = tl_oracle::evaluate_closed_trace_v1(
+                            oracle,
+                            &cells,
+                            position,
+                            tl_oracle::Limits::default(),
+                        )
+                        .expect("closed-trace oracle evaluates");
+                        assert_eq!(
+                            finite_harness::production(
+                                finite_harness::Profile::ClosedFuture,
+                                oracle,
+                                &complete_word,
+                                position,
+                            ),
+                            finite_harness::CaseResult::Admitted(reference),
+                            "native oracle mismatch formula={formula_index} word={values:?} at={position}"
+                        );
+                        outcomes.insert(reference);
+                    }
+                }
+                assert_eq!(actual.completed.len(), values.len());
+                for (position, (result, outcomes)) in
+                    actual.completed.iter().zip(expected.iter()).enumerate()
+                {
+                    assert!(result.active);
+                    assert_eq!(
+                        result.possibilities,
+                        match (outcomes.contains(&false), outcomes.contains(&true)) {
+                            (true, false) => DiscreteEvaluationPossibilities::False,
+                            (false, true) => DiscreteEvaluationPossibilities::True,
+                            _ => DiscreteEvaluationPossibilities::Both,
+                        },
+                        "formula={formula_index} word={values:?} position={position}"
+                    );
+                }
+                assert_eq!(
+                    actual.completed.iter().position(|result| {
+                        result.possibilities == DiscreteEvaluationPossibilities::False
+                    }),
+                    expected
+                        .iter()
+                        .position(|outcomes| { outcomes == &BTreeSet::from([false]) }),
+                    "first failure formula={formula_index} word={values:?}"
+                );
+            }
+        }
+    }
+}
+
+// Trace: FR-044-AC-2, FR-044-AC-6
+#[test]
+fn short_three_symbol_histories_match_origin_complete_oracles_at_every_anchor() {
+    let nodes = [
+        DiscreteNode {
+            occurrence_index: 0,
+            subformula: PreparedSubformulaIdentity::new(1341),
+            kind: DiscreteNodeKind::Atom { slot: 0 },
+        },
+        DiscreteNode {
+            occurrence_index: 1,
+            subformula: PreparedSubformulaIdentity::new(1342),
+            kind: DiscreteNodeKind::Once {
+                interval: DiscreteInterval {
+                    start: 0,
+                    end: Some(1),
+                },
+                operand: 0,
+            },
+        },
+    ];
+    let slots = one_slot();
+    let oracle = tl_oracle::Formula::Once(
+        tl_oracle::Interval::Closed { start: 0, end: 1 },
+        Box::new(tl_oracle::Formula::Atom(PropositionId(0))),
+    );
+    let mut checked_words = 0_u64;
+    for len in 1..=4_u32 {
+        for code in 0..3_u32.pow(len) {
+            let mut digits = code;
+            let values: Vec<u32> = (0..len)
+                .map(|_| {
+                    let value = digits % 3;
+                    digits /= 3;
+                    value
+                })
+                .collect();
+            let last = u64::from(len - 1);
+            let graph = atom_graph(
+                "mltl.origin-complete-history/v1",
+                DiscreteExtent::Closed { last },
+                &nodes,
+                &slots,
+            );
+            let mut host = TestHost::default();
+            host.position_cells = values
+                .iter()
+                .enumerate()
+                .map(|(position, value)| {
+                    (
+                        u64::try_from(position).expect("short history"),
+                        slots[0].identity(),
+                        match value {
+                            0 => AtomCell::Known(false),
+                            1 => AtomCell::Known(true),
+                            _ => AtomCell::Missing(AtomCellIdentity::new(
+                                u64::try_from(position).expect("short history") + 1,
+                            )),
+                        },
+                    )
+                })
+                .collect();
+            let plan = PreparedPlan::prepare(
+                graph,
+                ExecutionRegistryIdentity::new(134),
+                limits(),
+                &mut host,
+            )
+            .expect("short history graph prepares");
+            let property = plan.property();
+            let mut state = ExecutionState::new(
+                property,
+                ExecutionBindingIdentity::new(134),
+                execution_stream(property),
+                execution_limits(5),
+                &mut host,
+            )
+            .expect("short history state allocates");
+            for (position, _) in values.iter().enumerate() {
+                let cursor = u64::try_from(position).expect("short history");
+                state
+                    .advance(
+                        property,
+                        AdvanceInput {
+                            cursor,
+                            position: cursor,
+                            progressed: true,
+                            counted_edge: true,
+                            active: true,
+                            #[cfg(feature = "infinite-trace")]
+                            closes_loop: false,
+                            #[cfg(feature = "infinite-trace")]
+                            loop_start: None,
+                        },
+                        &mut host,
+                    )
+                    .expect("history position advances");
+            }
+            let anchors: Vec<u64> = (0..len).map(u64::from).collect();
+            let actual = tl_mltl::evaluate_all(
+                property,
+                &state,
+                &anchors,
+                DistanceMode::Position,
+                DiscreteEvaluationLimits {
+                    max_diagnostic_polls: 4,
+                    max_work: 10_000,
+                    max_completions: 64,
+                    max_scratch_bytes: 1_000_000,
+                },
+                &mut host,
+            )
+            .expect("all short-history anchors evaluate");
+            assert!(actual.stopped_at.is_none());
+            let unknown_positions = values
+                .iter()
+                .enumerate()
+                .filter_map(|(position, value)| (*value == 2).then_some(position))
+                .collect::<Vec<_>>();
+            let mut expected = vec![BTreeSet::new(); values.len()];
+            for completion in 0..(1_usize << unknown_positions.len()) {
+                let oracle_cells: Vec<BTreeMap<PropositionId, bool>> = values
+                    .iter()
+                    .enumerate()
+                    .map(|(position, value)| {
+                        let value = match *value {
+                            0 => false,
+                            1 => true,
+                            _ => {
+                                let unknown = unknown_positions
+                                    .iter()
+                                    .position(|candidate| *candidate == position)
+                                    .expect("unknown position has a completion index");
+                                completion & (1 << unknown) != 0
+                            }
+                        };
+                        BTreeMap::from([(PropositionId(0), value)])
+                    })
+                    .collect();
+                let complete_word = oracle_cells
+                    .iter()
+                    .map(|cell| [cell[&PropositionId(0)], false])
+                    .collect::<Vec<_>>();
+                for (position, outcomes) in expected.iter_mut().enumerate() {
+                    let oracle_value = tl_oracle::evaluate_origin_complete(
+                        &oracle,
+                        &oracle_cells,
+                        position,
+                        tl_oracle::Limits::default(),
+                    )
+                    .expect("origin-complete oracle evaluates the history");
+                    assert_eq!(
+                        finite_harness::production(
+                            finite_harness::Profile::OriginPast,
+                            &oracle,
+                            &complete_word,
+                            position,
+                        ),
+                        finite_harness::CaseResult::Admitted(oracle_value),
+                        "legacy native evaluator agrees for history {values:?} at {position}"
+                    );
+                    outcomes.insert(oracle_value);
+                }
+            }
+            assert_eq!(actual.completed.len(), values.len());
+            for (position, (result, expected)) in
+                actual.completed.iter().zip(expected.iter()).enumerate()
+            {
+                assert_eq!(
+                    result.possibilities,
+                    match (expected.contains(&false), expected.contains(&true)) {
+                        (true, false) => DiscreteEvaluationPossibilities::False,
+                        (false, true) => DiscreteEvaluationPossibilities::True,
+                        _ => DiscreteEvaluationPossibilities::Both,
+                    },
+                    "history={values:?} position={position}"
+                );
+            }
             checked_words += 1;
         }
     }
