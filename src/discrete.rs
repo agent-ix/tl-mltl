@@ -168,14 +168,6 @@ impl<P> From<PreparationError> for PlanPreparationError<P> {
     }
 }
 
-fn operand_work(kind: DiscreteNodeKind) -> u64 {
-    match node_operands(kind).into_iter().flatten().count() {
-        0 => 0,
-        1 => 1,
-        _ => 2,
-    }
-}
-
 fn node_operands(kind: DiscreteNodeKind) -> [Option<u64>; 2] {
     match kind {
         DiscreteNodeKind::False | DiscreteNodeKind::True | DiscreteNodeKind::Atom { .. } => {
@@ -284,25 +276,11 @@ impl<'a> PreparedPlan<'a> {
             ));
         }
         let nodes = graph.nodes();
-        host.charge_work(node_count)
-            .map_err(PlanPreparationError::Host)?;
-        let operand_count = nodes.iter().try_fold(0_u64, |total, node| {
-            total
-                .checked_add(operand_work(node.kind))
-                .ok_or(PlanPreparationError::Invalid(
-                    PreparationError::CountOverflow,
-                ))
-        })?;
-        // Count the operand scan, reachability walk, postorder reach fold, and
-        // two capability scans as one preparation budget before allocating
-        // scratch or starting any of those passes.
+        // Preflight the worst-case aggregate without walking operand rows.
+        // Four full-node scans run, and reachability and reach-fold each
+        // inspect at most two operands per row.
         let preparation_work = node_count
-            .checked_mul(5)
-            .and_then(|work| {
-                operand_count
-                    .checked_mul(2)
-                    .and_then(|extra| work.checked_add(extra))
-            })
+            .checked_mul(8)
             .ok_or(PlanPreparationError::Invalid(
                 PreparationError::CountOverflow,
             ))?;
@@ -314,7 +292,7 @@ impl<'a> PreparedPlan<'a> {
                 },
             ));
         }
-        host.charge_work(preparation_work.saturating_sub(node_count))
+        host.charge_work(preparation_work)
             .map_err(PlanPreparationError::Host)?;
         if nodes.is_empty() {
             return Err(PlanPreparationError::Invalid(PreparationError::EmptyGraph));
@@ -460,6 +438,7 @@ impl<'a> PreparedPlan<'a> {
                     }
                     reach = child(operand)?;
                     if matches!(node.kind, DiscreteNodeKind::StrongPrevious { .. }) {
+                        reach.future = reach.future.subtract(1);
                         reach.past = reach.past.add(Some(1))?;
                     }
                 }
@@ -535,8 +514,14 @@ impl<'a> PreparedPlan<'a> {
                         DiscreteNodeKind::Until { .. } | DiscreteNodeKind::Release { .. }
                     ) {
                         reach.future = reach.future.add(interval.end)?;
+                        reach.past = child(left)?
+                            .past
+                            .max(child(right)?.past.subtract(interval.start));
                     } else {
                         reach.past = reach.past.add(interval.end)?;
+                        reach.future = child(left)?
+                            .future
+                            .max(child(right)?.future.subtract(interval.start));
                     }
                 }
             }

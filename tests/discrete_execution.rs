@@ -1026,7 +1026,7 @@ fn detached_atoms_do_not_enter_read_order_and_future_reach_does_not_add_history(
         ),
         Err(PlanPreparationError::Invalid(
             PreparationError::WorkLimitExceeded {
-                work: 12,
+                work: 16,
                 limit: 10,
             }
         ))
@@ -1129,6 +1129,102 @@ fn detached_atoms_do_not_enter_read_order_and_future_reach_does_not_add_history(
     assert_eq!(
         reverse_mixed_plan.summary().past_reach,
         tl_mltl::TemporalReach::Finite(5)
+    );
+
+    let previous_future_nodes = [
+        DiscreteNode {
+            occurrence_index: 0,
+            subformula: PreparedSubformulaIdentity::new(741),
+            kind: DiscreteNodeKind::Atom { slot: 0 },
+        },
+        DiscreteNode {
+            occurrence_index: 1,
+            subformula: PreparedSubformulaIdentity::new(742),
+            kind: DiscreteNodeKind::Future {
+                interval: DiscreteInterval {
+                    start: 1,
+                    end: Some(1),
+                },
+                operand: 0,
+            },
+        },
+        DiscreteNode {
+            occurrence_index: 2,
+            subformula: PreparedSubformulaIdentity::new(743),
+            kind: DiscreteNodeKind::StrongPrevious { operand: 1 },
+        },
+    ];
+    let previous_future_graph = DiscreteGraphInput {
+        profile: "tl-syntax.mixed-finite/v1",
+        nodes: &previous_future_nodes,
+        root: 2,
+        prepared_formula: PreparedFormulaIdentity::new(74),
+        ..graph
+    };
+    let (previous_future_plan, _host) = prepare_plan(
+        previous_future_graph,
+        ExecutionRegistryIdentity::new(74),
+        limits(),
+    );
+    assert_eq!(
+        previous_future_plan.summary().lookahead,
+        tl_mltl::TemporalReach::Finite(0)
+    );
+    assert_eq!(
+        previous_future_plan.summary().past_reach,
+        tl_mltl::TemporalReach::Finite(1)
+    );
+
+    let until_once_nodes = [
+        DiscreteNode {
+            occurrence_index: 0,
+            subformula: PreparedSubformulaIdentity::new(751),
+            kind: DiscreteNodeKind::Atom { slot: 0 },
+        },
+        DiscreteNode {
+            occurrence_index: 1,
+            subformula: PreparedSubformulaIdentity::new(752),
+            kind: DiscreteNodeKind::Atom { slot: 0 },
+        },
+        DiscreteNode {
+            occurrence_index: 2,
+            subformula: PreparedSubformulaIdentity::new(753),
+            kind: DiscreteNodeKind::Once {
+                interval: DiscreteInterval {
+                    start: 2,
+                    end: Some(2),
+                },
+                operand: 1,
+            },
+        },
+        DiscreteNode {
+            occurrence_index: 3,
+            subformula: PreparedSubformulaIdentity::new(754),
+            kind: DiscreteNodeKind::Until {
+                interval: DiscreteInterval {
+                    start: 5,
+                    end: Some(5),
+                },
+                left: 0,
+                right: 2,
+            },
+        },
+    ];
+    let until_once_graph = DiscreteGraphInput {
+        profile: "tl-syntax.mixed-finite/v1",
+        nodes: &until_once_nodes,
+        root: 3,
+        prepared_formula: PreparedFormulaIdentity::new(75),
+        ..graph
+    };
+    let (until_once_plan, _host) = prepare_plan(
+        until_once_graph,
+        ExecutionRegistryIdentity::new(75),
+        limits(),
+    );
+    assert_eq!(
+        until_once_plan.summary().past_reach,
+        tl_mltl::TemporalReach::Finite(0)
     );
 }
 
