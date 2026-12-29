@@ -13,10 +13,11 @@ relationships:
 
 ## Status
 
-**Proposed — owner choice pending.** This draft records both complete placement
-options and their binding constraints. It does not authorize an implementation,
-source transfer, or copying between repositories. Peter must choose one option
-before this ADR can be accepted and before TL-458 or TL-459 changes ownership.
+**Accepted — 2026-12-28.** Progression and property automata live in the AGPL
+bridge layer in `agent-ix/filament-mltl`, package `filament-mltl`. QSL owns the
+implementations for TL-458 and TL-459, with TL reviewing compatibility with its
+public execution ports. This placement decision does not authorize source
+transfer or copying between repositories.
 
 ## Context
 
@@ -34,9 +35,9 @@ own authorization.
 
 ## Decision
 
-The owner must select one of these options:
+The selected placement is option B:
 
-### A. Optional permissive modules in `tl-mltl` — recommended
+### A. Optional permissive modules in `tl-mltl` — rejected
 
 - **Repository:** `agent-ix/tl-mltl`.
 - **Package:** the existing `tl-mltl` package.
@@ -54,13 +55,14 @@ The owner must select one of these options:
 
 This option keeps the mechanics available to independent permissive consumers.
 
-### B. Separate AGPL layer above TL on the bridge side
+### B. Separate AGPL layer above TL on the bridge side — selected
 
 - **Repository:** `agent-ix/filament-mltl`.
 - **Package:** the existing bridge package `filament-mltl`, with progression
   and automata modules owned there.
-- **Features:** the bridge exposes explicit feature gates for the two
-  capabilities; exact names are frozen with the owner’s selection.
+- **Features:** the bridge exposes non-default Cargo features `progression` and
+  `automata`, with corresponding modules under `filament_mltl`. Each feature
+  builds independently and both build together.
 - **Owner:** QSL owns both implementations. TL reviews compatibility with its
   public execution ports.
 - **Dependency direction:** the AGPL bridge layer depends on released TL
@@ -84,28 +86,27 @@ solver or runtime implicitly, or duplicates the downstream producer. Apache-2.0
 availability and existing dual terms remain available throughout production
 TL. No Filament dependency or fixture is added to a TL repository.
 
-The accepted revision must name the repository, implementation owner and
-package for progression and for automata, and must freeze dependency direction,
-release order and feature checks. If option B is selected, TL-458 and TL-459
-implementation ownership moves to QSL with TL port review. If option A is
-selected, those tickets remain TL-owned. The code transfer question remains
-separate from placement and requires explicit permission.
+The accepted decision names the repository, implementation owner and package
+for both features, and freezes dependency direction, release order and feature
+checks. TL-458 and TL-459 implementation ownership moves to QSL with TL port
+review. The code transfer question remains separate from placement and requires
+explicit permission.
 
 ## Consequences
 
-No implementation ownership changes until the owner selects A or B. The
-selected option becomes the single home for each feature; the other layer
-consumes its released public port. Existing TL and bridge semantics remain the
-parity reference through migration.
+The AGPL bridge layer is the single home for progression and automata; it
+consumes released TL public ports. Existing TL and bridge semantics remain the
+parity reference through migration. TL word evaluation stays in TL. The
+production TL crate family remains Apache-2.0 available under its existing dual
+terms and does not depend on `filament-mltl`.
 
 ## Alternatives Considered
 
-- **Optional permissive modules in `tl-mltl`.** Recommended because they allow
-  standalone reuse while preserving the existing TL-to-bridge dependency
-  direction.
-- **A separate AGPL bridge layer.** Viable when keeping specialist machinery
-  downstream is more important than standalone reuse; implementation ownership
-  then moves to QSL, with TL retaining port review.
+- **Optional permissive modules in `tl-mltl`.** Rejected because the owner chose
+  to keep specialist machinery downstream, accepting the resulting limit on
+  standalone reuse.
+- **A separate AGPL bridge layer.** Selected by Peter on 2026-12-28; QSL owns
+  the implementations and TL reviews the public-port compatibility.
 - **Implement both layers independently.** Rejected because it would create two
   producers and allow answers, witnesses, resource stops or proof strength to
   diverge.
