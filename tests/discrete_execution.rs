@@ -1867,10 +1867,106 @@ fn handoff_closed_synthetic_overwrite_precharges_both_copies_and_restores_usage(
     let restored =
         ExecutionState::restore(property, binding, stream, limits, input, &mut restored_host)
             .unwrap();
+    let impossible = ExecutionCarryInput {
+        header: ExecutionCarryHeader {
+            usage: tl_mltl::ExecutionUsage {
+                valuations: 2,
+                ..header.usage
+            },
+            ..header
+        },
+        ..input
+    };
+    // Authenticated shape alone cannot account for a second observation.
+    restored_host.expect_carry(impossible);
+    assert_eq!(
+        ExecutionState::restore(
+            property,
+            binding,
+            stream,
+            limits,
+            impossible,
+            &mut restored_host
+        )
+        .unwrap_err(),
+        ExecutionRestoreError::InvalidUsage
+    );
+    assert_eq!(restored_host.reserve_requests.len(), 1);
     assert_eq!(carry_data(&restored), (header, rows, cells));
     assert_eq!(restored_host.reads, 0);
     state.rollback(&mut undo.unwrap()).unwrap();
     assert_eq!(carry_data(&state), prior);
+}
+
+// Trace: TC-207, FR-043-AC-10
+#[test]
+fn handoff_closed_wrapped_usage_respects_cutoff_and_sparse_positions() {
+    let nodes = one_atom_nodes();
+    let slots = one_slot();
+    let graph = atom_graph(
+        "mltl.closed-trace/v1",
+        DiscreteExtent::Closed { last: 10 },
+        &nodes,
+        &slots,
+    );
+    let (plan, mut host) = prepare_plan(graph, ExecutionRegistryIdentity::new(1), limits());
+    let property = plan.property();
+    let binding = ExecutionBindingIdentity::new(1);
+    let stream = ExecutionStream {
+        origin: 2,
+        cutoff: Some(3),
+        ..execution_stream(property)
+    };
+    let limits = execution_limits(1);
+    let mut state = ExecutionState::new(property, binding, stream, limits, &mut host).unwrap();
+    for position in [3, 6, 7, 9] {
+        state
+            .advance(property, transition_input(position), &mut host)
+            .unwrap();
+    }
+    let (header, rows, cells) = carry_data(&state);
+    assert_eq!((header.usage.positions, header.usage.valuations), (4, 1));
+    let input = ExecutionCarryInput {
+        header,
+        rows: &rows,
+        cells: &cells,
+    };
+    let mut restore_host = TestHost {
+        restore_binding: Some((property.key(), binding)),
+        ..TestHost::default()
+    };
+    // Three visits could be real by the row count alone, but there are only
+    // two possible observations between origin and cutoff.
+    let impossible = ExecutionCarryInput {
+        header: ExecutionCarryHeader {
+            usage: tl_mltl::ExecutionUsage {
+                valuations: 3,
+                ..header.usage
+            },
+            ..header
+        },
+        ..input
+    };
+    restore_host.expect_carry(impossible);
+    assert_eq!(
+        ExecutionState::restore(
+            property,
+            binding,
+            stream,
+            limits,
+            impossible,
+            &mut restore_host
+        )
+        .unwrap_err(),
+        ExecutionRestoreError::InvalidUsage
+    );
+    assert!(restore_host.reserve_requests.is_empty());
+    assert_eq!(restore_host.reads, 0);
+    restore_host.expect_carry(input);
+    let restored =
+        ExecutionState::restore(property, binding, stream, limits, input, &mut restore_host)
+            .unwrap();
+    assert_eq!(carry_data(&restored), (header, rows, cells));
 }
 
 #[cfg(feature = "infinite-trace")]

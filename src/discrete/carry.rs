@@ -193,6 +193,7 @@ fn validate_carry<H: ExecutionHost>(
         return Err(ExecutionRestoreError::CarryShape);
     }
     let mut recent_valuations = 0u64;
+    let mut synthetic_rows = 0u64;
     let mut previous = None;
     let mut loop_closed = false;
     let total_retained = usage.positions == carry.rows.len() as u64;
@@ -240,6 +241,7 @@ fn validate_carry<H: ExecutionHost>(
                 .checked_add(slots as u64)
                 .ok_or(ExecutionRestoreError::InvalidUsage)?;
         }
+        synthetic_rows += u64::from(row.synthetic_false);
         previous = Some(row);
         loop_closed = closes_loop;
     }
@@ -255,7 +257,17 @@ fn validate_carry<H: ExecutionHost>(
             return Err(ExecutionRestoreError::InvalidClosure);
         }
     }
-    let real_position_bound = usage.positions - u64::from(loop_closed);
+    // The retained suffix cannot count as more rows than were committed,
+    // and a synthetic row cannot also be the closing revisit.
+    let possible_by_rows = usage.positions - synthetic_rows - u64::from(loop_closed);
+    let mut real_position_bound = possible_by_rows;
+    if let DiscreteExtent::Closed { last } = header.stream.extent {
+        let end = header.stream.cutoff.map_or(last, |cutoff| cutoff.min(last));
+        let possible = end
+            .checked_sub(header.stream.origin)
+            .map_or(0, |distance| distance.saturating_add(1));
+        real_position_bound = real_position_bound.min(possible);
+    }
     let valuations_bound = real_position_bound.checked_mul(slots as u64);
     let all_observed = matches!(header.stream.extent, DiscreteExtent::Open { .. })
         || carry
@@ -265,7 +277,7 @@ fn validate_carry<H: ExecutionHost>(
     let wrong_valuations = if total_retained {
         recent_valuations != usage.valuations
     } else if all_observed {
-        valuations_bound != Some(usage.valuations)
+        real_position_bound != possible_by_rows || valuations_bound != Some(usage.valuations)
     } else {
         usage.valuations < recent_valuations
             || valuations_bound.is_some_and(|bound| usage.valuations > bound)
