@@ -24,8 +24,11 @@ activation scheduling, product traversal, evidence and settlement.
 
 - The original registry-scoped `PreparedProperty`, including its admitted
   profile, root, ordered occurrences, atom equivalence and typed extent.
-- The selected machine class and the original binding, activation, count
-  rule, clock, origin and explicitly admitted cutoff, closure or loop.
+- The selected machine class and the original binding, activation,
+  positional or counted distance mode, clock, origin and explicitly
+  admitted cutoff, closure or loop.
+- The generic host-issued eligibility for the bounded zero-count protocol
+  exception, when present, from the original checked loop admission.
 - Ordered inputs from the caller's admitted atom source, including
   keyed missing or conflicting cells where the profile permits them.
 - Caller-owned limits, resource and cancellation hooks, and the requested
@@ -57,7 +60,8 @@ continuation separately from the immutable program. An authenticated restore
 retains its original ordered evidence and does not read evicted inputs.
 
 Program reuse SHALL require matching version, admitted property owner,
-profile and machine class. Distinct bindings retain their own activation,
+profile, machine class and any distance mode fixed by compilation. Each
+binding retains its original admitted distance mode. Distinct bindings retain their own activation,
 position, state, evidence references and resource owner. TL SHALL refuse a
 foreign program, state, or unsupported program version before reading atoms
 or publishing state. Local state numbering is assigned on first reach
@@ -68,8 +72,10 @@ external evidence order.
 
 The program SHALL preserve signed occurrence identity through Boolean and
 temporal duality, inclusive interval bounds and shifts, past transients,
-and admitted origin and end rules. Distance advances only on counted
-edges, including the closing edge of a loop. A real visit at unchanged
+and admitted origin and end rules. In positional mode each adjacent visit
+contributes one unit. In counted mode an edge contributes its original
+count bit. Both rules account for the closing edge, and the selected rule
+also governs the TL-458 common fragment. A real visit at unchanged
 distance retains its own position and reads. A synthetic closed position
 uses false extension where admitted and invokes no host atom or activation
 callback. An open cutoff gains no synthetic facts. The caller supplies the
@@ -90,8 +96,15 @@ membership in order, including the distinction between an undischarged
 least fixed point and a discharged one on a zero-count loop. Host
 activation sets, enabledness, taken transitions, deadlock and scheduler
 fairness remain caller contributions. Preserve the 64-atom ceiling,
-`PastOverFuture` refusal and the bounded-lasso refusal with its original
-checked protocol zero-count exception, including the closing edge.
+`PastOverFuture` refusal and the bounded-lasso refusal. The bounded
+zero-count protocol exception requires the generic eligibility lent by
+the host from its original checked admission, bound to the exact
+property, profile, binding and loop. The caller authenticates those facts
+without exposing its protocol types to TL. TL SHALL require counted mode
+and verify that every original loop edge, including the closing edge,
+contributes zero. The edge count alone does not supply eligibility.
+Observed and ordinary lassos under a bounded profile retain their typed
+refusal even if their submitted count bits are all zero.
 
 ### Resource and lowering contract
 
@@ -111,8 +124,8 @@ evidence or qualify a downstream product.
 | ID | Criteria | Verification |
 | --- | --- | --- |
 | FR-045-AC-1 | Compile the original property once and bind two independent states. Show actual use of the same versioned TL instruction authority by carried evaluation and property traversal for their common supported fragment. A foreign but structurally equal property or state, unsupported version, or unsupported lowering target refuses before the first host read or state publication. | Test |
-| FR-045-AC-2 | On accepted finite, lasso and past cases, interpreter and every supported lowering agree with a direct oracle on ordered reads, outcome, support and first witness. The guard-first competing-fault control, keyed unknown correlation, counted closing edge, cutoff, real stutter, past transient and synthetic closure controls preserve their distinct observations. | Test |
-| FR-045-AC-3 | Compare the complete ordered safety and generalized Büchi successors and mark sets with an independent small enumerator. Removing or adding an edge, treating an inactive guard as active, or altering, reordering or removing a recurrence mark fails the comparison. Unsupported profiles and classes retain their typed refusals. | Test |
+| FR-045-AC-2 | On accepted finite, lasso and past cases, interpreter and every supported lowering agree with a direct oracle on ordered reads, outcome, support and first witness. An uncounted first edge distinguishes positional from counted `Future[1,1]`. The guard-first competing-fault control, keyed unknown correlation, counted closing edge, cutoff, real stutter, past transient and synthetic closure controls preserve their distinct observations. | Test |
+| FR-045-AC-3 | Compare the complete ordered safety and generalized Büchi successors and mark sets with an independent small enumerator. Removing or adding an edge, treating an inactive guard as active, or altering, reordering or removing a recurrence mark fails the comparison. An admitted protocol zero-count lasso passes the bounded exception. A missing or substituted eligibility, a zero-count ordinary or observed lasso, or an otherwise zero-count loop with a counted closing edge retains the typed refusal. | Test |
 | FR-045-AC-4 | With each applicable work or capacity bound immediately below, at and above the independently determined demand, interpreter and each supported lowering have the same first typed stop, admitted prefix and committed resource use. Cancellation at ordered read and insertion checkpoints publishes no refused insertion. | Test |
 | FR-045-AC-5 | A supported lowering consumes the original TL instruction program and exposes the matching version, property and instruction range. Stale or substituted program provenance and a mismatched consumed range fail the binding check. Default and opt-in upstream builds retain their dependency boundary without Filament or an implicit solver or runtime. | Test |
 
