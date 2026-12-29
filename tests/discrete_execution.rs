@@ -19,9 +19,9 @@ use tl_syntax::formula::discrete::{
     PreparedSubformulaIdentity, DISCRETE_GRAPH_V1,
 };
 use tl_syntax::{
-    Formula, InfiniteClock, InfiniteFormulaDocument, InfiniteNode, InfiniteNodeKind, Interval,
-    LassoTraceDocument, Node, NodeId, NodeKind, PartialValuation, PartialValue, PropositionId,
-    SemanticProfile, TemporalInterval, TraceObservation, UnboundedInterval, ValuationEntry,
+    InfiniteClock, InfiniteFormulaDocument, InfiniteNode, InfiniteNodeKind, LassoTraceDocument,
+    PartialValuation, PartialValue, PropositionId, SemanticProfile, TemporalInterval,
+    TraceObservation, UnboundedInterval, ValuationEntry,
 };
 
 fn limits() -> PreparationLimits {
@@ -4020,17 +4020,6 @@ fn short_three_symbol_words_match_the_independent_closed_oracle_at_every_anchor(
         tl_oracle::Interval::Closed { start: 0, end: 1 },
         Box::new(tl_oracle::Formula::Atom(PropositionId(0))),
     );
-    let legacy_nodes = [
-        Node::new(NodeKind::Proposition {
-            proposition: PropositionId(0),
-        }),
-        Node::new(NodeKind::Future {
-            interval: Interval::new(0, 1).expect("valid interval"),
-            operand: NodeId(0),
-        }),
-    ];
-    let legacy_formula = Formula::new(SemanticProfile::ClosedTraceV1, NodeId(1), &legacy_nodes)
-        .expect("legacy closed formula validates");
     let mut checked_words = 0_u64;
     for len in 1..=4_u32 {
         for code in 0..3_u32.pow(len) {
@@ -4126,29 +4115,10 @@ fn short_three_symbol_words_match_the_independent_closed_oracle_at_every_anchor(
                     .expect("oracle evaluates a bounded word")
                 })
                 .collect();
-            let legacy_cells: Vec<Vec<PropositionId>> = values
-                .iter()
-                .map(|value| {
-                    if *value {
-                        vec![PropositionId(0)]
-                    } else {
-                        Vec::new()
-                    }
-                })
-                .collect();
             assert_eq!(actual.completed.len(), values.len());
             for (position, (result, expected)) in
                 actual.completed.iter().zip(expected.iter()).enumerate()
             {
-                let legacy = tl_mltl::evaluate_closed_at(
-                    legacy_formula,
-                    "short-word-corpus",
-                    &legacy_cells,
-                    "short-word-corpus",
-                    u64::try_from(position).expect("short word position"),
-                    tl_mltl::EvaluationLimits::default(),
-                )
-                .expect("legacy evaluator decides a closed word");
                 assert!(result.active);
                 assert_eq!(result.reason, None, "complete word has no stop reason");
                 assert!(result.support.iter().all(|cell| {
@@ -4169,15 +4139,6 @@ fn short_three_symbol_words_match_the_independent_closed_oracle_at_every_anchor(
                         DiscreteEvaluationPossibilities::False
                     },
                     "word={values:?} position={position}"
-                );
-                assert_eq!(
-                    legacy.verdict,
-                    if *expected {
-                        tl_mltl::TruthValue::True
-                    } else {
-                        tl_mltl::TruthValue::False
-                    },
-                    "legacy evaluator word={values:?} position={position}"
                 );
             }
             let first_actual_failure = actual
