@@ -1427,13 +1427,7 @@ fn evaluation_rows(
     let future = match property.plan.summary.lookahead {
         TemporalReach::Finite(value) => value.max(future_floor),
         TemporalReach::Unbounded => {
-            let convergence = u64::try_from(property.plan.graph.nodes().len())
-                .map_err(|_| DiscreteEvaluationError::CountOverflow)?
-                .checked_add(1)
-                .ok_or(DiscreteEvaluationError::CountOverflow)?;
-            future_floor
-                .checked_add(convergence)
-                .ok_or(DiscreteEvaluationError::CountOverflow)?
+            unbounded_future_width(property.plan.graph.nodes().len(), future_floor)?
         }
     };
     if !is_open {
@@ -1690,6 +1684,14 @@ fn evaluation_rows(
         cycle,
         open_limit,
     })
+}
+
+fn unbounded_future_width(nodes: usize, future_floor: u64) -> Result<u64, DiscreteEvaluationError> {
+    u64::try_from(nodes)
+        .ok()
+        .and_then(|nodes| nodes.checked_add(1))
+        .and_then(|convergence| future_floor.checked_add(convergence))
+        .ok_or(DiscreteEvaluationError::CountOverflow)
 }
 
 fn add_unknown(

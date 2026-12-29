@@ -569,6 +569,139 @@ fn open_global_keeps_first_concrete_breach_after_eviction() {
 }
 
 #[cfg(feature = "infinite-trace")]
+// Trace: TC-214, FR-044-AC-15
+#[test]
+fn open_global_checks_convergence_coordinates_and_completions() {
+    let nodes = [
+        one_atom_nodes()[0],
+        DiscreteNode {
+            occurrence_index: 1,
+            subformula: PreparedSubformulaIdentity::new(1002),
+            kind: DiscreteNodeKind::Globally {
+                interval: DiscreteInterval {
+                    start: 0,
+                    end: None,
+                },
+                operand: 0,
+            },
+        },
+    ];
+    let slots = one_slot();
+    for (origin, observed_unknowns) in [
+        (u64::MAX, 0),
+        (u64::MAX - 2, 0),
+        (u64::MAX - 3, 0),
+        (u64::MAX - 3, 1),
+        (0, 61),
+    ] {
+        let graph = atom_graph(
+            "mltl.infinite-trace/v1",
+            DiscreteExtent::Open { origin },
+            &nodes,
+            &slots,
+        );
+        let (plan, _) = prepare_plan(graph, ExecutionRegistryIdentity::new(20), limits());
+        let property = plan.property();
+        let owner = Owner {
+            property,
+            program: property.residual_program().unwrap(),
+            binding: ExecutionBindingIdentity::new(8),
+            stream: execution_stream(property),
+            detail: ResidualDetail::OutcomeOnly,
+        };
+        let mut host = TestHost::default();
+        let count = observed_unknowns.max(1);
+        let mut retained = ExecutionState::new(
+            property,
+            owner.binding,
+            owner.stream,
+            execution_limits(count),
+            &mut host,
+        )
+        .unwrap();
+        let mut residual = owner.start(&mut host);
+        host.cell = Some(if observed_unknowns == 0 {
+            AtomCell::Known(true)
+        } else {
+            AtomCell::Missing(AtomCellIdentity::new(91))
+        });
+        for ordinal in 0..count {
+            let input = AdvanceInput {
+                position: origin + ordinal,
+                ..transition_input(ordinal)
+            };
+            retained.advance(property, input, &mut host).unwrap();
+            drop(residual.advance(input, &mut host).unwrap().1);
+        }
+        let before = residual_data(&residual);
+        let callbacks = atom_callbacks(&host);
+        let limits = DiscreteEvaluationLimits {
+            max_work: 100_000,
+            ..EVALUATION_LIMITS
+        };
+        if origin > u64::MAX - 3 {
+            assert_eq!(
+                tl_mltl::evaluate_at(
+                    property,
+                    &retained,
+                    0,
+                    DistanceMode::Position,
+                    limits,
+                    &mut host
+                ),
+                Err(DiscreteEvaluationError::CountOverflow)
+            );
+            assert_eq!(
+                residual.settle_open(limits, &mut host),
+                Err(ResidualError::Evaluation(
+                    DiscreteEvaluationError::CountOverflow
+                ))
+            );
+        } else {
+            let caps: &[(u64, bool)] = match observed_unknowns {
+                0 => &[(7, true), (8, false)],
+                1 => &[(15, true), (16, false)],
+                _ => &[(u64::MAX, true)],
+            };
+            for &(max_completions, refused) in caps {
+                let limits = DiscreteEvaluationLimits {
+                    max_completions,
+                    ..limits
+                };
+                let oracle = tl_mltl::evaluate_at(
+                    property,
+                    &retained,
+                    0,
+                    DistanceMode::Position,
+                    limits,
+                    &mut host,
+                )
+                .unwrap();
+                let result = residual.settle_open(limits, &mut host).unwrap();
+                if refused {
+                    let stop = Some((
+                        0,
+                        0,
+                        DiscreteEvaluationStop::Limit(DiscreteEvaluationStopLimit::Completions),
+                    ));
+                    assert_eq!(result.stopped_at, stop);
+                    assert_eq!(result.evaluation, oracle);
+                } else {
+                    assert_eq!(
+                        assert_open_matches_retained(
+                            property, &retained, &residual, limits, &mut host
+                        ),
+                        None
+                    );
+                }
+            }
+        }
+        assert_eq!(residual_data(&residual), before);
+        assert_eq!(atom_callbacks(&host), callbacks);
+    }
+}
+
+#[cfg(feature = "infinite-trace")]
 fn assert_open_matches_retained(
     property: PreparedProperty<'_, '_>,
     retained: &ExecutionState<'_, '_>,

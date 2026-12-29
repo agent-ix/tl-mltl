@@ -322,6 +322,10 @@ origin and first unknown reason. A binding with no admitted origin SHALL
 refuse anchor settlement. The open instruction SHALL refuse finite close,
 cutoff and lasso closure. Optional ordered support SHALL be bounded by the
 declared retention limit and SHALL contain only admitted observation keys.
+The open instruction SHALL check the same representable convergence extent
+and shared completion domain as the retained evaluator, including conceptual
+open-suffix cells. It SHALL compute these bounds without materializing those
+cells or treating them as observed support.
 
 ## Acceptance Criteria
 

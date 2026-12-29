@@ -546,12 +546,21 @@ impl<'plan, 'graph, Activation> ResidualExecution<'plan, 'graph, Activation> {
         host: &mut H,
     ) -> Result<ResidualSettlement<H::Payload>, DiscreteEvaluationError> {
         let count_error = DiscreteEvaluationError::CountOverflow;
-        if let Some(end) = self.instruction.window().1 {
-            self.execution
-                .last_position
-                .and_then(|last| last.checked_add(end))
-                .ok_or(count_error)?;
-        }
+        let (future, open_unknowns) = match self.instruction.window().1 {
+            Some(end) => (end, 0),
+            None => {
+                // The admitted open opcode has one atom and zero lower offset.
+                // Its distinct conceptual future cells participate in the search
+                // bound even though the carry never constructs them.
+                let width =
+                    unbounded_future_width(self.execution.property.plan.graph.nodes().len(), 0)?;
+                (width, usize::try_from(width).map_err(|_| count_error)?)
+            }
+        };
+        self.execution
+            .last_position
+            .and_then(|last| last.checked_add(future))
+            .ok_or(count_error)?;
         let stop = |stop| {
             Ok(ResidualSettlement {
                 detail: self.limits.detail,
@@ -566,9 +575,12 @@ impl<'plan, 'graph, Activation> ResidualExecution<'plan, 'graph, Activation> {
         if let Err(error) = host.poll_cancel() {
             return stop(DiscreteEvaluationStop::Host(error));
         }
-        if completion_count(self.continuation.unknowns)
-            .is_none_or(|count| count > limits.max_completions)
-        {
+        let unknowns = self
+            .continuation
+            .unknowns
+            .checked_add(open_unknowns)
+            .ok_or(count_error)?;
+        if completion_count(unknowns).is_none_or(|count| count > limits.max_completions) {
             return stop(limit(DiscreteEvaluationStopLimit::Completions));
         }
         let evidence = self.evidence.as_deref().unwrap_or_default();
