@@ -70,6 +70,13 @@ impl TemporalReach {
         }
     }
 
+    fn subtract(self, amount: u64) -> Self {
+        match self {
+            Self::Finite(value) => Self::Finite(value.saturating_sub(amount)),
+            Self::Unbounded => Self::Unbounded,
+        }
+    }
+
     fn required_positions(self) -> Result<u64, PreparationError> {
         match self {
             Self::Finite(reach) => reach.checked_add(1).ok_or(PreparationError::CountOverflow),
@@ -286,12 +293,19 @@ impl<'a> PreparedPlan<'a> {
                     PreparationError::CountOverflow,
                 ))
         })?;
-        let preparation_work =
-            node_count
-                .checked_add(operand_count)
-                .ok_or(PlanPreparationError::Invalid(
-                    PreparationError::CountOverflow,
-                ))?;
+        // Count the operand scan, reachability walk, postorder reach fold, and
+        // two capability scans as one preparation budget before allocating
+        // scratch or starting any of those passes.
+        let preparation_work = node_count
+            .checked_mul(5)
+            .and_then(|work| {
+                operand_count
+                    .checked_mul(2)
+                    .and_then(|extra| work.checked_add(extra))
+            })
+            .ok_or(PlanPreparationError::Invalid(
+                PreparationError::CountOverflow,
+            ))?;
         if preparation_work > limits.max_work {
             return Err(PlanPreparationError::Invalid(
                 PreparationError::WorkLimitExceeded {
@@ -300,7 +314,7 @@ impl<'a> PreparedPlan<'a> {
                 },
             ));
         }
-        host.charge_work(preparation_work)
+        host.charge_work(preparation_work.saturating_sub(node_count))
             .map_err(PlanPreparationError::Host)?;
         if nodes.is_empty() {
             return Err(PlanPreparationError::Invalid(PreparationError::EmptyGraph));
@@ -392,8 +406,6 @@ impl<'a> PreparedPlan<'a> {
                 *reachable_child = true;
             }
         }
-        host.charge_work(preparation_work)
-            .map_err(PlanPreparationError::Host)?;
         let mut read_order = Vec::new();
         if read_order
             .try_reserve_exact(graph.atom_slots().len())
@@ -483,7 +495,9 @@ impl<'a> PreparedPlan<'a> {
                         DiscreteNodeKind::Future { .. } | DiscreteNodeKind::Globally { .. }
                     ) {
                         reach.future = reach.future.add(interval.end)?;
+                        reach.past = reach.past.subtract(interval.start);
                     } else {
+                        reach.future = reach.future.subtract(interval.start);
                         reach.past = reach.past.add(interval.end)?;
                     }
                 }
@@ -528,11 +542,6 @@ impl<'a> PreparedPlan<'a> {
             }
             reaches.push(reach);
         }
-        let capability_work = node_count
-            .checked_mul(2)
-            .ok_or(PreparationError::CountOverflow)?;
-        host.charge_work(capability_work)
-            .map_err(PlanPreparationError::Host)?;
         let root_reach = reaches
             .get(root)
             .copied()
@@ -890,6 +899,8 @@ pub struct ExecutionUsageDelta {
     pub evaluation_steps: u64,
     /// Additional visited states not counted by a position append.
     pub visited_states: u64,
+    /// Lineage entries retained by the latest host operation.
+    pub lineage_entries: u64,
     /// Bytes in the latest host request.
     pub request_bytes: u64,
     /// Bytes in the latest result.
@@ -1101,6 +1112,7 @@ impl<'plan, 'graph> ExecutionState<'plan, 'graph> {
         self.usage.captures = captures;
         self.usage.evaluation_steps = evaluation_steps;
         self.usage.visited_states = visited_states;
+        self.usage.peak_lineage = self.usage.peak_lineage.max(delta.lineage_entries);
         self.usage.peak_request_bytes = self.usage.peak_request_bytes.max(delta.request_bytes);
         self.usage.peak_result_bytes = self.usage.peak_result_bytes.max(delta.result_bytes);
         self.usage.peak_member_bytes = self.usage.peak_member_bytes.max(delta.member_bytes);
@@ -1236,6 +1248,15 @@ impl<'plan, 'graph> ExecutionState<'plan, 'graph> {
             u64::try_from(self.slot_count)
                 .ok()
                 .and_then(|slots| slots.checked_add(1))
+                .and_then(|work| {
+                    if closes_loop {
+                        u64::try_from(self.len)
+                            .ok()
+                            .and_then(|scan| work.checked_add(scan))
+                    } else {
+                        Some(work)
+                    }
+                })
                 .ok_or(ExecutionError::CountOverflow)?
         };
         let positions = self

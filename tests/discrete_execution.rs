@@ -573,6 +573,7 @@ fn binding_states_advance_independently_with_bounded_long_prefixes() {
             captures: 2,
             evaluation_steps: 7,
             visited_states: 3,
+            lineage_entries: 11,
             request_bytes: 64,
             result_bytes: 32,
             member_bytes: 16,
@@ -581,6 +582,7 @@ fn binding_states_advance_independently_with_bounded_long_prefixes() {
     assert_eq!(state_a.usage().captures, 2);
     assert_eq!(state_a.usage().evaluation_steps, 7);
     assert_eq!(state_a.usage().visited_states, 8);
+    assert_eq!(state_a.usage().peak_lineage, 11);
     assert_eq!(state_a.usage().peak_request_bytes, 64);
     assert_eq!(state_a.usage().peak_result_bytes, 32);
     assert_eq!(state_a.usage().peak_member_bytes, 16);
@@ -802,6 +804,7 @@ fn lasso_closure_requires_an_earlier_retained_position() {
             )
             .expect("prefix advances");
     }
+    let reads_before_closure = host.reads;
     assert_eq!(
         state.advance(
             property,
@@ -818,6 +821,7 @@ fn lasso_closure_requires_an_earlier_retained_position() {
         ),
         Ok(AdvanceResult::Observed)
     );
+    assert_eq!(host.reads, reads_before_closure);
     assert!(state.carried_position(1).is_some_and(|row| row.closes_loop));
     assert_eq!(
         state.cell_by_read_order(0, 0),
@@ -1008,6 +1012,25 @@ fn detached_atoms_do_not_enter_read_order_and_future_reach_does_not_add_history(
         future_plan.summary().past_reach,
         tl_mltl::TemporalReach::Finite(0)
     );
+    let mut bounded_host = TestHost::default();
+    let tight_limits = PreparationLimits {
+        max_work: 10,
+        ..limits()
+    };
+    assert!(matches!(
+        PreparedPlan::prepare(
+            future_graph,
+            ExecutionRegistryIdentity::new(710),
+            tight_limits,
+            &mut bounded_host,
+        ),
+        Err(PlanPreparationError::Invalid(
+            PreparationError::WorkLimitExceeded {
+                work: 12,
+                limit: 10,
+            }
+        ))
+    ));
 
     let mixed_nodes = [
         DiscreteNode {
@@ -1057,6 +1080,55 @@ fn detached_atoms_do_not_enter_read_order_and_future_reach_does_not_add_history(
     );
     assert!(mixed_plan.summary().capabilities.future);
     assert!(mixed_plan.summary().capabilities.past);
+
+    let reverse_mixed_nodes = [
+        DiscreteNode {
+            occurrence_index: 0,
+            subformula: PreparedSubformulaIdentity::new(731),
+            kind: DiscreteNodeKind::Atom { slot: 0 },
+        },
+        DiscreteNode {
+            occurrence_index: 1,
+            subformula: PreparedSubformulaIdentity::new(732),
+            kind: DiscreteNodeKind::Future {
+                interval: DiscreteInterval {
+                    start: 2,
+                    end: Some(2),
+                },
+                operand: 0,
+            },
+        },
+        DiscreteNode {
+            occurrence_index: 2,
+            subformula: PreparedSubformulaIdentity::new(733),
+            kind: DiscreteNodeKind::Once {
+                interval: DiscreteInterval {
+                    start: 5,
+                    end: Some(5),
+                },
+                operand: 1,
+            },
+        },
+    ];
+    let reverse_mixed_graph = DiscreteGraphInput {
+        nodes: &reverse_mixed_nodes,
+        root: 2,
+        prepared_formula: PreparedFormulaIdentity::new(73),
+        ..graph
+    };
+    let (reverse_mixed_plan, _host) = prepare_plan(
+        reverse_mixed_graph,
+        ExecutionRegistryIdentity::new(73),
+        limits(),
+    );
+    assert_eq!(
+        reverse_mixed_plan.summary().lookahead,
+        tl_mltl::TemporalReach::Finite(0)
+    );
+    assert_eq!(
+        reverse_mixed_plan.summary().past_reach,
+        tl_mltl::TemporalReach::Finite(5)
+    );
 }
 
 // Trace: FR-043-AC-1, FR-043-AC-5
@@ -1208,6 +1280,31 @@ fn cancel_and_work_stops_preserve_payload_and_leave_binding_unadvanced() {
     assert_eq!(state.usage().positions, 0);
     assert_eq!(state.carried_len(), 0);
     assert_eq!(host.reads, 0);
+
+    assert_eq!(
+        state.advance(property, input, &mut host),
+        Ok(AdvanceResult::Observed)
+    );
+    let before_stop = state.usage();
+    let next = AdvanceInput {
+        cursor: 5,
+        position: 5,
+        ..input
+    };
+    host.fail_read = Some(HostStop::Unavailable(73));
+    assert_eq!(
+        state.advance(property, next, &mut host),
+        Err(ExecutionError::Host(HostStop::Unavailable(73)))
+    );
+    assert_eq!(state.usage(), before_stop);
+    assert_eq!(state.carried_len(), 1);
+    assert_eq!(state.carried_position(0).map(|row| row.position), Some(4));
+    assert_eq!(
+        state.advance(property, next, &mut host),
+        Ok(AdvanceResult::Observed)
+    );
+    assert_eq!(state.usage().positions, before_stop.positions + 1);
+    assert_eq!(state.carried_position(0).map(|row| row.position), Some(5));
 
     assert_eq!(
         state.advance(

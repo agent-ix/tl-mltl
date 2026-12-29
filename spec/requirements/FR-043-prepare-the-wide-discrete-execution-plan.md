@@ -126,6 +126,14 @@ refused by a host limit, the evaluator SHALL NOT commit a logical count for
 that visit. Existing public evaluator APIs remain adapters to the same
 preparation semantics; they do not silently select new defaults.
 
+The preparation work ceiling SHALL cover the complete preparation walk,
+including operand accounting, root reachability, reach derivation, and
+capability discovery. TL SHALL compute and check the aggregate before starting
+those walks or reserving preparation scratch. A stop on a later stream append
+SHALL preserve all previously committed carry rows and usage; the owner can
+resume by retrying that same next input. The host MAY report lineage entries
+through the usage delta, and TL SHALL retain their maximum as peak lineage.
+
 ## Acceptance Criteria
 
 | ID | Criteria | Verification |
@@ -134,10 +142,10 @@ preparation semantics; they do not silently select new defaults.
 | FR-043-AC-2 | Source and package forms with equivalent explicit prepared identities, atom-slot, binding-order, and capture inputs produce equal prepared properties and preserve the same ordered occurrence multiset; reused checked nodes at distinct occurrences remain distinct even when a supplied read-equivalence map permits reusing their atom read. | Test |
 | FR-043-AC-3 | The graph-admitted extent, per-binding closed/open end, origin/cutoff, activation, progress, finite/lasso loop, and count-mask inputs remain distinguishable, including a silent sample and the loop-closing edge; different bindings retain independent stream shape and count state while sharing one prepared property. A contradictory duplicate extent is refused before evaluation. | Test |
 | FR-043-AC-4 | Known, keyed missing, and keyed conflicting cells preserve exact key identity within each binding across repeated reads and loop revisits; bindings never share cell completions, and a missing cell is never coerced to false. | Test |
-| FR-043-AC-5 | A deterministic cancellation, work ceiling, or storage ceiling returns the original typed host stop before commit; a visit refused at the ceiling changes no count, and no default TL limit is added when the host supplied none. | Test |
+| FR-043-AC-5 | A deterministic cancellation, aggregate preparation or stream work ceiling, or storage ceiling returns the original typed host stop before commit; a visit refused at the ceiling changes no count, and no default TL limit is added when the host supplied none. | Test |
 | FR-043-AC-6 | On a closed trace, each post-end atom occurrence resolves to semantic false without a host callback or cell completion, while retaining its occurrence identity; on an open end, an unavailable future is a boundary and no fabricated position or false value is read. | Test |
 | FR-043-AC-7 | Reusing one prepared formula identity within one host registry across two bindings reuses the same immutable prepared formula/property structure while occurrence, valuation, capture, fairness, product, stream, and execution-state identities remain distinct; registry or profile mismatch cannot select this prepared property. | Test |
-| FR-043-AC-8 | Repeated append/advance/resume consumes only the next observation, retains declared carried state, and reports exact cumulative/peak usage under either the finite live-carry bound or an explicitly permitted metered dynamic-growth ceiling; a long prefix whose total input exceeds the live-carry bound succeeds when live carry stays within it, evaluation does not reread the discarded prefix, and refusal leaves the prior state unchanged. | Test |
+| FR-043-AC-8 | Repeated append/advance/resume consumes only the next observation, retains declared carried state across a refused append, and reports exact cumulative/peak usage including host-reported lineage under either the finite live-carry bound or an explicitly permitted metered dynamic-growth ceiling; a long prefix whose total input exceeds the live-carry bound succeeds when live carry stays within it, evaluation does not reread the discarded prefix, and refusal leaves the prior state unchanged. | Test |
 | FR-043-AC-9 | Infinite and lasso execution APIs are unavailable unless the existing `infinite-trace` feature is explicitly enabled; enabling it does not change FSL route admission or widen the closed-past lasso exception. | Test |
 
 ## Dependencies
