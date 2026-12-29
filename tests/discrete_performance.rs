@@ -88,6 +88,7 @@ struct Measurement {
     atom_reads: u64,
     peak_storage: u64,
     completed_anchors: usize,
+    completion_evaluations: u64,
 }
 
 fn measure(
@@ -222,6 +223,19 @@ fn measure(
     let anchors = (0..anchor_count)
         .map(|index| u64::try_from((index * word_len) / anchor_count).expect("small anchor"))
         .collect::<Vec<_>>();
+    let first_anchor = anchors[0];
+    let last_anchor = *anchors.last().expect("anchors are nonempty");
+    let unknown_cells = (first_anchor..=last_anchor)
+        .filter(|position| {
+            usize::try_from(*position).is_ok_and(|position| position < ambiguous_cells)
+        })
+        .count();
+    let completion_sets = 1_u64
+        .checked_shl(u32::try_from(unknown_cells).expect("small ambiguity count"))
+        .expect("small ambiguity count fits");
+    let completion_evaluations = completion_sets
+        .checked_mul(u64::try_from(anchors.len()).expect("small anchor count"))
+        .expect("small completion count");
     let limits = DiscreteEvaluationLimits {
         max_diagnostic_polls: u64::MAX,
         max_work: u64::MAX,
@@ -259,6 +273,7 @@ fn measure(
         atom_reads: host.reads,
         peak_storage: host.peak_storage.load(Ordering::Relaxed),
         completed_anchors: reference.map_or(0, |result| result.completed.len()),
+        completion_evaluations,
     }
 }
 
@@ -275,11 +290,11 @@ fn prepared_execution_phase_scaling() {
         ("ambiguous-4", 64, 8, 1, 4, 1),
         ("anchors-32", 64, 8, 1, 0, 32),
     ];
-    eprintln!("case,word,dag,repeated,ambiguous,anchors,cold_us,observe_us,warm_median_us,work,polls,atom_reads,peak_bytes,completed");
+    eprintln!("case,word,dag,repeated,ambiguous,anchors,cold_us,observe_us,warm_median_us,work,polls,atom_reads,peak_bytes,completed,completion_evaluations");
     for (name, word, dag, repeated, ambiguous, anchors) in cases {
         let measured = measure(word, dag, repeated, ambiguous, anchors);
         eprintln!(
-            "{name},{word},{dag},{repeated},{ambiguous},{anchors},{},{},{},{},{},{},{},{}",
+            "{name},{word},{dag},{repeated},{ambiguous},{anchors},{},{},{},{},{},{},{},{},{}",
             measured.cold_prepare.as_micros(),
             measured.observe.as_micros(),
             measured.warm_median.as_micros(),
@@ -288,6 +303,7 @@ fn prepared_execution_phase_scaling() {
             measured.atom_reads,
             measured.peak_storage,
             measured.completed_anchors,
+            measured.completion_evaluations,
         );
     }
 }

@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     sync::{
         atomic::{AtomicU64, Ordering},
         Arc,
@@ -3792,6 +3792,140 @@ fn open_unbounded_future_does_not_treat_the_synthetic_tail_as_closed() {
     );
 }
 
+#[cfg(feature = "infinite-trace")]
+// Trace: FR-044-AC-3
+#[test]
+fn open_future_preserves_compound_witnesses_and_tautologies() {
+    let nodes = [
+        DiscreteNode {
+            occurrence_index: 0,
+            subformula: PreparedSubformulaIdentity::new(1311),
+            kind: DiscreteNodeKind::Atom { slot: 0 },
+        },
+        DiscreteNode {
+            occurrence_index: 1,
+            subformula: PreparedSubformulaIdentity::new(1312),
+            kind: DiscreteNodeKind::Atom { slot: 1 },
+        },
+        DiscreteNode {
+            occurrence_index: 2,
+            subformula: PreparedSubformulaIdentity::new(1313),
+            kind: DiscreteNodeKind::And { left: 0, right: 1 },
+        },
+        DiscreteNode {
+            occurrence_index: 3,
+            subformula: PreparedSubformulaIdentity::new(1314),
+            kind: DiscreteNodeKind::Equivalent { left: 0, right: 0 },
+        },
+        DiscreteNode {
+            occurrence_index: 4,
+            subformula: PreparedSubformulaIdentity::new(1315),
+            kind: DiscreteNodeKind::Future {
+                interval: DiscreteInterval {
+                    start: 0,
+                    end: None,
+                },
+                operand: 2,
+            },
+        },
+        DiscreteNode {
+            occurrence_index: 5,
+            subformula: PreparedSubformulaIdentity::new(1316),
+            kind: DiscreteNodeKind::Future {
+                interval: DiscreteInterval {
+                    start: 0,
+                    end: None,
+                },
+                operand: 3,
+            },
+        },
+    ];
+    let slots = [
+        DiscreteAtomSlot::new(AtomSlotIdentity::new(1311)),
+        DiscreteAtomSlot::new(AtomSlotIdentity::new(1312)),
+    ];
+    let evaluate = |root: u64, p: bool, q: bool| {
+        let graph = DiscreteGraphInput {
+            edition: DISCRETE_GRAPH_V1,
+            profile: "mltl.infinite-trace/v1",
+            extent: DiscreteExtent::Open { origin: 0 },
+            root,
+            prepared_formula: PreparedFormulaIdentity::new(131),
+            nodes: &nodes,
+            atom_slots: &slots,
+        };
+        let mut host = TestHost::default();
+        host.position_cells = vec![
+            (0, slots[0].identity(), AtomCell::Known(p)),
+            (0, slots[1].identity(), AtomCell::Known(q)),
+        ];
+        let plan = PreparedPlan::prepare(
+            graph,
+            ExecutionRegistryIdentity::new(131),
+            limits(),
+            &mut host,
+        )
+        .expect("open graph prepares");
+        let property = plan.property();
+        let mut state = ExecutionState::new(
+            property,
+            ExecutionBindingIdentity::new(131),
+            execution_stream(property),
+            execution_limits(2),
+            &mut host,
+        )
+        .expect("open word allocates");
+        state
+            .advance(
+                property,
+                AdvanceInput {
+                    cursor: 0,
+                    position: 0,
+                    progressed: true,
+                    counted_edge: true,
+                    active: true,
+                    closes_loop: false,
+                    loop_start: None,
+                },
+                &mut host,
+            )
+            .expect("observed row advances");
+        let result = tl_mltl::evaluate_at(
+            property,
+            &state,
+            0,
+            DistanceMode::Position,
+            DiscreteEvaluationLimits {
+                max_diagnostic_polls: 1,
+                max_work: 5_000_000,
+                max_completions: 65_536,
+                max_scratch_bytes: 10_000_000,
+            },
+            &mut host,
+        )
+        .expect("open future evaluates");
+        (
+            result.completed[0].possibilities,
+            result.completed[0].reason,
+        )
+    };
+
+    assert_eq!(
+        evaluate(4, true, true).0,
+        DiscreteEvaluationPossibilities::True,
+        "a known conjunction witness settles eventually"
+    );
+    assert_eq!(
+        evaluate(5, true, false).0,
+        DiscreteEvaluationPossibilities::True,
+        "a repeated atom is a tautological eventuality"
+    );
+    let (possibilities, reason) = evaluate(4, true, false);
+    assert_eq!(possibilities, DiscreteEvaluationPossibilities::Both);
+    assert_eq!(reason, Some(DiscreteEvaluationReason::OpenBoundary));
+}
+
+#[cfg(feature = "infinite-trace")]
 // Trace: FR-044-AC-3
 #[test]
 fn open_suffix_keeps_alternating_gf_obligations_live() {
@@ -3914,6 +4048,7 @@ fn open_suffix_keeps_alternating_gf_obligations_live() {
     );
 }
 
+#[cfg(feature = "infinite-trace")]
 // Trace: FR-044-AC-3
 #[test]
 fn observed_infinite_prefix_future_witness_keeps_its_atom_and_position() {
@@ -4024,9 +4159,9 @@ fn short_three_symbol_words_match_the_independent_closed_oracle_at_every_anchor(
     for len in 1..=4_u32 {
         for code in 0..3_u32.pow(len) {
             let mut digits = code;
-            let values: Vec<bool> = (0..len)
+            let values: Vec<u32> = (0..len)
                 .map(|_| {
-                    let value = digits % 3 == 1;
+                    let value = digits % 3;
                     digits /= 3;
                     value
                 })
@@ -4046,7 +4181,13 @@ fn short_three_symbol_words_match_the_independent_closed_oracle_at_every_anchor(
                     (
                         u64::try_from(position).expect("short word"),
                         slots[0].identity(),
-                        AtomCell::Known(*value),
+                        match value {
+                            0 => AtomCell::Known(false),
+                            1 => AtomCell::Known(true),
+                            _ => AtomCell::Missing(AtomCellIdentity::new(
+                                u64::try_from(position).expect("short word") + 1,
+                            )),
+                        },
                     )
                 })
                 .collect();
@@ -4077,7 +4218,9 @@ fn short_three_symbol_words_match_the_independent_closed_oracle_at_every_anchor(
                             progressed: true,
                             counted_edge: true,
                             active: true,
+                            #[cfg(feature = "infinite-trace")]
                             closes_loop: false,
+                            #[cfg(feature = "infinite-trace")]
                             loop_start: None,
                         },
                         &mut host,
@@ -4100,31 +4243,71 @@ fn short_three_symbol_words_match_the_independent_closed_oracle_at_every_anchor(
             )
             .expect("all short-word anchors evaluate");
             assert!(actual.stopped_at.is_none());
-            let oracle_cells: Vec<BTreeMap<PropositionId, bool>> = values
+            let unknown_positions = values
                 .iter()
-                .map(|value| BTreeMap::from([(PropositionId(0), *value)]))
-                .collect();
-            let expected: Vec<bool> = (0..values.len())
-                .map(|position| {
-                    tl_oracle::evaluate_closed_trace_v1(
-                        &oracle,
-                        &oracle_cells,
-                        position,
-                        tl_oracle::Limits::default(),
-                    )
-                    .expect("oracle evaluates a bounded word")
-                })
-                .collect();
+                .enumerate()
+                .filter_map(|(position, value)| (*value == 2).then_some(position))
+                .collect::<Vec<_>>();
+            let mut expected = vec![BTreeSet::new(); values.len()];
+            for completion in 0..(1_usize << unknown_positions.len()) {
+                let oracle_cells: Vec<BTreeMap<PropositionId, bool>> = values
+                    .iter()
+                    .enumerate()
+                    .map(|(position, value)| {
+                        let value = match *value {
+                            0 => false,
+                            1 => true,
+                            _ => {
+                                let unknown = unknown_positions
+                                    .iter()
+                                    .position(|candidate| *candidate == position)
+                                    .expect("unknown position has a completion index");
+                                completion & (1 << unknown) != 0
+                            }
+                        };
+                        BTreeMap::from([(PropositionId(0), value)])
+                    })
+                    .collect();
+                for (position, outcomes) in expected.iter_mut().enumerate() {
+                    outcomes.insert(
+                        tl_oracle::evaluate_closed_trace_v1(
+                            &oracle,
+                            &oracle_cells,
+                            position,
+                            tl_oracle::Limits::default(),
+                        )
+                        .expect("oracle evaluates a bounded word"),
+                    );
+                }
+            }
             assert_eq!(actual.completed.len(), values.len());
             for (position, (result, expected)) in
                 actual.completed.iter().zip(expected.iter()).enumerate()
             {
+                let single = tl_mltl::evaluate_at(
+                    property,
+                    &state,
+                    u64::try_from(position).expect("short word anchor"),
+                    DistanceMode::Position,
+                    DiscreteEvaluationLimits {
+                        max_diagnostic_polls: 4,
+                        max_work: 10_000,
+                        max_completions: 64,
+                        max_scratch_bytes: 1_000_000,
+                    },
+                    &mut host,
+                )
+                .expect("single short-word anchor evaluates");
+                assert_eq!(single.completed[0], *result, "word={values:?}");
                 assert!(result.active);
-                assert_eq!(result.reason, None, "complete word has no stop reason");
+                assert!(!result.support.is_empty());
                 assert!(result.support.iter().all(|cell| {
                     cell.position < u64::try_from(values.len()).expect("short word length")
                         && cell.slot == slots[0].identity()
                 }));
+                if result.possibilities == DiscreteEvaluationPossibilities::True {
+                    assert!(result.decisive_atom.is_some(), "true witness is retained");
+                }
                 if let Some(decisive) = result.decisive_atom {
                     assert!(result.support.contains(&decisive));
                     assert_eq!(result.decisive_position, Some(decisive.position));
@@ -4133,10 +4316,10 @@ fn short_three_symbol_words_match_the_independent_closed_oracle_at_every_anchor(
                 }
                 assert_eq!(
                     result.possibilities,
-                    if *expected {
-                        DiscreteEvaluationPossibilities::True
-                    } else {
-                        DiscreteEvaluationPossibilities::False
+                    match (expected.contains(&false), expected.contains(&true),) {
+                        (true, false) => DiscreteEvaluationPossibilities::False,
+                        (false, true) => DiscreteEvaluationPossibilities::True,
+                        _ => DiscreteEvaluationPossibilities::Both,
                     },
                     "word={values:?} position={position}"
                 );
@@ -4145,7 +4328,9 @@ fn short_three_symbol_words_match_the_independent_closed_oracle_at_every_anchor(
                 .completed
                 .iter()
                 .position(|result| result.possibilities == DiscreteEvaluationPossibilities::False);
-            let first_expected_failure = expected.iter().position(|value| !value);
+            let first_expected_failure = expected
+                .iter()
+                .position(|outcomes| outcomes == &BTreeSet::from([false]));
             assert_eq!(
                 first_actual_failure, first_expected_failure,
                 "word={values:?}"
@@ -4203,9 +4388,9 @@ fn all_short_lasso_decompositions_match_the_independent_fixpoint_oracle() {
         for prefix in 0..len {
             for code in 0..3_u32.pow(len) {
                 let mut digits = code;
-                let values: Vec<bool> = (0..len)
+                let values: Vec<u32> = (0..len)
                     .map(|_| {
-                        let value = digits % 3 == 1;
+                        let value = digits % 3;
                         digits /= 3;
                         value
                     })
@@ -4225,7 +4410,13 @@ fn all_short_lasso_decompositions_match_the_independent_fixpoint_oracle() {
                         (
                             u64::try_from(position).expect("short lasso"),
                             slots[0].identity(),
-                            AtomCell::Known(*value),
+                            match value {
+                                0 => AtomCell::Known(false),
+                                1 => AtomCell::Known(true),
+                                _ => AtomCell::Missing(AtomCellIdentity::new(
+                                    u64::try_from(position).expect("short lasso") + 1,
+                                )),
+                            },
                         )
                     })
                     .collect();
@@ -4295,10 +4486,51 @@ fn all_short_lasso_decompositions_match_the_independent_fixpoint_oracle() {
                 )
                 .expect("all lasso anchors evaluate");
                 assert!(actual.stopped_at.is_none());
-                let oracle_cells: Vec<BTreeMap<PropositionId, bool>> = values
+                let unknown_positions = values
                     .iter()
-                    .map(|value| BTreeMap::from([(PropositionId(0), *value)]))
-                    .collect();
+                    .enumerate()
+                    .filter_map(|(position, value)| (*value == 2).then_some(position))
+                    .collect::<Vec<_>>();
+                let mut expected = vec![BTreeSet::new(); actual.completed.len()];
+                for completion in 0..(1_usize << unknown_positions.len()) {
+                    let complete_values = values
+                        .iter()
+                        .enumerate()
+                        .map(|(position, value)| match *value {
+                            0 => false,
+                            1 => true,
+                            _ => {
+                                let unknown = unknown_positions
+                                    .iter()
+                                    .position(|candidate| *candidate == position)
+                                    .expect("unknown position has a completion index");
+                                completion & (1 << unknown) != 0
+                            }
+                        })
+                        .collect::<Vec<_>>();
+                    let oracle_cells: Vec<BTreeMap<PropositionId, bool>> = complete_values
+                        .iter()
+                        .map(|value| BTreeMap::from([(PropositionId(0), *value)]))
+                        .collect();
+                    for (position, outcomes) in expected.iter_mut().enumerate() {
+                        let oracle_position = if position < values.len() {
+                            position
+                        } else {
+                            prefix as usize
+                                + (position - prefix as usize) % (values.len() - prefix as usize)
+                        };
+                        outcomes.insert(
+                            tl_oracle::fixpoint::decide_complete(
+                                &oracle,
+                                &oracle_cells,
+                                prefix as usize,
+                                oracle_position,
+                                tl_oracle::Limits::default(),
+                            )
+                            .expect("independent fixpoint oracle settles the completed lasso"),
+                        );
+                    }
+                }
                 let propositions = vec![PropositionId(0)];
                 let observations = values
                     .iter()
@@ -4309,10 +4541,10 @@ fn all_short_lasso_decompositions_match_the_independent_fixpoint_oracle() {
                             &propositions,
                             vec![ValuationEntry {
                                 proposition: PropositionId(0),
-                                value: if *value {
-                                    PartialValue::True
-                                } else {
-                                    PartialValue::False
+                                value: match *value {
+                                    0 => PartialValue::False,
+                                    1 => PartialValue::True,
+                                    _ => PartialValue::Missing,
                                 },
                             }],
                         )
@@ -4340,21 +4572,30 @@ fn all_short_lasso_decompositions_match_the_independent_fixpoint_oracle() {
                 let trace_id = independent_trace
                     .content_identity()
                     .expect("trace identity encodes");
-                for (position, result) in actual.completed.iter().enumerate() {
+                for (position, (result, expected)) in
+                    actual.completed.iter().zip(expected.iter()).enumerate()
+                {
+                    let single = tl_mltl::evaluate_at(
+                        property,
+                        &state,
+                        u64::try_from(position).expect("short lasso anchor"),
+                        DistanceMode::Position,
+                        DiscreteEvaluationLimits {
+                            max_diagnostic_polls: 4,
+                            max_work: 20_000,
+                            max_completions: 64,
+                            max_scratch_bytes: 2_000_000,
+                        },
+                        &mut host,
+                    )
+                    .expect("single lasso anchor evaluates");
+                    assert_eq!(single.completed[0], *result, "values={values:?}");
                     let oracle_position = if position < values.len() {
                         position
                     } else {
                         prefix as usize
                             + (position - prefix as usize) % (values.len() - prefix as usize)
                     };
-                    let expected = tl_oracle::fixpoint::decide_complete(
-                        &oracle,
-                        &oracle_cells,
-                        prefix as usize,
-                        oracle_position,
-                        tl_oracle::Limits::default(),
-                    )
-                    .expect("independent fixpoint oracle settles the lasso");
                     let independent =
                         tl_mltl::infinite::evaluate_lasso(&tl_mltl::infinite::LassoRequest {
                             formula: &independent_formula,
@@ -4368,33 +4609,50 @@ fn all_short_lasso_decompositions_match_the_independent_fixpoint_oracle() {
                             limit: tl_mltl::infinite::EvaluationLimit::default(),
                         })
                         .expect("independent native lasso evaluator settles the loop");
-                    let independent_truth = match independent.disposition {
-                        tl_mltl::infinite::Disposition::Proved => true,
-                        tl_mltl::infinite::Disposition::Refuted => false,
+                    let independent_possibilities = match independent.disposition {
+                        tl_mltl::infinite::Disposition::Proved => {
+                            DiscreteEvaluationPossibilities::True
+                        }
+                        tl_mltl::infinite::Disposition::Refuted => {
+                            DiscreteEvaluationPossibilities::False
+                        }
+                        tl_mltl::infinite::Disposition::Inconclusive => {
+                            DiscreteEvaluationPossibilities::Both
+                        }
                         other => panic!("complete short lasso returned {other:?}"),
                     };
-                    assert_eq!(result.reason, None, "complete lasso has no stop reason");
+                    if expected_possibilities == DiscreteEvaluationPossibilities::Both {
+                        assert_eq!(
+                            result.reason,
+                            Some(DiscreteEvaluationReason::MissingCell),
+                            "partial lasso reports its unresolved cell"
+                        );
+                    } else {
+                        assert_eq!(result.reason, None, "settled lasso has no stop reason");
+                    }
                     assert!(result.support.iter().all(|cell| {
                         cell.position < u64::try_from(values.len()).expect("short lasso length")
                             && cell.slot == slots[0].identity()
                     }));
+                    assert!(!result.support.is_empty());
                     if let Some(decisive) = result.decisive_atom {
                         assert!(result.support.contains(&decisive));
                         assert_eq!(result.decisive_position, Some(decisive.position));
                     } else {
                         assert_eq!(result.decisive_position, None);
                     }
+                    let expected_possibilities =
+                        match (expected.contains(&false), expected.contains(&true)) {
+                            (true, false) => DiscreteEvaluationPossibilities::False,
+                            (false, true) => DiscreteEvaluationPossibilities::True,
+                            _ => DiscreteEvaluationPossibilities::Both,
+                        };
                     assert_eq!(
-                        result.possibilities,
-                        if expected {
-                            DiscreteEvaluationPossibilities::True
-                        } else {
-                            DiscreteEvaluationPossibilities::False
-                        },
+                        result.possibilities, expected_possibilities,
                         "prefix={prefix} values={values:?} position={position}"
                     );
                     assert_eq!(
-                        independent_truth, expected,
+                        independent_possibilities, expected_possibilities,
                         "independent lasso evaluator prefix={prefix} values={values:?} position={position}"
                     );
                 }
@@ -4402,7 +4660,9 @@ fn all_short_lasso_decompositions_match_the_independent_fixpoint_oracle() {
                 let actual_first_failure = actual.completed.iter().position(|result| {
                     result.possibilities == DiscreteEvaluationPossibilities::False
                 });
-                let expected_first_failure = (!values.iter().all(|value| *value)).then_some(0);
+                let expected_first_failure = expected
+                    .iter()
+                    .position(|outcomes| outcomes == &BTreeSet::from([false]));
                 assert_eq!(
                     actual_first_failure, expected_first_failure,
                     "prefix={prefix} values={values:?}"

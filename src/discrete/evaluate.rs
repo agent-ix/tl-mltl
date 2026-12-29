@@ -161,6 +161,8 @@ struct UnknownCell {
 #[derive(Clone)]
 struct MemoValue {
     value: bool,
+    /// Whether observed data or a continuation-safe witness fixes this value.
+    extension_stable: bool,
     support: Vec<AtomCellKey>,
     reason: Option<DiscreteEvaluationReason>,
     decisive: Option<AtomCellKey>,
@@ -275,10 +277,13 @@ fn evaluate_all_internal<H: ExecutionHost>(
     let slots = property.plan.graph.atom_slots();
     let (used_slots, has_past_operator, unbounded_future_nodes, future_nodes) =
         reachable_slots(property, fairness_roots)?;
+    let loop_closed = false;
+    #[cfg(feature = "infinite-trace")]
+    let loop_closed = state.loop_closed;
     let open_unbounded_future = matches!(
         state.stream.extent,
         tl_syntax::formula::discrete::DiscreteExtent::Open { .. }
-    ) && !state.loop_closed
+    ) && !loop_closed
         && property.plan.graph.profile() == DiscreteProfile::InfiniteTraceV1
         && matches!(property.plan.summary.lookahead, TemporalReach::Unbounded);
     if !fairness_roots.is_empty()
@@ -631,6 +636,7 @@ fn evaluate_all_internal<H: ExecutionHost>(
         completion_work = next_completion_work;
         let mut can_be_false = false;
         let mut can_be_true = false;
+        let mut extension_stable = true;
         let mut admitted_completions = 0_u64;
         let mut support = BTreeSet::new();
         let mut reason = None;
@@ -737,6 +743,7 @@ fn evaluate_all_internal<H: ExecutionHost>(
                 Ok(value) => {
                     can_be_true |= value.value;
                     can_be_false |= !value.value;
+                    extension_stable &= value.extension_stable;
                     decisive = decisive.or(value.decisive);
                     support.extend(value.support);
                     reason = reason.or(value.reason);
@@ -859,11 +866,7 @@ fn evaluate_all_internal<H: ExecutionHost>(
             break;
         }
         work = next_work;
-        let has_open_support = support.iter().any(|key| {
-            !state_rows
-                .iter()
-                .any(|(_, position)| position.position == key.position)
-        });
+        let has_open_support = rows.open_limit.is_some() && !support.is_empty();
         support_keys.extend(support);
         retained_support_bytes = retained_support_bytes
             .checked_add(output_reservation.bytes())
@@ -874,9 +877,7 @@ fn evaluate_all_internal<H: ExecutionHost>(
             (false, true) => DiscreteEvaluationPossibilities::True,
             _ => DiscreteEvaluationPossibilities::Both,
         };
-        let observed_witness =
-            decisive.is_some_and(|key| has_known_observed_cell(property, state, &state_rows, key));
-        let unresolved_open_future = open_unbounded_future && !observed_witness && has_open_support;
+        let unresolved_open_future = open_unbounded_future && !extension_stable && has_open_support;
         let possibilities = if unresolved_open_future {
             DiscreteEvaluationPossibilities::Both
         } else {
@@ -1265,42 +1266,6 @@ fn node_children(kind: DiscreteNodeKind) -> [Option<u64>; 2] {
         | DiscreteNodeKind::Since { left, right, .. }
         | DiscreteNodeKind::Triggered { left, right, .. } => [Some(left), Some(right)],
     }
-}
-
-fn has_known_observed_cell(
-    property: PreparedProperty<'_, '_>,
-    state: &ExecutionState<'_, '_>,
-    state_rows: &[(usize, CarriedPosition)],
-    key: AtomCellKey,
-) -> bool {
-    let Some(slot_index) = property
-        .plan
-        .graph
-        .atom_slots()
-        .iter()
-        .position(|slot| slot.identity() == key.slot)
-    else {
-        return false;
-    };
-    let Some(read_order) = property
-        .plan
-        .read_order
-        .iter()
-        .position(|slot| usize::try_from(*slot).ok() == Some(slot_index))
-    else {
-        return false;
-    };
-    state_rows.iter().any(|(storage_index, position)| {
-        if position.position != key.position {
-            return false;
-        }
-        storage_index
-            .checked_mul(state.slot_count)
-            .and_then(|base| base.checked_add(read_order))
-            .and_then(|index| state.cells.get(index))
-            .and_then(|cell| *cell)
-            .is_some_and(|cell| matches!(cell, AtomCell::Known(_)))
-    })
 }
 
 fn evaluation_rows(
@@ -1977,6 +1942,7 @@ fn evaluate_kind(
 ) -> Result<MemoValue, ()> {
     let mut output = MemoValue {
         value: false,
+        extension_stable: false,
         support: Vec::new(),
         reason: None,
         decisive: None,
@@ -1995,10 +1961,19 @@ fn evaluate_kind(
         .ok_or(())
     };
     match kind {
-        DiscreteNodeKind::False => output.value = false,
-        DiscreteNodeKind::True => output.value = true,
+        DiscreteNodeKind::False => {
+            output.value = false;
+            output.extension_stable = true;
+        }
+        DiscreteNodeKind::True => {
+            output.value = true;
+            output.extension_stable = true;
+        }
         DiscreteNodeKind::Atom { slot } => match rows[row].source {
-            RowSource::False => output.value = false,
+            RowSource::False => {
+                output.value = false;
+                output.extension_stable = true;
+            }
             RowSource::Open { position } => {
                 let slot_index = usize::try_from(slot).map_err(|_| ())?;
                 let slot = property
@@ -2040,6 +2015,7 @@ fn evaluate_kind(
                 };
                 output.support.push(key);
                 output.decisive = Some(key);
+                output.extension_stable = true;
                 match cell {
                     AtomCell::Known(value) => output.value = value,
                     AtomCell::Missing(_) | AtomCell::Conflicting(_) => {
@@ -2053,6 +2029,7 @@ fn evaluate_kind(
         DiscreteNodeKind::Not { operand } => {
             let child = value(operand, row)?;
             output.value = !child.value;
+            output.extension_stable = child.extension_stable;
             merge(&mut output, child);
             output.decisive = child.decisive;
         }
@@ -2079,13 +2056,23 @@ fn evaluate_kind(
                 DiscreteNodeKind::Implies { .. } if right.value => right.decisive,
                 _ => None,
             };
+            let same_operand = match kind {
+                DiscreteNodeKind::And { left, right }
+                | DiscreteNodeKind::Or { left, right }
+                | DiscreteNodeKind::Implies { left, right }
+                | DiscreteNodeKind::Equivalent { left, right } => left == right,
+                _ => false,
+            };
+            output.extension_stable = boolean_extension_stable(kind, left, right, same_operand);
         }
         DiscreteNodeKind::StrongPrevious { operand } => {
             let candidates = candidates(rows, row, true, 1, Some(1), cycle, open_limit, distance)?;
             output.value = false;
+            output.extension_stable = true;
             for candidate in candidates {
                 let child = value(operand, candidate)?;
                 output.value |= child.value;
+                output.extension_stable &= child.extension_stable;
                 merge(&mut output, child);
                 if child.value {
                     output.decisive = output.decisive.or(child.decisive);
@@ -2115,6 +2102,9 @@ fn evaluate_kind(
                 distance,
             )?;
             output.value = !existential;
+            let mut extension_witness = false;
+            let mut all_stable = true;
+            let mut has_open_candidate = false;
             for candidate in candidates {
                 let child = value(operand, candidate)?;
                 output.value = if existential {
@@ -2124,9 +2114,19 @@ fn evaluate_kind(
                 };
                 if (existential && child.value) || (!existential && !child.value) {
                     output.decisive = output.decisive.or(child.decisive);
+                    extension_witness |= child.extension_stable;
                 }
+                all_stable &= child.extension_stable;
+                has_open_candidate |= matches!(rows[candidate].source, RowSource::Open { .. });
                 merge(&mut output, child);
             }
+            output.extension_stable = if past {
+                all_stable
+            } else if open_limit.is_some() && (interval.end.is_none() || has_open_candidate) {
+                extension_witness
+            } else {
+                all_stable
+            };
         }
         DiscreteNodeKind::Until {
             interval,
@@ -2167,9 +2167,13 @@ fn evaluate_kind(
                 distance,
             )?;
             output.value = dual;
+            let mut extension_witness = false;
+            let mut all_stable = true;
+            let mut has_open_candidate = false;
             for target in candidates {
                 let right_value = value(right, target)?;
                 let mut guard = true;
+                let mut guard_stable = true;
                 for at in guard_path(rows, row, target, past, interval.start, distance)? {
                     let left_value = value(left, at)?;
                     guard &= if dual {
@@ -2177,6 +2181,7 @@ fn evaluate_kind(
                     } else {
                         left_value.value
                     };
+                    guard_stable &= left_value.extension_stable;
                     merge(&mut output, left_value);
                 }
                 let witness = if dual {
@@ -2187,14 +2192,64 @@ fn evaluate_kind(
                 if guard && witness {
                     output.value = !dual;
                     output.decisive = right_value.decisive;
+                    extension_witness |= guard_stable && right_value.extension_stable;
                     merge(&mut output, right_value);
-                    break;
+                    if !dual {
+                        break;
+                    }
+                } else {
+                    all_stable &= guard_stable && right_value.extension_stable;
                 }
+                has_open_candidate |= matches!(rows[target].source, RowSource::Open { .. });
                 merge(&mut output, right_value);
             }
+            output.extension_stable = if past {
+                all_stable || extension_witness
+            } else if open_limit.is_some() && (interval.end.is_none() || has_open_candidate) {
+                extension_witness
+            } else {
+                all_stable || extension_witness
+            };
         }
     }
     Ok(output)
+}
+
+fn boolean_extension_stable(
+    kind: DiscreteNodeKind,
+    left: &MemoValue,
+    right: &MemoValue,
+    same_operand: bool,
+) -> bool {
+    let evaluate = |left: bool, right: bool| match kind {
+        DiscreteNodeKind::And { .. } => left && right,
+        DiscreteNodeKind::Or { .. } => left || right,
+        DiscreteNodeKind::Implies { .. } => !left || right,
+        DiscreteNodeKind::Equivalent { .. } => left == right,
+        _ => false,
+    };
+    if same_operand {
+        return match kind {
+            DiscreteNodeKind::And { .. } | DiscreteNodeKind::Or { .. } => left.extension_stable,
+            DiscreteNodeKind::Implies { .. } | DiscreteNodeKind::Equivalent { .. } => true,
+            _ => false,
+        };
+    }
+    let actual = evaluate(left.value, right.value);
+    for possible_left in [false, true] {
+        if left.extension_stable && possible_left != left.value {
+            continue;
+        }
+        for possible_right in [false, true] {
+            if right.extension_stable && possible_right != right.value {
+                continue;
+            }
+            if evaluate(possible_left, possible_right) != actual {
+                return false;
+            }
+        }
+    }
+    true
 }
 
 fn merge(output: &mut MemoValue, child: &MemoValue) {
