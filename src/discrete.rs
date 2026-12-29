@@ -841,6 +841,8 @@ pub enum ExecutionError<P> {
     Host(HostStop<P>),
     /// The lasso closure does not point to an earlier retained position.
     InvalidLoopClosure,
+    /// The host already closed this finite stream.
+    StreamFinished,
 }
 
 /// Metadata for one position retained in a binding's carry window.
@@ -952,6 +954,8 @@ pub struct ExecutionState<'plan, 'graph> {
     #[cfg(feature = "infinite-trace")]
     loop_closed: bool,
     usage: ExecutionUsage,
+    transition: TransitionIdentity,
+    closure: Option<ExecutionClosure>,
 }
 
 impl<'plan, 'graph> ExecutionState<'plan, 'graph> {
@@ -1087,6 +1091,8 @@ impl<'plan, 'graph> ExecutionState<'plan, 'graph> {
                 peak_support: property.plan.summary.atom_read_count,
                 ..ExecutionUsage::default()
             },
+            transition: TransitionIdentity::new().ok_or(ExecutionError::CountOverflow)?,
+            closure: None,
         })
     }
 
@@ -1127,6 +1133,7 @@ impl<'plan, 'graph> ExecutionState<'plan, 'graph> {
             .visited_states
             .checked_add(delta.visited_states)
             .ok_or(UsageError::CountOverflow)?;
+        let next_transition = self.transition.next().ok_or(UsageError::CountOverflow)?;
         self.usage.captures = captures;
         self.usage.evaluation_steps = evaluation_steps;
         self.usage.visited_states = visited_states;
@@ -1134,6 +1141,7 @@ impl<'plan, 'graph> ExecutionState<'plan, 'graph> {
         self.usage.peak_request_bytes = self.usage.peak_request_bytes.max(delta.request_bytes);
         self.usage.peak_result_bytes = self.usage.peak_result_bytes.max(delta.result_bytes);
         self.usage.peak_member_bytes = self.usage.peak_member_bytes.max(delta.member_bytes);
+        self.transition.commit(next_transition);
         Ok(())
     }
 
@@ -1201,8 +1209,36 @@ impl<'plan, 'graph> ExecutionState<'plan, 'graph> {
         input: AdvanceInput,
         host: &mut H,
     ) -> Result<AdvanceResult, ExecutionError<H::Payload>> {
+        self.advance_inner(property, input, false, host)
+            .map(|(result, _)| result)
+    }
+
+    /// Advances one position and returns the undo for the committed visit.
+    ///
+    /// An open boundary has no committed visit and returns no handle.
+    ///
+    /// Implements: FR-043-AC-11
+    pub fn advance_reversible<H: ExecutionHost>(
+        &mut self,
+        property: PreparedProperty<'plan, 'graph>,
+        input: AdvanceInput,
+        host: &mut H,
+    ) -> Result<(AdvanceResult, Option<ExecutionUndo>), ExecutionError<H::Payload>> {
+        self.advance_inner(property, input, true, host)
+    }
+
+    fn advance_inner<H: ExecutionHost>(
+        &mut self,
+        property: PreparedProperty<'plan, 'graph>,
+        input: AdvanceInput,
+        reversible: bool,
+        host: &mut H,
+    ) -> Result<(AdvanceResult, Option<ExecutionUndo>), ExecutionError<H::Payload>> {
         if property.key != self.property.key || !std::ptr::eq(property.plan, self.property.plan) {
             return Err(ExecutionError::PropertyMismatch);
+        }
+        if self.closure.is_some() {
+            return Err(ExecutionError::StreamFinished);
         }
         if self
             .last_cursor
@@ -1248,7 +1284,7 @@ impl<'plan, 'graph> ExecutionState<'plan, 'graph> {
                 .cutoff
                 .is_some_and(|cutoff| input.position > cutoff)
         {
-            return Ok(AdvanceResult::OpenBoundary);
+            return Ok((AdvanceResult::OpenBoundary, None));
         }
         if !closes_loop
             && self.last_position.is_none()
@@ -1306,6 +1342,10 @@ impl<'plan, 'graph> ExecutionState<'plan, 'graph> {
             .usage
             .peak_history
             .max(u64::try_from(next_len).map_err(|_| ExecutionError::CountOverflow)?);
+        let next_transition = self
+            .transition
+            .next()
+            .ok_or(ExecutionError::CountOverflow)?;
         host.charge_work(charge).map_err(ExecutionError::Host)?;
         #[cfg(feature = "infinite-trace")]
         let loop_source_index = if closes_loop {
@@ -1332,8 +1372,16 @@ impl<'plan, 'graph> ExecutionState<'plan, 'graph> {
                 .position_available(input.position)
                 .map_err(ExecutionError::Host)?
         {
-            return Ok(AdvanceResult::OpenBoundary);
+            return Ok((AdvanceResult::OpenBoundary, None));
         }
+        let index = if self.len < self.positions.len() {
+            (self.start + self.len) % self.positions.len()
+        } else {
+            self.start
+        };
+        let undo = reversible
+            .then(|| self.append_undo(index, next_transition, host))
+            .transpose()?;
         if closes_loop {
             let source = loop_source_index.ok_or(ExecutionError::InvalidLoopClosure)?;
             let start = source
@@ -1370,15 +1418,11 @@ impl<'plan, 'graph> ExecutionState<'plan, 'graph> {
                 self.scratch.push(cell);
             }
         }
-        let index = if self.len < self.positions.len() {
-            let index = (self.start + self.len) % self.positions.len();
+        if self.len < self.positions.len() {
             self.len += 1;
-            index
         } else {
-            let index = self.start;
             self.start = (self.start + 1) % self.positions.len();
-            index
-        };
+        }
         self.positions[index] = Some(CarriedPosition {
             cursor: input.cursor,
             position: input.position,
@@ -1413,11 +1457,13 @@ impl<'plan, 'graph> ExecutionState<'plan, 'graph> {
         self.usage.visited_states = visited_states;
         self.usage.valuations = valuations;
         self.usage.peak_history = peak_history;
-        Ok(if synthetic_false {
+        self.transition.commit(next_transition);
+        let result = if synthetic_false {
             AdvanceResult::SyntheticFalse
         } else {
             AdvanceResult::Observed
-        })
+        };
+        Ok((result, undo))
     }
 }
 
@@ -1441,6 +1487,18 @@ pub struct AdvanceInput {
     #[cfg(feature = "infinite-trace")]
     pub loop_start: Option<u64>,
 }
+
+#[path = "discrete/carry.rs"]
+mod carry;
+pub use carry::{
+    ExecutionCarryHeader, ExecutionCarryInput, ExecutionRestoreError, ExecutionRestoreHost,
+};
+#[path = "discrete/transaction.rs"]
+mod transaction;
+use transaction::TransitionIdentity;
+pub use transaction::{
+    ExecutionCloseError, ExecutionClosure, ExecutionEnd, ExecutionRollbackError, ExecutionUndo,
+};
 
 #[path = "discrete/evaluate.rs"]
 mod evaluate;

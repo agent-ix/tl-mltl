@@ -280,7 +280,7 @@ fn evaluate_all_internal<H: ExecutionHost>(
     #[cfg(feature = "infinite-trace")]
     let open_unbounded_future = {
         matches!(
-            state.stream.extent,
+            state.evaluation_extent(),
             tl_syntax::formula::discrete::DiscreteExtent::Open { .. }
         ) && !state.loop_closed
             && property.plan.graph.profile() == DiscreteProfile::InfiniteTraceV1
@@ -1352,7 +1352,7 @@ fn evaluation_rows(
         past = past.max(maximum_past_offset(property, *root)?);
     }
     let is_open = matches!(
-        state.stream.extent,
+        state.evaluation_extent(),
         tl_syntax::formula::discrete::DiscreteExtent::Open { .. }
     );
     let mut future_floor = minimum_future_offset(property, property.root())?;
@@ -1373,7 +1373,7 @@ fn evaluation_rows(
     };
     if !is_open {
         if let tl_syntax::formula::discrete::DiscreteExtent::Closed { last: end } =
-            state.stream.extent
+            state.evaluation_extent()
         {
             if last.position < end {
                 return Err(DiscreteEvaluationError::ClosedWordIncomplete);

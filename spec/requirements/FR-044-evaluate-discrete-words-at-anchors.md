@@ -145,6 +145,10 @@ attribution; it is never coerced to false or to a conclusive result.
 
 ### Position distance, progress, and end modes
 
+- For an originally open finite word explicitly closed at its admitted end
+  by FR-043, the same evaluator SHALL use the closed finite false-extension
+  rule at that boundary. Evaluation SHALL preserve the original prepared
+  graph identity and SHALL perform no owner read for the extension.
 - With positional distance, each adjacent position contributes one offset.
   With counted distance, each traversed edge contributes its admitted count
   bit (zero or one); the distance from an anchor to itself is zero. Temporal
@@ -257,6 +261,7 @@ attribution; it is never coerced to false or to a conclusive result.
 | FR-044-AC-9 | An out-of-domain anchor in any batch slot returns the declared typed batch refusal for the first invalid anchor before any atom read or partial result, including an invalid interior anchor when an earlier anchor would otherwise stop. | unit-testing |
 | FR-044-AC-10 | Preparation and multi-anchor evaluation reuse caller-owned plan and equivalence identities, charge structural comparison/read/evaluation/materialization at canonical semantic checkpoints, and compare TL with current FSL on the same supported semantics and outputs, including cold preparation. Diagnostic polls, direct evaluation work, completion enumeration, and any FSL FR-523 named usage are reported in their own units; explored model-state and reached automaton-state counts remain with their owner. Measurements report cold/warm scaling across every named dimension without per-anchor full-formula rescans or repeated observation decoding; each reported regression has a phase cause and disposition before promotion. | performance-benchmarking |
 | FR-044-AC-11 | FR-327-corresponding finite evaluation executes every required atom callback at each observed position in FR-043 prepared clause order until the FR-327 stop rule, even if all results are ordinary Booleans and a Boolean shortcut already decides the formula. Undefined/refused precedence is preserved, no shortcut skips a required potentially decisive non-value read, and synthetic pre-origin/post-end positions invoke no callback. | unit-testing |
+| FR-044-AC-12 | Evaluate the same originally open one-row state before closure, after an explicit close at that row, and after undoing the close. A formula requiring a true next-position atom remains pending in both open cases and is false in the closed case. Evaluation of the closed state preserves the original property and performs no observation read. | unit-testing |
 
 ## Dependencies
 

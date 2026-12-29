@@ -143,6 +143,47 @@ SHALL preserve all previously committed carry rows and usage; the owner can
 resume by retrying that same next input. The host MAY report lineage entries
 through the usage delta, and TL SHALL retain their maximum as peak lineage.
 
+### Authenticated carry and host transaction handoff
+
+An execution state SHALL lend its logical carry as a header and oldest-first
+rows in prepared atom-read order, including an absent cell for each synthetic
+false slot. The header SHALL retain the caller-owned formula identity,
+profile, binding stream, fixed ring capacity, exact cumulative and peak
+usage, and any explicit closure. TL SHALL expose neither storage handles nor
+runtime registry keys as carried data. The host SHALL own encoding,
+authentication and all durable identities outside this logical carry.
+
+To restore, TL SHALL first compare the current prepared formula/profile and
+expected stream, poll cancellation, and call the host's authentication
+operation on the complete carried data for that prepared owner and binding.
+The host SHALL authenticate the saved data and the exact live binding in the
+current registry before TL accepts it. TL SHALL check shape, cursor and
+position order, row/cell relationships, count and closure invariants, and
+the caller's capacity and storage limits. TL SHALL charge the corresponding
+validation and reserve storage before allocating restored state. A refusal
+SHALL return its typed cause without publishing state, reading an observation
+or running the evaluator. Successful restore SHALL retain the exact usage and
+last cursor, so the next input follows the same path as uninterrupted execution.
+
+For a host transaction, TL SHALL make one successful append, usage update or
+explicit close reversible using an opaque handle associated with the live
+state and that mutation. Appending SHALL retain only the displaced row and
+the metadata needed to undo the mutation. The host SHALL own the handles and
+the transaction over them. TL SHALL accept rollback only against the handle's
+original state and in reverse mutation order. A newer mutation prevents an
+older undo until the newer mutation is undone; a new branch after rollback
+SHALL NOT make a stale handle valid. Dropping a handle releases its reserved
+storage. Rollback SHALL restore logical state and TL usage without reads,
+additional resource checks or allocation. Host meter effects SHALL remain
+under the host's transaction policy.
+
+A host MAY explicitly close an admitted finite open stream at its current
+cursor and position (or while empty). TL SHALL check the boundary and host
+limits before installing it, without changing the original graph extent,
+adding an observation or invoking an atom read. Closing an already closed
+stream or an infinite profile SHALL return a typed refusal. Once explicitly
+closed, a stream SHALL refuse further appends unless that closure is undone.
+
 ## Acceptance Criteria
 
 | ID | Criteria | Verification |
@@ -156,6 +197,9 @@ through the usage delta, and TL SHALL retain their maximum as peak lineage.
 | FR-043-AC-7 | Reusing one prepared formula identity within one host registry across two bindings reuses the same immutable prepared formula/property structure while occurrence, valuation, capture, fairness, product, stream, and execution-state identities remain distinct; registry or profile mismatch cannot select this prepared property. | Test |
 | FR-043-AC-8 | Repeated append/advance/resume consumes only the next observation, retains declared carried state across a refused append, and reports exact cumulative/peak usage including host-reported lineage under either the finite live-carry bound or an explicitly permitted metered dynamic-growth ceiling; a long prefix whose total input exceeds the live-carry bound succeeds when live carry stays within it, evaluation does not reread the discarded prefix, and refusal leaves the prior state unchanged. | Test |
 | FR-043-AC-9 | Infinite and lasso execution APIs are unavailable unless the existing `infinite-trace` feature is explicitly enabled; enabling it does not change FSL route admission or widen the closed-past lasso exception. | Test |
+| FR-043-AC-10 | Export and restore a wrapped ring with known, missing and conflicting cells, then compare logical carry, usage and next-input results with uninterrupted execution. A foreign prepared owner or binding, malformed saved row, cancellation or one-short restore storage bound refuses before any observation read or state publication. | Test |
+| FR-043-AC-11 | In a full ring, append twice under reversible handles and update usage. Reverse the mutations to recover identical retained rows, cursor and usage with no host reads. A foreign, out-of-order or stale handle leaves state unchanged. A refused operation publishes no handle or state. | Test |
+| FR-043-AC-12 | An explicitly closed finite open state retains the original prepared identity and shared graph extent. Closure adds no position, valuation or atom read. Invalid boundary, cancellation, repeated closure and a later append return typed refusals. Reversing closure restores the original open state. | Test |
 
 ## Dependencies
 
