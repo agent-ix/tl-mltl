@@ -194,8 +194,10 @@ fn prepared_fairness_roots_read_atoms_outside_the_property_root() {
         &nodes,
         &slots,
     );
-    let mut host = TestHost::default();
-    host.cell = Some(AtomCell::Known(true));
+    let mut host = TestHost {
+        cell: Some(AtomCell::Known(true)),
+        ..TestHost::default()
+    };
     let plan = PreparedPlan::prepare_with_roots(
         graph,
         ExecutionRegistryIdentity::new(129),
@@ -3975,12 +3977,14 @@ fn evaluate_open_single_row(
         nodes,
         atom_slots: slots,
     };
-    let mut host = TestHost::default();
-    host.position_cells = values
-        .iter()
-        .enumerate()
-        .map(|(slot, value)| (0, slots[slot].identity(), AtomCell::Known(*value)))
-        .collect();
+    let mut host = TestHost {
+        position_cells: values
+            .iter()
+            .enumerate()
+            .map(|(slot, value)| (0, slots[slot].identity(), AtomCell::Known(*value)))
+            .collect(),
+        ..TestHost::default()
+    };
     let plan = PreparedPlan::prepare(
         graph,
         ExecutionRegistryIdentity::new(131),
@@ -4314,6 +4318,8 @@ fn open_suffix_keeps_alternating_gf_obligations_live() {
     );
 }
 
+#[cfg(feature = "infinite-trace")]
+// Trace: FR-044-AC-2
 #[test]
 fn release_keeps_the_first_resolved_counterwitness() {
     let slots = one_slot();
@@ -4338,7 +4344,7 @@ fn release_keeps_the_first_resolved_counterwitness() {
     ];
     let graph = DiscreteGraphInput {
         edition: DISCRETE_GRAPH_V1,
-        profile: "mltl.closed/v1",
+        profile: "mltl.closed-trace/v1",
         extent: DiscreteExtent::Closed { last: 1 },
         root: 1,
         prepared_formula: PreparedFormulaIdentity::new(1341),
@@ -4519,24 +4525,26 @@ fn short_three_symbol_words_match_the_independent_closed_oracle_at_every_anchor(
                 &nodes,
                 &slots,
             );
-            let mut host = TestHost::default();
-            host.position_cells = values
-                .iter()
-                .enumerate()
-                .map(|(position, value)| {
-                    (
-                        u64::try_from(position).expect("short word"),
-                        slots[0].identity(),
-                        match value {
-                            0 => AtomCell::Known(false),
-                            1 => AtomCell::Known(true),
-                            _ => AtomCell::Missing(AtomCellIdentity::new(
-                                u64::try_from(position).expect("short word") + 1,
-                            )),
-                        },
-                    )
-                })
-                .collect();
+            let mut host = TestHost {
+                position_cells: values
+                    .iter()
+                    .enumerate()
+                    .map(|(position, value)| {
+                        (
+                            u64::try_from(position).expect("short word"),
+                            slots[0].identity(),
+                            match value {
+                                0 => AtomCell::Known(false),
+                                1 => AtomCell::Known(true),
+                                _ => AtomCell::Missing(AtomCellIdentity::new(
+                                    u64::try_from(position).expect("short word") + 1,
+                                )),
+                            },
+                        )
+                    })
+                    .collect(),
+                ..TestHost::default()
+            };
             let plan = PreparedPlan::prepare(
                 graph,
                 ExecutionRegistryIdentity::new(132),
@@ -4752,24 +4760,26 @@ fn fourteen_closed_formulae_match_both_oracles_on_all_short_words() {
                     nodes: &nodes,
                     atom_slots: &slots,
                 };
-                let mut host = TestHost::default();
-                host.position_cells = values
-                    .iter()
-                    .enumerate()
-                    .map(|(position, value)| {
-                        (
-                            u64::try_from(position).expect("short word"),
-                            slots[0].identity(),
-                            match value {
-                                0 => AtomCell::Known(false),
-                                1 => AtomCell::Known(true),
-                                _ => AtomCell::Missing(AtomCellIdentity::new(
-                                    u64::try_from(position).expect("short word") + 1,
-                                )),
-                            },
-                        )
-                    })
-                    .collect();
+                let mut host = TestHost {
+                    position_cells: values
+                        .iter()
+                        .enumerate()
+                        .map(|(position, value)| {
+                            (
+                                u64::try_from(position).expect("short word"),
+                                slots[0].identity(),
+                                match value {
+                                    0 => AtomCell::Known(false),
+                                    1 => AtomCell::Known(true),
+                                    _ => AtomCell::Missing(AtomCellIdentity::new(
+                                        u64::try_from(position).expect("short word") + 1,
+                                    )),
+                                },
+                            )
+                        })
+                        .collect(),
+                    ..TestHost::default()
+                };
                 let plan = PreparedPlan::prepare(
                     graph,
                     ExecutionRegistryIdentity::new(140 + formula_index as u64),
@@ -4945,24 +4955,26 @@ fn short_three_symbol_histories_match_origin_complete_oracles_at_every_anchor() 
                 &nodes,
                 &slots,
             );
-            let mut host = TestHost::default();
-            host.position_cells = values
-                .iter()
-                .enumerate()
-                .map(|(position, value)| {
-                    (
-                        u64::try_from(position).expect("short history"),
-                        slots[0].identity(),
-                        match value {
-                            0 => AtomCell::Known(false),
-                            1 => AtomCell::Known(true),
-                            _ => AtomCell::Missing(AtomCellIdentity::new(
-                                u64::try_from(position).expect("short history") + 1,
-                            )),
-                        },
-                    )
-                })
-                .collect();
+            let mut host = TestHost {
+                position_cells: values
+                    .iter()
+                    .enumerate()
+                    .map(|(position, value)| {
+                        (
+                            u64::try_from(position).expect("short history"),
+                            slots[0].identity(),
+                            match value {
+                                0 => AtomCell::Known(false),
+                                1 => AtomCell::Known(true),
+                                _ => AtomCell::Missing(AtomCellIdentity::new(
+                                    u64::try_from(position).expect("short history") + 1,
+                                )),
+                            },
+                        )
+                    })
+                    .collect(),
+                ..TestHost::default()
+            };
             let plan = PreparedPlan::prepare(
                 graph,
                 ExecutionRegistryIdentity::new(134),
@@ -5156,24 +5168,26 @@ fn all_short_lasso_decompositions_match_the_independent_fixpoint_oracle() {
                     &nodes,
                     &slots,
                 );
-                let mut host = TestHost::default();
-                host.position_cells = values
-                    .iter()
-                    .enumerate()
-                    .map(|(position, value)| {
-                        (
-                            u64::try_from(position).expect("short lasso"),
-                            slots[0].identity(),
-                            match value {
-                                0 => AtomCell::Known(false),
-                                1 => AtomCell::Known(true),
-                                _ => AtomCell::Missing(AtomCellIdentity::new(
-                                    u64::try_from(position).expect("short lasso") + 1,
-                                )),
-                            },
-                        )
-                    })
-                    .collect();
+                let mut host = TestHost {
+                    position_cells: values
+                        .iter()
+                        .enumerate()
+                        .map(|(position, value)| {
+                            (
+                                u64::try_from(position).expect("short lasso"),
+                                slots[0].identity(),
+                                match value {
+                                    0 => AtomCell::Known(false),
+                                    1 => AtomCell::Known(true),
+                                    _ => AtomCell::Missing(AtomCellIdentity::new(
+                                        u64::try_from(position).expect("short lasso") + 1,
+                                    )),
+                                },
+                            )
+                        })
+                        .collect(),
+                    ..TestHost::default()
+                };
                 let plan = PreparedPlan::prepare(
                     graph,
                     ExecutionRegistryIdentity::new(133),
@@ -5471,24 +5485,26 @@ fn ten_infinite_formulae_match_fixpoints_on_all_short_lassos() {
                     let registry = ExecutionRegistryIdentity::new(
                         300 + u64::try_from(formula_index).expect("small formula list"),
                     );
-                    let mut host = TestHost::default();
-                    host.position_cells = values
-                        .iter()
-                        .enumerate()
-                        .map(|(position, value)| {
-                            (
-                                u64::try_from(position).expect("short lasso"),
-                                slots[0].identity(),
-                                match value {
-                                    0 => AtomCell::Known(false),
-                                    1 => AtomCell::Known(true),
-                                    _ => AtomCell::Missing(AtomCellIdentity::new(
-                                        u64::try_from(position).expect("short lasso") + 1,
-                                    )),
-                                },
-                            )
-                        })
-                        .collect();
+                    let mut host = TestHost {
+                        position_cells: values
+                            .iter()
+                            .enumerate()
+                            .map(|(position, value)| {
+                                (
+                                    u64::try_from(position).expect("short lasso"),
+                                    slots[0].identity(),
+                                    match value {
+                                        0 => AtomCell::Known(false),
+                                        1 => AtomCell::Known(true),
+                                        _ => AtomCell::Missing(AtomCellIdentity::new(
+                                            u64::try_from(position).expect("short lasso") + 1,
+                                        )),
+                                    },
+                                )
+                            })
+                            .collect(),
+                        ..TestHost::default()
+                    };
                     let plan = PreparedPlan::prepare(graph, registry, limits(), &mut host)
                         .expect("formula graph prepares");
                     let property = plan.property();
