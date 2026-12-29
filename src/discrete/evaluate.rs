@@ -310,24 +310,6 @@ fn evaluate_all_internal<H: ExecutionHost>(
             nodes.checked_add(rows)
         })
         .ok_or(DiscreteEvaluationError::CountOverflow)?;
-    if setup_work > limits.max_work {
-        return Ok(DiscreteEvaluationBatch {
-            completed: Vec::new(),
-            stopped_at: Some((
-                0,
-                cursors[0],
-                DiscreteEvaluationStop::Limit(DiscreteEvaluationStopLimit::Work),
-            )),
-        });
-    }
-    if setup_work > 0 {
-        if let Err(host_stop) = host.charge_work(setup_work) {
-            return Ok(DiscreteEvaluationBatch {
-                completed: Vec::new(),
-                stopped_at: Some((0, cursors[0], DiscreteEvaluationStop::Host(host_stop))),
-            });
-        }
-    }
     let rows = evaluation_rows(
         property,
         state,
@@ -568,10 +550,32 @@ fn evaluate_all_internal<H: ExecutionHost>(
         values.resize_with(nodes.len() * rows.rows.len(), || None);
         memos.push(values);
     }
-    let mut work = setup_work;
+    let mut work = 0_u64;
     let mut completion_work = 0_u64;
     let mut retained_support_bytes = 0_u64;
     for (anchor_index, (&cursor, &anchor_row)) in cursors.iter().zip(&anchors).enumerate() {
+        let next_setup_work = work
+            .checked_add(setup_work)
+            .ok_or(DiscreteEvaluationError::CountOverflow)?;
+        if next_setup_work > limits.max_work {
+            stop = Some((
+                anchor_index,
+                cursor,
+                DiscreteEvaluationStop::Limit(DiscreteEvaluationStopLimit::Work),
+            ));
+            break;
+        }
+        if setup_work > 0 {
+            if let Err(host_stop) = host.charge_work(setup_work) {
+                stop = Some((
+                    anchor_index,
+                    cursor,
+                    DiscreteEvaluationStop::Host(host_stop),
+                ));
+                break;
+            }
+        }
+        work = next_setup_work;
         let retained_anchor = anchor_row.saturating_sub(prefix);
         let available_past = match distance {
             DistanceMode::Position => u64::try_from(retained_anchor).unwrap_or(u64::MAX),
