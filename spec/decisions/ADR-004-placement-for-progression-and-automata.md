@@ -8,16 +8,17 @@ relationships:
     type: relates_to
   - target: ix://agent-ix/tl-mltl/ADR-003
     type: relates_to
+  - target: ix://agent-ix/tl-mltl/FR-045
+    type: realizes_requirement
 ---
 # ADR-004: Choose placement for progression and automata
 
 ## Status
 
-**Accepted — 2026-12-28.** Progression and property automata live in the AGPL
-bridge layer in `agent-ix/filament-mltl`, package `filament-mltl`. QSL owns the
-implementations for TL-458 and TL-459, with TL reviewing compatibility with its
-public execution ports. This placement decision does not authorize source
-transfer or copying between repositories.
+The 2026-12-28 decision selected AGPL host integration. The subsequent
+TL-458 and TL-459 authority split places the executable discrete semantics
+in Apache-licensed TL. The public program and shared carried-execution
+interface are pending implementation and qualification.
 
 ## Context
 
@@ -35,82 +36,45 @@ own authorization.
 
 ## Decision
 
-The selected placement is option B:
+The Apache-available `tl-mltl` package owns compilation from the original
+prepared property, the versioned transition instructions, their interpreter
+and their executable lowering. TL-458 and TL-459 share that instruction
+contract and temporal reductions. TL-458 carries and reverses a live
+binding's logical continuation. TL-459 adds property-machine traversal and
+property acceptance through the same program. FR-043 and FR-044 specify
+preparation and direct evaluation. [FR-045](../requirements/FR-045-execute-versioned-discrete-transition-programs.md)
+specifies executable property programs. The TL-458 public instruction and
+residual interface must settle before the shared program implementation is
+released. A bounded-future residual alone qualifies only its admitted
+fragment.
 
-### A. Optional permissive modules in `tl-mltl` — rejected
-
-- **Repository:** `agent-ix/tl-mltl`.
-- **Package:** the existing `tl-mltl` package.
-- **Features:** progression and automata are separately named, non-default
-  Cargo features with public modules under `tl_mltl`. Exact feature and module
-  names are frozen with the owner’s selection.
-- **Owner:** TL maintainers own both implementations and their public ports.
-- **Dependency direction:** the bridge and other consumers depend on the
-  released TL package. TL remains independent of Filament.
-- **Release order:** publish the TL package containing both opt-in features;
-  then release consumers that enable them.
-- **Feature checks:** default build remains unchanged; each feature builds
-  independently and together; the resolved dependency graph contains no
-  Filament crate; the bridge consumes one producer for each feature.
-
-This option keeps the mechanics available to independent permissive consumers.
-
-### B. Separate AGPL layer above TL on the bridge side — selected
-
-- **Repository:** `agent-ix/filament-mltl`.
-- **Package:** the existing bridge package `filament-mltl`, with progression
-  and automata modules owned there. A new AGPL repository is allowed only if a
-  concrete fit review shows that one of these capabilities cannot live in this
-  package; that finding requires an ADR amendment before implementation moves.
-- **Features:** the bridge exposes non-default Cargo features `progression` and
-  `automata`, with corresponding modules under `filament_mltl`. Each feature
-  builds independently and both build together.
-- **Owner:** QSL owns both implementations. TL reviews compatibility with its
-  public execution ports.
-- **Dependency direction:** the AGPL bridge layer depends on released TL
-  ports. No TL package depends on or imports from the bridge.
-- **Release order:** release TL port changes first, then the AGPL bridge
-  package and its consumers.
-- **Feature checks:** the bridge default build enables neither feature; each
-  feature builds independently and both build together. The resolved feature
-  tree shows only the explicit TL ports and no unrequested solver or runtime.
-  TL’s default build and independent public ports remain available, and one
-  downstream producer handles each capability.
-
-This option keeps specialist machinery downstream and limits standalone reuse.
-
-### Shared constraints for either selection
-
-Both options preserve the same public execution semantics: identical answers,
-first witnesses, resource stops and proof strength. A timeout, fallback or
-weaker result is not parity. Neither option changes TL word evaluation, adds a
-solver or runtime implicitly, or duplicates the downstream producer. Apache-2.0
-availability and existing dual terms remain available throughout production
-TL. No Filament dependency or fixture is added to a TL repository.
-
-The accepted decision names the repository, implementation owner and package
-for both features, and freezes dependency direction, release order and feature
-checks. TL-458 and TL-459 implementation ownership moves to QSL with TL port
-review. The code transfer question remains separate from placement and requires
-explicit permission.
+QSL owns the AGPL bridge's opt-in `progression` and `automata` host
+bindings in `filament-mltl`. The bridge and its callers supply the original
+activation, clock, capture, observation and resource authority. They own
+checkpoint encoding, transaction scheduling, model product exploration,
+host fairness, evidence and verdict settlement. They consume TL's released
+public ports. TL reviews their compatibility and imports no Filament
+types or fixtures. Backend layout and vector specializations preserve the
+TL instruction semantics. Independent reconstruction remains a separate
+check of the original inputs.
 
 ## Consequences
 
-The existing `filament-mltl` package is the single home for progression and
-automata; it consumes released TL public ports. A different AGPL repository is
-permitted only after a concrete fit review shows a capability cannot fit in
-that package, with an ADR amendment before implementation moves. Existing TL
-and bridge semantics remain the parity reference through migration. TL word
-evaluation stays in TL. The production TL crate family remains Apache-2.0
-available under its existing dual terms and does not depend on `filament-mltl`.
+Release shared TL ports before the bridge binds them. TL's default build
+and its named infinite-trace opt-in retain their current dependency
+boundary. The bridge checks its default, progression-only, automata-only
+and combined configurations under its isolated execution surface. No
+configuration adds an implicit solver or runtime. Preserve outcomes, first
+witnesses, resource stops and proof strength through migration. The project
+owning consumer adoption validates actual generated-program consumption.
+The placement authorizes no source or fixture transfer.
 
 ## Alternatives Considered
 
-- **Optional permissive modules in `tl-mltl`.** Rejected because the owner chose
-  to keep specialist machinery downstream, accepting the resulting limit on
-  standalone reuse.
-- **A separate AGPL bridge layer.** Selected by Peter on 2026-12-28; QSL owns
-  the implementations and TL reviews the public-port compatibility.
-- **Implement both layers independently.** Rejected because it would create two
-  producers and allow answers, witnesses, resource stops or proof strength to
-  diverge.
+- **All executable reductions in the bridge.** This would leave standalone
+  Apache consumers without the same executable semantics.
+- **Move host bindings and product algorithms into TL.** These require
+  authority held by the bridge and original consumers.
+- **Independent executable representations for residuals and property
+  traversal.** This would duplicate reductions and risk divergent ordered
+  observations and stops.
