@@ -420,6 +420,85 @@ fn evicted_unbounded_fairness_history_stops_at_reach() {
     ));
 }
 
+#[cfg(feature = "infinite-trace")]
+// Trace: FR-044-AC-5, TC-205
+#[test]
+fn unbounded_fairness_preserves_its_lower_bound_before_settling() {
+    let nodes = [
+        DiscreteNode {
+            occurrence_index: 0,
+            subformula: PreparedSubformulaIdentity::new(1251),
+            kind: DiscreteNodeKind::Atom { slot: 0 },
+        },
+        DiscreteNode {
+            occurrence_index: 1,
+            subformula: PreparedSubformulaIdentity::new(1252),
+            kind: DiscreteNodeKind::Once {
+                interval: DiscreteInterval {
+                    start: 100,
+                    end: None,
+                },
+                operand: 0,
+            },
+        },
+    ];
+    let slots = one_slot();
+    let mut graph = atom_graph(
+        "mltl.infinite-trace/v1",
+        DiscreteExtent::Open { origin: 0 },
+        &nodes,
+        &slots,
+    );
+    graph.root = 0;
+    let (plan, mut host) = prepare_plan(graph, ExecutionRegistryIdentity::new(125), limits());
+    host.cell = Some(AtomCell::Known(true));
+    let property = plan.property();
+    let mut state = ExecutionState::new(
+        property,
+        ExecutionBindingIdentity::new(125),
+        execution_stream(property),
+        execution_limits(4),
+        &mut host,
+    )
+    .expect("lasso word allocates");
+    for (cursor, closes_loop, loop_start) in [(0, false, None), (1, true, Some(0))] {
+        state
+            .advance(
+                property,
+                AdvanceInput {
+                    cursor,
+                    position: 0,
+                    progressed: true,
+                    counted_edge: true,
+                    active: true,
+                    closes_loop,
+                    loop_start,
+                },
+                &mut host,
+            )
+            .expect("self-loop row advances");
+    }
+    let outcome = tl_mltl::evaluate_at_with_fairness(
+        property,
+        &state,
+        0,
+        &[1],
+        DistanceMode::Position,
+        DiscreteEvaluationLimits {
+            max_diagnostic_polls: 1,
+            max_work: 100_000,
+            max_completions: 8,
+            max_scratch_bytes: 1_000_000,
+        },
+        &mut host,
+    )
+    .expect("unbounded fairness reach is materialized");
+    assert_eq!(
+        outcome.completed[0].possibilities,
+        DiscreteEvaluationPossibilities::True
+    );
+}
+
 fn prepare_plan<'a>(
     graph: DiscreteGraphInput<'a>,
     registry: ExecutionRegistryIdentity,

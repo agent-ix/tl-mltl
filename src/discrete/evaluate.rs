@@ -1263,7 +1263,33 @@ fn evaluation_rows(
             unbounded_past |= has_unbounded_past(property, *root)?;
         }
         let past_rows = if unbounded_past {
-            recurrence_rows
+            match distance {
+                DistanceMode::Position => recurrence_rows
+                    .checked_add(past_margin)
+                    .ok_or(DiscreteEvaluationError::CountOverflow)?,
+                DistanceMode::Counted if counted_progress == 0 => recurrence_rows,
+                DistanceMode::Counted => {
+                    let counted_progress = u64::try_from(counted_progress)
+                        .map_err(|_| DiscreteEvaluationError::CountOverflow)?;
+                    let reach_cycles = past_margin
+                        .checked_add(counted_progress - 1)
+                        .ok_or(DiscreteEvaluationError::CountOverflow)?
+                        / counted_progress;
+                    let cycles = reach_cycles
+                        .checked_add(1)
+                        .and_then(|cycles| {
+                            cycles.checked_add(
+                                u64::try_from(property.plan.graph.nodes().len())
+                                    .ok()?
+                                    .checked_add(1)?,
+                            )
+                        })
+                        .ok_or(DiscreteEvaluationError::CountOverflow)?;
+                    cycles
+                        .checked_mul(loop_length)
+                        .ok_or(DiscreteEvaluationError::CountOverflow)?
+                }
+            }
         } else {
             match distance {
                 DistanceMode::Position => past_margin,
