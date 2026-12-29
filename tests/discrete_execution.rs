@@ -85,6 +85,18 @@ fn fairness_filters_common_completions_and_never_settles_vacuously() {
         max_completions: 8,
         max_scratch_bytes: 100_000,
     };
+    assert!(matches!(
+        tl_mltl::evaluate_at_with_fairness(
+            property,
+            &state,
+            0,
+            &[u64::MAX],
+            DistanceMode::Position,
+            limits,
+            &mut host,
+        ),
+        Err(tl_mltl::DiscreteEvaluationError::FairnessRootNotPrepared { root: u64::MAX })
+    ));
     let fair = tl_mltl::evaluate_at_with_fairness(
         property,
         &state,
@@ -216,6 +228,196 @@ fn fairness_uses_settled_past_values_on_a_self_loop() {
         outcome.completed[0].possibilities,
         DiscreteEvaluationPossibilities::False
     );
+}
+
+#[cfg(feature = "infinite-trace")]
+// Trace: FR-044-AC-5, TC-205
+#[test]
+fn fairness_includes_nested_previous_reach_before_loop_settlement() {
+    let nodes = [
+        DiscreteNode {
+            occurrence_index: 0,
+            subformula: PreparedSubformulaIdentity::new(1231),
+            kind: DiscreteNodeKind::Atom { slot: 0 },
+        },
+        DiscreteNode {
+            occurrence_index: 1,
+            subformula: PreparedSubformulaIdentity::new(1232),
+            kind: DiscreteNodeKind::StrongPrevious { operand: 0 },
+        },
+        DiscreteNode {
+            occurrence_index: 2,
+            subformula: PreparedSubformulaIdentity::new(1233),
+            kind: DiscreteNodeKind::StrongPrevious { operand: 1 },
+        },
+        DiscreteNode {
+            occurrence_index: 3,
+            subformula: PreparedSubformulaIdentity::new(1234),
+            kind: DiscreteNodeKind::StrongPrevious { operand: 2 },
+        },
+    ];
+    let slots = one_slot();
+    let mut graph = atom_graph(
+        "mltl.infinite-trace/v1",
+        DiscreteExtent::Open { origin: 0 },
+        &nodes,
+        &slots,
+    );
+    graph.root = 0;
+    let (plan, mut host) = prepare_plan(graph, ExecutionRegistryIdentity::new(123), limits());
+    host.cell = Some(AtomCell::Known(true));
+    let property = plan.property();
+    let mut state = ExecutionState::new(
+        property,
+        ExecutionBindingIdentity::new(123),
+        execution_stream(property),
+        execution_limits(16),
+        &mut host,
+    )
+    .expect("lasso word allocates");
+    for position in 0..10 {
+        state
+            .advance(
+                property,
+                AdvanceInput {
+                    cursor: position,
+                    position,
+                    progressed: true,
+                    counted_edge: false,
+                    active: true,
+                    closes_loop: false,
+                    loop_start: None,
+                },
+                &mut host,
+            )
+            .expect("loop row advances");
+    }
+    state
+        .advance(
+            property,
+            AdvanceInput {
+                cursor: 10,
+                position: 0,
+                progressed: true,
+                counted_edge: true,
+                active: true,
+                closes_loop: true,
+                loop_start: Some(0),
+            },
+            &mut host,
+        )
+        .expect("counted loop edge advances");
+    let outcome = tl_mltl::evaluate_at_with_fairness(
+        property,
+        &state,
+        0,
+        &[3],
+        DistanceMode::Counted,
+        DiscreteEvaluationLimits {
+            max_diagnostic_polls: 1,
+            max_work: 100_000,
+            max_completions: 8,
+            max_scratch_bytes: 1_000_000,
+        },
+        &mut host,
+    )
+    .expect("nested previous premise has its full reach");
+    assert_eq!(
+        outcome.completed[0].possibilities,
+        DiscreteEvaluationPossibilities::True
+    );
+}
+
+#[cfg(feature = "infinite-trace")]
+// Trace: FR-044-AC-5, TC-205
+#[test]
+fn evicted_unbounded_fairness_history_stops_at_reach() {
+    let nodes = [
+        DiscreteNode {
+            occurrence_index: 0,
+            subformula: PreparedSubformulaIdentity::new(1241),
+            kind: DiscreteNodeKind::Atom { slot: 0 },
+        },
+        DiscreteNode {
+            occurrence_index: 1,
+            subformula: PreparedSubformulaIdentity::new(1242),
+            kind: DiscreteNodeKind::Once {
+                interval: DiscreteInterval {
+                    start: 0,
+                    end: None,
+                },
+                operand: 0,
+            },
+        },
+    ];
+    let slots = one_slot();
+    let mut graph = atom_graph(
+        "mltl.infinite-trace/v1",
+        DiscreteExtent::Open { origin: 0 },
+        &nodes,
+        &slots,
+    );
+    graph.root = 0;
+    let (plan, mut host) = prepare_plan(graph, ExecutionRegistryIdentity::new(124), limits());
+    host.position_cells = vec![
+        (0, slots[0].identity(), AtomCell::Known(true)),
+        (1, slots[0].identity(), AtomCell::Known(false)),
+        (2, slots[0].identity(), AtomCell::Known(false)),
+    ];
+    let property = plan.property();
+    let mut state = ExecutionState::new(
+        property,
+        ExecutionBindingIdentity::new(124),
+        execution_stream(property),
+        execution_limits(3),
+        &mut host,
+    )
+    .expect("bounded carry allocates");
+    for (cursor, position, closes_loop, loop_start) in [
+        (0, 0, false, None),
+        (1, 1, false, None),
+        (2, 2, false, None),
+        (3, 2, true, Some(2)),
+    ] {
+        state
+            .advance(
+                property,
+                AdvanceInput {
+                    cursor,
+                    position,
+                    progressed: true,
+                    counted_edge: true,
+                    active: true,
+                    closes_loop,
+                    loop_start,
+                },
+                &mut host,
+            )
+            .expect("loop row advances");
+    }
+    let outcome = tl_mltl::evaluate_at_with_fairness(
+        property,
+        &state,
+        3,
+        &[1],
+        DistanceMode::Position,
+        DiscreteEvaluationLimits {
+            max_diagnostic_polls: 1,
+            max_work: 10_000,
+            max_completions: 8,
+            max_scratch_bytes: 100_000,
+        },
+        &mut host,
+    )
+    .expect("missing fair history is a typed stop");
+    assert!(matches!(
+        outcome.stopped_at,
+        Some((
+            0,
+            3,
+            tl_mltl::DiscreteEvaluationStop::Limit(tl_mltl::DiscreteEvaluationStopLimit::Reach)
+        ))
+    ));
 }
 
 fn prepare_plan<'a>(

@@ -266,6 +266,11 @@ fn evaluate_all_internal<H: ExecutionHost>(
         };
         anchors.push(row);
     }
+    for root in fairness_roots {
+        if usize::try_from(*root).map_or(true, |index| index >= property.plan.graph.nodes().len()) {
+            return Err(DiscreteEvaluationError::FairnessRootNotPrepared { root: *root });
+        }
+    }
     let rows = evaluation_rows(
         property,
         state,
@@ -274,11 +279,6 @@ fn evaluate_all_internal<H: ExecutionHost>(
         distance,
         limits.max_scratch_bytes,
     )?;
-    for root in fairness_roots {
-        if usize::try_from(*root).map_or(true, |index| index >= property.plan.graph.nodes().len()) {
-            return Err(DiscreteEvaluationError::FairnessRootNotPrepared { root: *root });
-        }
-    }
     if !fairness_roots.is_empty() && rows.cycle.is_none() {
         return Err(DiscreteEvaluationError::FairnessRequiresLasso);
     }
@@ -306,8 +306,11 @@ fn evaluate_all_internal<H: ExecutionHost>(
     let mut required_past = property.plan.summary.past_reach;
     for root in fairness_roots {
         if let TemporalReach::Finite(required) = required_past {
-            required_past =
-                TemporalReach::Finite(required.max(maximum_past_offset(property, *root)?));
+            required_past = if has_unbounded_past(property, *root)? {
+                TemporalReach::Unbounded
+            } else {
+                TemporalReach::Finite(required.max(maximum_past_offset(property, *root)?))
+            };
         }
     }
     let mut unknowns = Vec::new();
@@ -1054,6 +1057,7 @@ fn required_temporal_offset(
                 | DiscreteNodeKind::Since { interval, .. }
                 | DiscreteNodeKind::Triggered { interval, .. },
             ) => interval.end.unwrap_or(interval.start),
+            (false, DiscreteNodeKind::StrongPrevious { .. }) => 1,
             _ => 0,
         };
         let offset = offset
@@ -1067,6 +1071,54 @@ fn required_temporal_offset(
         .get(root)
         .and_then(|value| *value)
         .ok_or(DiscreteEvaluationError::CountOverflow)
+}
+
+fn has_unbounded_past(
+    property: PreparedProperty<'_, '_>,
+    root: u64,
+) -> Result<bool, DiscreteEvaluationError> {
+    let nodes = property.plan.graph.nodes();
+    let mut pending = Vec::new();
+    pending
+        .try_reserve_exact(nodes.len())
+        .map_err(|_| DiscreteEvaluationError::Allocation)?;
+    pending.push(root);
+    let mut visited = BTreeSet::new();
+    while let Some(node_index) = pending.pop() {
+        if !visited.insert(node_index) {
+            continue;
+        }
+        let index =
+            usize::try_from(node_index).map_err(|_| DiscreteEvaluationError::CountOverflow)?;
+        let node = nodes
+            .get(index)
+            .ok_or(DiscreteEvaluationError::CountOverflow)?;
+        if matches!(
+            node.kind,
+            DiscreteNodeKind::Once {
+                interval: tl_syntax::formula::discrete::DiscreteInterval { end: None, .. },
+                ..
+            } | DiscreteNodeKind::Historically {
+                interval: tl_syntax::formula::discrete::DiscreteInterval { end: None, .. },
+                ..
+            } | DiscreteNodeKind::Since {
+                interval: tl_syntax::formula::discrete::DiscreteInterval { end: None, .. },
+                ..
+            } | DiscreteNodeKind::Triggered {
+                interval: tl_syntax::formula::discrete::DiscreteInterval { end: None, .. },
+                ..
+            }
+        ) {
+            return Ok(true);
+        }
+        for child in node_children(node.kind).into_iter().flatten() {
+            pending
+                .try_reserve(1)
+                .map_err(|_| DiscreteEvaluationError::Allocation)?;
+            pending.push(child);
+        }
+    }
+    Ok(false)
 }
 
 fn node_children(kind: DiscreteNodeKind) -> [Option<u64>; 2] {
@@ -1205,7 +1257,12 @@ fn evaluation_rows(
                     .ok_or(DiscreteEvaluationError::CountOverflow)?,
             )
             .ok_or(DiscreteEvaluationError::CountOverflow)?;
-        let past_rows = if matches!(property.plan.summary.past_reach, TemporalReach::Unbounded) {
+        let mut unbounded_past =
+            matches!(property.plan.summary.past_reach, TemporalReach::Unbounded);
+        for root in fairness_roots {
+            unbounded_past |= has_unbounded_past(property, *root)?;
+        }
+        let past_rows = if unbounded_past {
             recurrence_rows
         } else {
             match distance {
