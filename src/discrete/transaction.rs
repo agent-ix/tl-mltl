@@ -53,7 +53,7 @@ pub enum ExecutionRollbackError {
 /// Owner-held undo for one accepted mutation of a live binding.
 ///
 /// Handles are not durable state. Apply them in reverse mutation order, or
-/// drop them to release the memory reserved for the captured data.
+/// drop them to release the captured data.
 #[derive(Debug)]
 #[must_use]
 pub struct ExecutionUndo {
@@ -67,7 +67,6 @@ pub struct ExecutionUndo {
 struct DisplacedRow {
     position: CarriedPosition,
     cells: Vec<Option<AtomCell>>,
-    _storage: StorageReservation,
 }
 
 #[derive(Debug)]
@@ -155,17 +154,16 @@ impl ExecutionState<'_, '_> {
         closure: ExecutionClosure,
         host: &mut H,
     ) -> Result<ExecutionUndo, ExecutionCloseError<H::Payload>> {
-        self.close_with_undo(property, closure, |_| Ok(()), host)
-            .map(|(undo, ())| undo)
+        self.close_with_undo(property, closure, || Ok(()), host)
     }
 
-    pub(super) fn close_with_undo<H, T, E>(
+    pub(super) fn close_with_undo<H, E>(
         &mut self,
         property: PreparedProperty<'_, '_>,
         closure: ExecutionClosure,
-        reserve_undo: impl FnOnce(&mut H) -> Result<T, E>,
+        check_undo: impl FnOnce() -> Result<(), E>,
         host: &mut H,
-    ) -> Result<(ExecutionUndo, T), E>
+    ) -> Result<ExecutionUndo, E>
     where
         H: ExecutionHost,
         E: From<ExecutionCloseError<H::Payload>>,
@@ -193,12 +191,11 @@ impl ExecutionState<'_, '_> {
             .next()
             .ok_or(ExecutionCloseError::CountOverflow)?;
         host.poll_cancel().map_err(ExecutionCloseError::Host)?;
-        host.charge_work(1).map_err(ExecutionCloseError::Host)?;
-        let storage = reserve_undo(host)?;
+        check_undo()?;
         let undo = self.transition.undo(next, UndoChange::Close);
         self.closure = Some(closure);
         self.transition.commit(next);
-        Ok((undo, storage))
+        Ok(undo)
     }
 
     /// Adds host-reported usage with an undo for the same host transaction.
@@ -214,25 +211,17 @@ impl ExecutionState<'_, '_> {
         Ok(undo)
     }
 
-    pub(super) fn append_undo<H: ExecutionHost>(
+    pub(super) fn append_undo<P>(
         &self,
         index: usize,
         next: u64,
-        host: &mut H,
-    ) -> Result<ExecutionUndo, ExecutionError<H::Payload>> {
+    ) -> Result<ExecutionUndo, ExecutionError<P>> {
         let displaced = if let Some(position) = self.positions[index] {
             let bytes = self
                 .slot_count
                 .checked_mul(size_of::<Option<AtomCell>>())
                 .and_then(|size| u64::try_from(size).ok())
                 .ok_or(ExecutionError::CountOverflow)?;
-            let storage = host.reserve_storage(bytes).map_err(ExecutionError::Host)?;
-            if storage.bytes() < bytes {
-                return Err(ExecutionError::StorageReservationTooSmall {
-                    requested: bytes,
-                    granted: storage.bytes(),
-                });
-            }
             let mut cells = Vec::new();
             cells.try_reserve_exact(self.slot_count).map_err(|_| {
                 ExecutionError::AllocationFailure {
@@ -241,11 +230,7 @@ impl ExecutionState<'_, '_> {
             })?;
             let start = index * self.slot_count;
             cells.extend_from_slice(&self.cells[start..start + self.slot_count]);
-            Some(DisplacedRow {
-                position,
-                cells,
-                _storage: storage,
-            })
+            Some(DisplacedRow { position, cells })
         } else {
             None
         };

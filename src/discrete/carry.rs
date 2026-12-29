@@ -42,9 +42,7 @@ pub struct ExecutionCarryInput<'a> {
 pub trait ExecutionRestoreHost: ExecutionHost {
     /// Checks the original saved data against the current registry, property
     /// and binding. The host must verify the complete carry and its origin.
-    /// The host must check its cancellation and charge its authentication
-    /// work under the caller's policy before traversing the payload.
-    /// TL separately charges its own structural validation and installation.
+    /// The host uses the caller's cancellation and time budget.
     fn authenticate_carry(
         &mut self,
         property: PreparedProperty<'_, '_>,
@@ -122,7 +120,7 @@ impl<'plan, 'graph> ExecutionState<'plan, 'graph> {
         host.poll_cancel().map_err(host_error)?;
         host.authenticate_carry(property, binding, &carry)
             .map_err(host_error)?;
-        Self::validate_restore_rows(property, &carry, host)?;
+        Self::validate_restore_rows(property, &carry)?;
         Self::install_restore_rows(property, binding, stream, limits, carry, host)
     }
 
@@ -149,26 +147,17 @@ impl<'plan, 'graph> ExecutionState<'plan, 'graph> {
         Ok(())
     }
 
-    pub(super) fn validate_restore_rows<H: ExecutionHost>(
+    pub(super) fn validate_restore_rows<P>(
         property: PreparedProperty<'plan, 'graph>,
         carry: &ExecutionCarryInput<'_>,
-        host: &mut H,
-    ) -> Result<(), ExecutionRestoreError<H::Payload>> {
+    ) -> Result<(), ExecutionRestoreError<P>> {
         let slots = property.plan.read_order.len();
         if carry.rows.len() as u64 > carry.header.capacity
             || carry.rows.len().checked_mul(slots) != Some(carry.cells.len())
         {
             return Err(ExecutionRestoreError::CarryShape);
         }
-        let work = u64::try_from(carry.rows.len())
-            .ok()
-            .and_then(|rows| u64::try_from(carry.cells.len()).ok()?.checked_add(rows))
-            .and_then(|pass| pass.checked_mul(2))
-            .ok_or(ExecutionRestoreError::Execution(
-                ExecutionError::CountOverflow,
-            ))?;
-        charge_restore(host, work)?;
-        validate_carry(property, slots, carry, host)
+        validate_carry(property, slots, carry)
     }
 
     pub(super) fn install_restore_rows<H: ExecutionHost>(
@@ -179,7 +168,7 @@ impl<'plan, 'graph> ExecutionState<'plan, 'graph> {
         carry: ExecutionCarryInput<'_>,
         host: &mut H,
     ) -> Result<Self, ExecutionRestoreError<H::Payload>> {
-        let mut restored = Self::new(property, binding, stream, limits, host)
+        let mut restored = Self::new_bounded(property, binding, stream, limits, host, false)
             .map_err(ExecutionRestoreError::Execution)?;
         for (row, saved) in restored.positions.iter_mut().zip(carry.rows) {
             *row = Some(*saved);
@@ -200,21 +189,11 @@ impl<'plan, 'graph> ExecutionState<'plan, 'graph> {
     }
 }
 
-fn charge_restore<H: ExecutionHost>(
-    host: &mut H,
-    work: u64,
-) -> Result<(), ExecutionRestoreError<H::Payload>> {
-    let host_error = |error| ExecutionRestoreError::Execution(ExecutionError::Host(error));
-    host.poll_cancel().map_err(host_error)?;
-    host.charge_work(work).map_err(host_error)
-}
-
-fn validate_carry<H: ExecutionHost>(
+fn validate_carry<P>(
     property: PreparedProperty<'_, '_>,
     slots: usize,
     carry: &ExecutionCarryInput<'_>,
-    _host: &mut H,
-) -> Result<(), ExecutionRestoreError<H::Payload>> {
+) -> Result<(), ExecutionRestoreError<P>> {
     let header = carry.header;
     let usage = header.usage;
     if usage.positions.min(header.capacity) != carry.rows.len() as u64 {
@@ -261,7 +240,7 @@ fn validate_carry<H: ExecutionHost>(
             return Err(bad);
         }
         #[cfg(feature = "infinite-trace")]
-        if !valid_loop_row(property, carry, slots, index, row, cells, _host)? {
+        if !valid_loop_row(property, carry, slots, index, row, cells) {
             return Err(bad);
         }
         if !closes_loop && !row.synthetic_false {
@@ -324,40 +303,37 @@ fn validate_carry<H: ExecutionHost>(
 }
 
 #[cfg(feature = "infinite-trace")]
-fn valid_loop_row<H: ExecutionHost>(
+fn valid_loop_row(
     property: PreparedProperty<'_, '_>,
     carry: &ExecutionCarryInput<'_>,
     slots: usize,
     index: usize,
     row: CarriedPosition,
     cells: &[Option<AtomCell>],
-    host: &mut H,
-) -> Result<bool, ExecutionRestoreError<H::Payload>> {
+) -> bool {
     if !row.closes_loop {
-        return Ok(row.loop_start.is_none());
+        return row.loop_start.is_none();
     }
     if property.key.profile != DiscreteProfile::InfiniteTraceV1
         || row.loop_start != Some(row.position)
         || index + 1 != carry.rows.len()
     {
-        return Ok(false);
+        return false;
     }
-    charge_restore(host, index as u64)?;
     let source = carry.rows[..index]
         .iter()
         .position(|earlier| earlier.position == row.position);
     if let Some(source) = source {
         let original = carry.rows[source];
         if original.synthetic_false || original.active != row.active {
-            return Ok(false);
+            return false;
         }
-        charge_restore(host, slots as u64)?;
-        return Ok(carry.cells[source * slots..(source + 1) * slots] == *cells);
+        return carry.cells[source * slots..(source + 1) * slots] == *cells;
     }
     // The closing append may have displaced its source in a full ring.
-    Ok(carry.header.usage.positions > carry.header.capacity
+    carry.header.usage.positions > carry.header.capacity
         && carry
             .rows
             .first()
-            .is_some_and(|earliest| earliest.position >= row.position))
+            .is_some_and(|earliest| earliest.position >= row.position)
 }

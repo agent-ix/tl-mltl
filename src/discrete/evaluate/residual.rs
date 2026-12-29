@@ -154,10 +154,6 @@ pub enum ResidualError<P> {
     EvidenceLimit,
     /// The undo allowance is exhausted.
     UndoLimit,
-    /// The host refused retention storage with its original payload.
-    Host(HostStop<P>),
-    /// The host returned less storage than requested.
-    ShortReservation { requested: u64, granted: u64 },
     /// Retention size arithmetic or allocation failed.
     Allocation,
     /// The execution owner refused to undo a staged operation.
@@ -191,7 +187,6 @@ pub struct ResidualUndo {
     execution: ExecutionUndo,
     prior: Continuation,
     evidence_len: usize,
-    storage: Option<StorageReservation>,
 }
 
 /// One caller-identified origin activation of a bounded positional future atom.
@@ -205,7 +200,6 @@ pub struct ResidualExecution<'plan, 'graph, Activation> {
     continuation: Continuation,
     evidence: Vec<AtomCellKey>,
     limits: ResidualLimits,
-    _storage: StorageReservation,
 }
 
 impl<'plan, 'graph, Activation> ResidualExecution<'plan, 'graph, Activation> {
@@ -239,10 +233,16 @@ impl<'plan, 'graph, Activation> ResidualExecution<'plan, 'graph, Activation> {
         }
         let ResidualInstruction::ExistsOverPositions { atom, start, end } = program.instruction;
         let storage = ResidualStorage::for_window(start, end, limits)?;
-        let execution =
-            ExecutionState::new(program.property, binding, stream, execution_limits, host)
-                .map_err(ResidualError::Execution)?;
-        let (evidence, storage) = storage.reserve(host)?;
+        let execution = ExecutionState::new_bounded(
+            program.property,
+            binding,
+            stream,
+            execution_limits,
+            host,
+            false,
+        )
+        .map_err(ResidualError::Execution)?;
+        let evidence = storage.allocate()?;
         Ok(Self {
             execution,
             activation,
@@ -257,7 +257,6 @@ impl<'plan, 'graph, Activation> ResidualExecution<'plan, 'graph, Activation> {
             },
             evidence,
             limits,
-            _storage: storage,
         })
     }
 
@@ -289,18 +288,18 @@ impl<'plan, 'graph, Activation> ResidualExecution<'plan, 'graph, Activation> {
             self.execution.property,
             input,
             true,
-            |displaced_cells, host| {
+            |displaced_cells| {
                 if prior.anchor.is_none() && input.position != origin {
                     return Err(ResidualError::OriginMismatch);
                 }
                 if in_window && evidence_len as u64 >= limits.max_evidence_keys {
                     return Err(ResidualError::EvidenceLimit);
                 }
-                reserve_residual_undo(limits, displaced_cells, host)
+                check_residual_undo(limits, displaced_cells)
             },
             host,
         )?;
-        let Some((mut undo, storage)) = undo else {
+        let Some(mut undo) = undo else {
             return Ok((result, None));
         };
         // The admitted class supplies one observed cell. Keep fail-closed
@@ -317,7 +316,6 @@ impl<'plan, 'graph, Activation> ResidualExecution<'plan, 'graph, Activation> {
                 execution: undo,
                 prior,
                 evidence_len,
-                storage: Some(storage),
             }),
         ))
     }
@@ -365,10 +363,10 @@ impl<'plan, 'graph, Activation> ResidualExecution<'plan, 'graph, Activation> {
             .anchor
             .ok_or(ResidualError::MissingAnchor)?;
         let retention = self.limits;
-        let (mut undo, storage) = self.execution.close_with_undo(
+        let mut undo = self.execution.close_with_undo(
             self.execution.property,
             closure,
-            |host| reserve_residual_undo(retention, 0, host),
+            || check_residual_undo(retention, 0),
             host,
         )?;
         let evaluation = self.evaluate_closed(anchor, limits, host);
@@ -384,7 +382,6 @@ impl<'plan, 'graph, Activation> ResidualExecution<'plan, 'graph, Activation> {
                             execution: undo,
                             prior: self.continuation,
                             evidence_len: self.evidence.len(),
-                            storage: Some(storage),
                         }),
                     )
                 })
@@ -400,7 +397,8 @@ impl<'plan, 'graph, Activation> ResidualExecution<'plan, 'graph, Activation> {
 
     /// Settles an already closed binding without changing its carried state.
     ///
-    /// This uses the same evaluation limits and evidence ordering as `close`.
+    /// This uses the same completion search bound, result-size limit and
+    /// evidence ordering as `close`.
     /// An open binding is refused before evaluating or extending it.
     /// Implements: FR-044-AC-14
     pub fn settle_closed<H: ExecutionHost>(
@@ -424,7 +422,6 @@ impl<'plan, 'graph, Activation> ResidualExecution<'plan, 'graph, Activation> {
         self.execution.rollback(&mut undo.execution)?;
         self.continuation = undo.prior;
         self.evidence.truncate(undo.evidence_len);
-        undo.storage.take();
         Ok(())
     }
 
@@ -442,100 +439,27 @@ impl<'plan, 'graph, Activation> ResidualExecution<'plan, 'graph, Activation> {
             })
         };
         let limit = DiscreteEvaluationStop::Limit;
-        let state_rows =
-            usize::try_from(self.execution.usage().positions).map_err(|_| count_error)?;
-        let row_count = state_rows
-            .checked_add(usize::try_from(self.end).map_err(|_| count_error)?)
-            .ok_or(count_error)?;
-        if materialized_row_bytes(row_count, state_rows, 1).ok_or(count_error)?
-            > limits.max_scratch_bytes
-        {
-            return Err(count_error);
+        if let Err(error) = host.poll_cancel() {
+            return stop(DiscreteEvaluationStop::Host(error));
         }
-        self.execution
-            .last_position
-            .and_then(|last| last.checked_add(self.end))
-            .ok_or(count_error)?;
-        let Some(completions) = completion_count(self.continuation.unknowns)
-            .filter(|count| *count <= limits.max_completions)
-        else {
+        if completion_count(self.continuation.unknowns)
+            .is_none_or(|count| count > limits.max_completions)
+        {
             return stop(limit(DiscreteEvaluationStopLimit::Completions));
-        };
-        let nodes = self.execution.property.plan.graph.nodes().len();
-        let table =
-            completion_table_bytes(nodes, row_count, completions, self.continuation.unknowns)
-                .and_then(|bytes| u64::try_from(bytes).ok())
-                .ok_or(count_error)?;
-        if table > limits.max_scratch_bytes {
-            return stop(limit(DiscreteEvaluationStopLimit::ScratchBytes));
         }
         let result_bytes = bytes_for::<DiscreteEvaluation>(1)
-            .and_then(|bytes| bytes.checked_add(bytes_for::<StorageReservation>(1)?))
+            .and_then(|bytes| bytes.checked_add(bytes_for::<AtomCellKey>(self.evidence.len())?))
             .ok_or(count_error)?;
-        let result_scratch = table.checked_add(result_bytes).ok_or(count_error)?;
-        if result_scratch > limits.max_scratch_bytes {
+        if result_bytes > limits.max_scratch_bytes {
             return stop(limit(DiscreteEvaluationStopLimit::ScratchBytes));
         }
-        let _result_storage = match evaluation_storage(host, result_bytes) {
-            Ok(storage) => storage,
-            Err(error) => return stop(error),
-        };
         let mut completed = Vec::new();
         completed
             .try_reserve_exact(1)
             .map_err(|_| DiscreteEvaluationError::Allocation)?;
-        let mut work = u64::try_from(nodes).map_err(|_| count_error)?;
-        if work > limits.max_work {
-            return stop(limit(DiscreteEvaluationStopLimit::Work));
-        }
-        if let Err(error) = host.charge_work(work) {
-            return stop(DiscreteEvaluationStop::Host(error));
-        }
-        if limits.max_diagnostic_polls == 0 {
-            return stop(limit(DiscreteEvaluationStopLimit::DiagnosticPolls));
-        }
-        if let Err(error) = host.poll_cancel() {
-            return stop(DiscreteEvaluationStop::Host(error));
-        }
-        // Preserve the batch evaluator's root/child entry and exit debits,
-        // including the false extension. No old row participates in the debit.
-        for _ in 0..completions {
-            let candidate_visits = (self.start..=self.end).flat_map(|_| [(), ()]);
-            for () in std::iter::once(())
-                .chain(candidate_visits)
-                .chain(std::iter::once(()))
-            {
-                if let Err(error) = charge_visit(host, &mut work, limits.max_work) {
-                    return stop(match error {
-                        EvalStop::Host(error) => DiscreteEvaluationStop::Host(error),
-                        EvalStop::Work => limit(DiscreteEvaluationStopLimit::Work),
-                        EvalStop::Allocation => limit(DiscreteEvaluationStopLimit::Allocation),
-                    });
-                }
-            }
-        }
-        let support_units = u64::try_from(self.evidence.len()).map_err(|_| count_error)?;
-        if work.checked_add(support_units).ok_or(count_error)? > limits.max_work {
-            return stop(limit(DiscreteEvaluationStopLimit::Work));
-        }
-        let support_bytes = bytes_for::<AtomCellKey>(self.evidence.len()).ok_or(count_error)?;
-        if result_scratch
-            .checked_add(support_bytes)
-            .ok_or(count_error)?
-            > limits.max_scratch_bytes
-        {
-            return stop(limit(DiscreteEvaluationStopLimit::ScratchBytes));
-        }
-        let _support_storage = match evaluation_storage(host, support_bytes) {
-            Ok(storage) => storage,
-            Err(error) => return stop(error),
-        };
         let mut support = Vec::new();
         if support.try_reserve_exact(self.evidence.len()).is_err() {
             return stop(limit(DiscreteEvaluationStopLimit::Allocation));
-        }
-        if let Err(error) = host.charge_work(support_units) {
-            return stop(DiscreteEvaluationStop::Host(error));
         }
         support.extend_from_slice(&self.evidence);
         let lower = self.continuation.lower;
@@ -569,7 +493,6 @@ fn residual_cell(cell: AtomCell) -> (Option<bool>, Option<DiscreteEvaluationReas
 
 struct ResidualStorage {
     capacity: usize,
-    bytes: u64,
 }
 
 impl ResidualStorage {
@@ -584,30 +507,22 @@ impl ResidualStorage {
             .ok_or(ResidualError::UnsupportedProperty)?
             .min(limits.max_evidence_keys);
         let capacity = usize::try_from(capacity).map_err(|_| ResidualError::Allocation)?;
-        let bytes = bytes_for::<AtomCellKey>(capacity)
-            .and_then(|evidence| evidence.checked_add(bytes_for::<Continuation>(1)?))
-            .ok_or(ResidualError::Allocation)?;
-        Ok(Self { capacity, bytes })
+        Ok(Self { capacity })
     }
 
-    fn reserve<H: ExecutionHost>(
-        self,
-        host: &mut H,
-    ) -> Result<(Vec<AtomCellKey>, StorageReservation), ResidualError<H::Payload>> {
-        let storage = retention_storage(host, self.bytes)?;
+    fn allocate<P>(self) -> Result<Vec<AtomCellKey>, ResidualError<P>> {
         let mut evidence = Vec::new();
         evidence
             .try_reserve_exact(self.capacity)
             .map_err(|_| ResidualError::Allocation)?;
-        Ok((evidence, storage))
+        Ok(evidence)
     }
 }
 
-fn reserve_residual_undo<H: ExecutionHost>(
+fn check_residual_undo<P>(
     limits: ResidualLimits,
     displaced_cells: usize,
-    host: &mut H,
-) -> Result<StorageReservation, ResidualError<H::Payload>> {
+) -> Result<(), ResidualError<P>> {
     let handle = bytes_for::<ResidualUndo>(1).ok_or(ResidualError::Allocation)?;
     let total = bytes_for::<Option<AtomCell>>(displaced_cells)
         .and_then(|bytes| bytes.checked_add(handle))
@@ -615,23 +530,9 @@ fn reserve_residual_undo<H: ExecutionHost>(
     if total > limits.max_undo_bytes {
         return Err(ResidualError::UndoLimit);
     }
-    retention_storage(host, handle)
+    Ok(())
 }
 
 fn bytes_for<T>(count: usize) -> Option<u64> {
     u64::try_from(count.checked_mul(size_of::<T>())?).ok()
-}
-
-fn retention_storage<H: ExecutionHost>(
-    host: &mut H,
-    bytes: u64,
-) -> Result<StorageReservation, ResidualError<H::Payload>> {
-    let storage = host.reserve_storage(bytes).map_err(ResidualError::Host)?;
-    if storage.bytes() < bytes {
-        return Err(ResidualError::ShortReservation {
-            requested: bytes,
-            granted: storage.bytes(),
-        });
-    }
-    Ok(storage)
 }

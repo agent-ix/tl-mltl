@@ -236,21 +236,6 @@ fn possibilities(can_be_false: bool, can_be_true: bool) -> DiscreteEvaluationPos
     }
 }
 
-fn evaluation_storage<H: ExecutionHost>(
-    host: &mut H,
-    bytes: u64,
-) -> Result<StorageReservation, DiscreteEvaluationStop<H::Payload>> {
-    let storage = host
-        .reserve_storage(bytes)
-        .map_err(DiscreteEvaluationStop::Host)?;
-    if storage.bytes() < bytes {
-        return Err(DiscreteEvaluationStop::Limit(
-            DiscreteEvaluationStopLimit::ScratchBytes,
-        ));
-    }
-    Ok(storage)
-}
-
 /// Evaluates one cursor by using the same one-anchor engine as [`evaluate_all`].
 pub fn evaluate_at<H: ExecutionHost>(
     property: PreparedProperty<'_, '_>,
@@ -505,24 +490,37 @@ fn evaluate_all_internal<H: ExecutionHost>(
             )),
         });
     }
-    let table_bytes = completion_table_bytes(
-        nodes.len(),
-        rows.rows.len(),
-        completion_count,
-        unknowns.len(),
-    )
-    .and_then(|bytes| {
-        if distance == DistanceMode::Counted {
-            state_rows
+    let table_entries = nodes
+        .len()
+        .checked_mul(rows.rows.len())
+        .and_then(|count| count.checked_mul(usize::try_from(completion_count).ok()?))
+        .ok_or(DiscreteEvaluationError::CountOverflow)?;
+    let table_bytes = table_entries
+        .checked_mul(size_of::<Option<MemoValue>>())
+        .and_then(|bytes| {
+            rows.rows
                 .len()
-                .checked_add(1)?
-                .checked_mul(size_of::<u64>())
-                .and_then(|prefix_bytes| bytes.checked_add(prefix_bytes))
-        } else {
-            Some(bytes)
-        }
-    })
-    .ok_or(DiscreteEvaluationError::CountOverflow)?;
+                .checked_mul(size_of::<EvaluationRow>())
+                .and_then(|row_bytes| bytes.checked_add(row_bytes))
+        })
+        .and_then(|bytes| {
+            unknowns
+                .len()
+                .checked_mul(size_of::<UnknownCell>())
+                .and_then(|unknown_bytes| bytes.checked_add(unknown_bytes))
+        })
+        .and_then(|bytes| {
+            if distance == DistanceMode::Counted {
+                state_rows
+                    .len()
+                    .checked_add(1)?
+                    .checked_mul(size_of::<u64>())
+                    .and_then(|prefix_bytes| bytes.checked_add(prefix_bytes))
+            } else {
+                Some(bytes)
+            }
+        })
+        .ok_or(DiscreteEvaluationError::CountOverflow)?;
     let table_bytes_u64 =
         u64::try_from(table_bytes).map_err(|_| DiscreteEvaluationError::CountOverflow)?;
     if table_bytes_u64 > limits.max_scratch_bytes {
@@ -535,15 +533,26 @@ fn evaluate_all_internal<H: ExecutionHost>(
             )),
         });
     }
-    let _reservation = match evaluation_storage(host, table_bytes_u64) {
-        Ok(reservation) => reservation,
+    let reservation = match host.reserve_storage(table_bytes_u64) {
+        Ok(reservation) if reservation.bytes() >= table_bytes_u64 => reservation,
+        Ok(_) => {
+            return Ok(DiscreteEvaluationBatch {
+                completed,
+                stopped_at: Some((
+                    0,
+                    cursors[0],
+                    DiscreteEvaluationStop::Limit(DiscreteEvaluationStopLimit::ScratchBytes),
+                )),
+            });
+        }
         Err(stop) => {
             return Ok(DiscreteEvaluationBatch {
                 completed,
-                stopped_at: Some((0, cursors[0], stop)),
+                stopped_at: Some((0, cursors[0], DiscreteEvaluationStop::Host(stop))),
             });
         }
     };
+    let _reservation = reservation;
     let counted_prefix = if distance == DistanceMode::Counted {
         let mut prefix = Vec::new();
         prefix
@@ -617,10 +626,22 @@ fn evaluate_all_internal<H: ExecutionHost>(
             ));
             break;
         }
-        let result_reservation = match evaluation_storage(host, result_bytes) {
-            Ok(reservation) => reservation,
-            Err(reservation_stop) => {
-                stop = Some((anchor_index, cursor, reservation_stop));
+        let result_reservation = match host.reserve_storage(result_bytes) {
+            Ok(reservation) if reservation.bytes() >= result_bytes => reservation,
+            Ok(_) => {
+                stop = Some((
+                    anchor_index,
+                    cursor,
+                    DiscreteEvaluationStop::Limit(DiscreteEvaluationStopLimit::ScratchBytes),
+                ));
+                break;
+            }
+            Err(host_stop) => {
+                stop = Some((
+                    anchor_index,
+                    cursor,
+                    DiscreteEvaluationStop::Host(host_stop),
+                ));
                 break;
             }
         };
@@ -919,10 +940,22 @@ fn evaluate_all_internal<H: ExecutionHost>(
             ));
             break;
         }
-        let support_reservation = match evaluation_storage(host, support_bytes_u64) {
-            Ok(reservation) => reservation,
-            Err(reservation_stop) => {
-                stop = Some((anchor_index, cursor, reservation_stop));
+        let support_reservation = match host.reserve_storage(support_bytes_u64) {
+            Ok(reservation) if reservation.bytes() >= support_bytes_u64 => reservation,
+            Ok(_) => {
+                stop = Some((
+                    anchor_index,
+                    cursor,
+                    DiscreteEvaluationStop::Limit(DiscreteEvaluationStopLimit::ScratchBytes),
+                ));
+                break;
+            }
+            Err(host_stop) => {
+                stop = Some((
+                    anchor_index,
+                    cursor,
+                    DiscreteEvaluationStop::Host(host_stop),
+                ));
                 break;
             }
         };
@@ -1583,7 +1616,16 @@ fn evaluation_rows(
     } else {
         None
     };
-    let estimated = materialized_row_bytes(row_count, state_len, state.slot_count)
+    let estimated = row_count
+        .checked_mul(size_of::<EvaluationRow>())
+        .and_then(|bytes| {
+            bytes.checked_add(
+                state_len
+                    .checked_mul(state.slot_count)?
+                    .checked_mul(size_of::<Option<AtomCell>>())?,
+            )
+        })
+        .and_then(|bytes| u64::try_from(bytes).ok())
         .ok_or(DiscreteEvaluationError::CountOverflow)?;
     if estimated > max_scratch_bytes {
         return Err(DiscreteEvaluationError::CountOverflow);
@@ -1676,47 +1718,10 @@ fn completion_count(unknowns: usize) -> Option<u64> {
     1_u64.checked_shl(u32::try_from(unknowns).ok()?)
 }
 
-fn completion_table_bytes(
-    nodes: usize,
-    rows: usize,
-    completions: u64,
-    unknowns: usize,
-) -> Option<usize> {
-    let entries = nodes
-        .checked_mul(rows)?
-        .checked_mul(usize::try_from(completions).ok()?)?;
-    entries
-        .checked_mul(size_of::<Option<MemoValue>>())?
-        .checked_add(rows.checked_mul(size_of::<EvaluationRow>())?)?
-        .checked_add(unknowns.checked_mul(size_of::<UnknownCell>())?)
-}
-
-fn materialized_row_bytes(rows: usize, states: usize, slots: usize) -> Option<u64> {
-    let cells = states
-        .checked_mul(slots)?
-        .checked_mul(size_of::<Option<AtomCell>>())?;
-    let bytes = rows
-        .checked_mul(size_of::<EvaluationRow>())?
-        .checked_add(cells)?;
-    u64::try_from(bytes).ok()
-}
-
 enum EvalStop<P> {
     Host(HostStop<P>),
     Work,
     Allocation,
-}
-
-fn charge_visit<H: ExecutionHost>(
-    host: &mut H,
-    work: &mut u64,
-    max_work: u64,
-) -> Result<(), EvalStop<H::Payload>> {
-    *work = work.checked_add(1).ok_or(EvalStop::Work)?;
-    if *work > max_work {
-        return Err(EvalStop::Work);
-    }
-    host.charge_work(1).map_err(EvalStop::Host)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1750,7 +1755,11 @@ fn evaluate_node<H: ExecutionHost>(
             .checked_mul(row_count)
             .and_then(|base| base.checked_add(row_index))
             .ok_or(EvalStop::Allocation)?;
-        charge_visit(host, work, max_work)?;
+        *work = work.checked_add(1).ok_or(EvalStop::Work)?;
+        if *work > max_work {
+            return Err(EvalStop::Work);
+        }
+        host.charge_work(1).map_err(EvalStop::Host)?;
         if memo.get(key).is_some_and(Option::is_some) {
             continue;
         }

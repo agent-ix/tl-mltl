@@ -61,7 +61,7 @@ pub trait ResidualRestoreHost<Activation>: ExecutionHost {
     ///
     /// The host binds the exact live registry, property, binding, admitted
     /// stream and clock, and activation to their original saved authority.
-    /// It checks cancellation and charges authentication before payload traversal.
+    /// It uses the caller's cancellation and time budget.
     fn authenticate_residual(
         &mut self,
         property: PreparedProperty<'_, '_>,
@@ -160,7 +160,7 @@ impl<'plan, 'graph> ResidualProgram<'plan, 'graph> {
         host.poll_cancel().map_err(ResidualRestoreError::Host)?;
         host.authenticate_residual(self.property, binding, stream, &activation, &checkpoint)
             .map_err(ResidualRestoreError::Host)?;
-        ExecutionState::validate_restore_rows(self.property, &checkpoint.execution, host)
+        ExecutionState::validate_restore_rows(self.property, &checkpoint.execution)
             .map_err(ResidualRestoreError::Execution)?;
 
         let ResidualInstruction::ExistsOverPositions { atom, start, end } = self.instruction;
@@ -171,7 +171,7 @@ impl<'plan, 'graph> ResidualProgram<'plan, 'graph> {
                 ResidualError::EvidenceLimit,
             ));
         }
-        let continuation = restore_continuation(&checkpoint, atom, start, end, host)?;
+        let continuation = restore_continuation(&checkpoint, atom, start, end)?;
         let execution = ExecutionState::install_restore_rows(
             self.property,
             binding,
@@ -181,8 +181,8 @@ impl<'plan, 'graph> ResidualProgram<'plan, 'graph> {
             host,
         )
         .map_err(ResidualRestoreError::Execution)?;
-        let (mut evidence, storage) = storage
-            .reserve(host)
+        let mut evidence = storage
+            .allocate()
             .map_err(ResidualRestoreError::Retention)?;
         evidence.extend_from_slice(checkpoint.evidence);
         Ok(ResidualExecution {
@@ -194,18 +194,16 @@ impl<'plan, 'graph> ResidualProgram<'plan, 'graph> {
             continuation,
             evidence,
             limits,
-            _storage: storage,
         })
     }
 }
 
-fn restore_continuation<H: ExecutionHost>(
+fn restore_continuation<P>(
     checkpoint: &ResidualCheckpointInput<'_>,
     atom: AtomSlotIdentity,
     start: u64,
     end: u64,
-    host: &mut H,
-) -> Result<Continuation, ResidualRestoreError<H::Payload>> {
+) -> Result<Continuation, ResidualRestoreError<P>> {
     let invalid = ResidualRestoreError::InvalidContinuation;
     let header = checkpoint.header;
     let positions = checkpoint.execution.header.usage.positions;
@@ -223,13 +221,6 @@ fn restore_continuation<H: ExecutionHost>(
     {
         return Err(invalid);
     }
-    let work = evidence_len
-        .checked_mul(2)
-        .and_then(|work| work.checked_add(retained.len() as u64))
-        .and_then(|work| work.checked_add(1))
-        .ok_or(ResidualRestoreError::Retention(ResidualError::Allocation))?;
-    host.poll_cancel().map_err(ResidualRestoreError::Host)?;
-    host.charge_work(work).map_err(ResidualRestoreError::Host)?;
     if !valid_origin(header.anchor, &checkpoint.execution, evicted)
         || !valid_reduction_header(header)
     {

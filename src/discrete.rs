@@ -948,7 +948,7 @@ pub struct ExecutionState<'plan, 'graph> {
     start: usize,
     len: usize,
     slot_count: usize,
-    _storage: StorageReservation,
+    _storage: Option<StorageReservation>,
     last_cursor: Option<u64>,
     last_position: Option<u64>,
     #[cfg(feature = "infinite-trace")]
@@ -966,6 +966,17 @@ impl<'plan, 'graph> ExecutionState<'plan, 'graph> {
         stream: ExecutionStream,
         limits: ExecutionLimits,
         host: &mut H,
+    ) -> Result<Self, ExecutionError<H::Payload>> {
+        Self::new_bounded(property, binding, stream, limits, host, true)
+    }
+
+    fn new_bounded<H: ExecutionHost>(
+        property: PreparedProperty<'plan, 'graph>,
+        binding: ExecutionBindingIdentity,
+        stream: ExecutionStream,
+        limits: ExecutionLimits,
+        host: &mut H,
+        inherited_funding: bool,
     ) -> Result<Self, ExecutionError<H::Payload>> {
         let graph_extent = property.plan.graph.extent();
         if stream.extent != graph_extent {
@@ -1024,29 +1035,34 @@ impl<'plan, 'graph> ExecutionState<'plan, 'graph> {
             });
         }
         host.poll_cancel().map_err(ExecutionError::Host)?;
-        let state_work = u64::try_from(capacity)
-            .ok()
-            .and_then(|positions| {
-                u64::try_from(cell_capacity)
-                    .ok()
-                    .and_then(|cells| positions.checked_add(cells))
-            })
-            .and_then(|work| {
-                u64::try_from(slot_count)
-                    .ok()
-                    .and_then(|slots| work.checked_add(slots))
-            })
-            .ok_or(ExecutionError::CountOverflow)?;
-        host.charge_work(state_work).map_err(ExecutionError::Host)?;
-        let storage = host
-            .reserve_storage(storage_bytes_u64)
-            .map_err(ExecutionError::Host)?;
-        if storage.bytes() < storage_bytes_u64 {
-            return Err(ExecutionError::StorageReservationTooSmall {
-                requested: storage_bytes_u64,
-                granted: storage.bytes(),
-            });
-        }
+        let storage = if inherited_funding {
+            let state_work = u64::try_from(capacity)
+                .ok()
+                .and_then(|positions| {
+                    u64::try_from(cell_capacity)
+                        .ok()
+                        .and_then(|cells| positions.checked_add(cells))
+                })
+                .and_then(|work| {
+                    u64::try_from(slot_count)
+                        .ok()
+                        .and_then(|slots| work.checked_add(slots))
+                })
+                .ok_or(ExecutionError::CountOverflow)?;
+            host.charge_work(state_work).map_err(ExecutionError::Host)?;
+            let storage = host
+                .reserve_storage(storage_bytes_u64)
+                .map_err(ExecutionError::Host)?;
+            if storage.bytes() < storage_bytes_u64 {
+                return Err(ExecutionError::StorageReservationTooSmall {
+                    requested: storage_bytes_u64,
+                    granted: storage.bytes(),
+                });
+            }
+            Some(storage)
+        } else {
+            None
+        };
         let mut positions = Vec::new();
         if positions.try_reserve_exact(capacity).is_err() {
             return Err(ExecutionError::AllocationFailure {
@@ -1209,7 +1225,7 @@ impl<'plan, 'graph> ExecutionState<'plan, 'graph> {
         input: AdvanceInput,
         host: &mut H,
     ) -> Result<AdvanceResult, ExecutionError<H::Payload>> {
-        self.advance_inner(property, input, false, |_, _| Ok(()), host)
+        self.advance_inner(property, input, false, |_| Ok(()), host)
             .map(|(result, _)| result)
     }
 
@@ -1224,20 +1240,18 @@ impl<'plan, 'graph> ExecutionState<'plan, 'graph> {
         input: AdvanceInput,
         host: &mut H,
     ) -> Result<(AdvanceResult, Option<ExecutionUndo>), ExecutionError<H::Payload>> {
-        self.advance_inner(property, input, true, |_, _| Ok(()), host)
-            .map(|(result, undo)| (result, undo.map(|(undo, ())| undo)))
+        self.advance_inner(property, input, true, |_| Ok(()), host)
     }
 
-    // Reserve caller-owned undo after binding admission and before reading atoms.
-    // A refusal drops both reservations without publishing a transition.
-    fn advance_inner<H, T, E>(
+    // Check structural undo bounds and prepare displaced data before atom reads.
+    fn advance_inner<H, E>(
         &mut self,
         property: PreparedProperty<'plan, 'graph>,
         input: AdvanceInput,
         reversible: bool,
-        reserve_undo: impl FnOnce(usize, &mut H) -> Result<T, E>,
+        check_undo: impl FnOnce(usize) -> Result<(), E>,
         host: &mut H,
-    ) -> Result<(AdvanceResult, Option<(ExecutionUndo, T)>), E>
+    ) -> Result<(AdvanceResult, Option<ExecutionUndo>), E>
     where
         H: ExecutionHost,
         E: From<ExecutionError<H::Payload>>,
@@ -1309,40 +1323,6 @@ impl<'plan, 'graph> ExecutionState<'plan, 'graph> {
         } else {
             self.start
         };
-        let charge = if synthetic_false {
-            1
-        } else {
-            u64::try_from(self.slot_count)
-                .ok()
-                .and_then(|slots| slots.checked_add(1))
-                .and_then(|work| {
-                    if closes_loop {
-                        u64::try_from(self.len)
-                            .ok()
-                            .and_then(|scan| work.checked_add(scan))
-                    } else {
-                        Some(work)
-                    }
-                })
-                .ok_or(ExecutionError::CountOverflow)?
-        };
-        let charge = if reversible {
-            let transfers = if self.positions[index].is_some() {
-                2
-            } else {
-                1
-            };
-            let undo_work = u64::try_from(self.slot_count)
-                .ok()
-                .and_then(|slots| slots.checked_add(1))
-                .and_then(|row| row.checked_mul(transfers))
-                .ok_or(ExecutionError::CountOverflow)?;
-            charge
-                .checked_add(undo_work)
-                .ok_or(ExecutionError::CountOverflow)?
-        } else {
-            charge
-        };
         let positions = self
             .usage
             .positions
@@ -1376,7 +1356,26 @@ impl<'plan, 'graph> ExecutionState<'plan, 'graph> {
             .transition
             .next()
             .ok_or(ExecutionError::CountOverflow)?;
-        host.charge_work(charge).map_err(ExecutionError::Host)?;
+        if !reversible {
+            let charge = if synthetic_false {
+                1
+            } else {
+                u64::try_from(self.slot_count)
+                    .ok()
+                    .and_then(|slots| slots.checked_add(1))
+                    .and_then(|work| {
+                        if closes_loop {
+                            u64::try_from(self.len)
+                                .ok()
+                                .and_then(|scan| work.checked_add(scan))
+                        } else {
+                            Some(work)
+                        }
+                    })
+                    .ok_or(ExecutionError::CountOverflow)?
+            };
+            host.charge_work(charge).map_err(ExecutionError::Host)?;
+        }
         #[cfg(feature = "infinite-trace")]
         let loop_source_index = if closes_loop {
             let source = (0..self.len)
@@ -1405,13 +1404,13 @@ impl<'plan, 'graph> ExecutionState<'plan, 'graph> {
             return Ok((AdvanceResult::OpenBoundary, None));
         }
         let undo = if reversible {
-            let undo = self.append_undo(index, next_transition, host)?;
             let displaced_cells = if self.positions[index].is_some() {
                 self.slot_count
             } else {
                 0
             };
-            Some((undo, reserve_undo(displaced_cells, host)?))
+            check_undo(displaced_cells)?;
+            Some(self.append_undo::<H::Payload>(index, next_transition)?)
         } else {
             None
         };

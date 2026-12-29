@@ -154,12 +154,10 @@ runtime registry keys as carried data. The host SHALL own encoding,
 authentication and all durable identities outside this logical carry. TL
 SHALL refuse an unsupported logical shape version before host authentication.
 
-To restore, TL SHALL first compare the current prepared formula/profile and
-expected stream, poll cancellation, and call the host's authentication
-operation on the complete carried data for that prepared owner and binding.
-The host SHALL meter its own authentication before traversing the complete
-payload, and authenticate the saved data and exact live binding in the
-current registry before TL accepts it. TL SHALL check shape, cursor and
+To restore, TL SHALL compare the current prepared formula/profile and
+expected stream. The host SHALL authenticate the complete saved data and
+exact live binding in the current registry before TL accepts it, under the
+caller's cancellation and time budget. TL SHALL check shape, cursor and
 position order, row/cell relationships, count and closure invariants, and
 the caller's capacity and storage limits. For a saved open stream the
 valuation count SHALL equal the total committed positions times the atom-slot
@@ -168,13 +166,8 @@ For saved closed streams, observed positions cannot exceed either the number
 of committed positions less retained synthetic rows and the final closing
 revisit, or the number of positions from the admitted origin through the
 closed end clipped by the binding cutoff. Sparse observations remain valid.
-TL SHALL precharge one unit per row and cell for validation and one per row and
-cell for installation. For a lasso-closing row TL SHALL precharge one unit per
-preceding retained row before its source lookup and one per slot before
-comparing a retained source with its closing row. These charges cover TL work
-separately from host authentication and ring initialization. TL SHALL poll
-cancellation at these checks and reserve storage before allocating restored
-state. A refusal
+TL SHALL allocate restored state within the declared carry and storage
+bounds. A refusal
 SHALL return its typed cause without publishing state, reading an observation
 or running the evaluator. Successful restore SHALL retain the exact usage and
 last cursor, so the next input follows the same path as uninterrupted execution.
@@ -182,19 +175,16 @@ last cursor, so the next input follows the same path as uninterrupted execution.
 For a host transaction, TL SHALL make one successful append, usage update or
 explicit close reversible using an opaque handle associated with the live
 state and that mutation. Appending SHALL retain only the displaced row and
-the metadata needed to undo the mutation. Before a reversible append performs
-a host position or atom read, reservation or allocation, TL SHALL add one
-unit for the row and one per atom slot for the eventual undo. If the append
-displaces a row, TL SHALL add the same tariff for saving it. Both tariffs
-apply to synthetic-false appends. A host applies its own transaction policy
+the metadata needed to undo the mutation. TL SHALL check applicable
+retention limits and prepare the undo data before reading new atoms or
+mutating the binding. A host applies its own transaction policy
 if the proposed visit does not commit. The host SHALL own the handles and
 the transaction over them. TL SHALL accept rollback only against the handle's
 original state and in reverse mutation order. A newer mutation prevents an
 older undo until the newer mutation is undone; a new branch after rollback
-SHALL NOT make a stale handle valid. Dropping a handle releases its reserved
-storage. Rollback SHALL restore logical state and TL usage without reads,
-additional resource checks or allocation. Host meter effects SHALL remain
-under the host's transaction policy.
+SHALL NOT make a stale handle valid. The host SHALL bound the undo entries
+it keeps simultaneously live. Dropping a handle releases its captured data.
+Rollback SHALL restore logical state and TL usage without reads or allocation.
 
 A host MAY explicitly close an admitted finite open stream at its current
 cursor and position (or while empty). TL SHALL check the boundary and host
@@ -206,7 +196,7 @@ closed, a stream SHALL refuse further appends unless that closure is undone.
 An opt-in [FR-044](FR-044-evaluate-discrete-words-at-anchors.md) continuation
 SHALL compose its bounded undo with that same live execution handle. The
 host SHALL keep the composed handle in the original transaction. Installing
-the continuation SHALL keep the original observation path and its debits.
+the continuation SHALL keep the original observation path.
 
 The checkpoint for the bounded positional future continuation SHALL include
 the base carry, the TL program version and instruction, the original anchor,
@@ -222,11 +212,7 @@ rows and current limits. The restored position and cursor spans SHALL admit
 the committed visit ordinals, including sparse positions. The saturated
 unknown count SHALL admit an allocation across retained cells, evicted
 noncandidates and the evicted support consistent with the saved first reason
-and decisive keys. TL SHALL precharge one unit for the continuation
-plus one per retained cell and support key for validation, and one per
-support key for installation, separately from host authentication and
-base restore work.
-TL SHALL reserve restored storage under the current owner and install a
+and decisive keys. TL SHALL check declared retention limits and install a
 fresh undo identity. Restoration SHALL preserve the exact continuation
 facts and SHALL perform no historical observation read or evaluation.
 
@@ -243,11 +229,11 @@ facts and SHALL perform no historical observation read or evaluation.
 | FR-043-AC-7 | Reusing one prepared formula identity within one host registry across two bindings reuses the same immutable prepared formula/property structure while occurrence, valuation, capture, fairness, product, stream, and execution-state identities remain distinct; registry or profile mismatch cannot select this prepared property. | Test |
 | FR-043-AC-8 | Repeated append/advance/resume consumes only the next observation, retains declared carried state across a refused append, and reports exact cumulative/peak usage including host-reported lineage under either the finite live-carry bound or an explicitly permitted metered dynamic-growth ceiling; a long prefix whose total input exceeds the live-carry bound succeeds when live carry stays within it, evaluation does not reread the discarded prefix, and refusal leaves the prior state unchanged. | Test |
 | FR-043-AC-9 | Infinite and lasso execution APIs are unavailable unless the existing `infinite-trace` feature is explicitly enabled; enabling it does not change FSL route admission or widen the closed-past lasso exception. | Test |
-| FR-043-AC-10 | Export and restore a wrapped ring with known, missing and conflicting cells, then compare logical carry, usage and next-input results with uninterrupted execution. An unsupported version, foreign owner or binding, changed cell or header with the same shape, malformed row, impossible usage, cancellation or one-short restore storage or work bound refuses before any observation read or state publication. Restore a sparse closed carry with only synthetic rows retained and reject totals above its possible observed range or its committed nonsynthetic row bound. At exact work, restore the finite carry and a feature-enabled lasso whose closing row refers to a retained position. | Test |
-| FR-043-AC-11 | In a full ring, accept an ordinary or synthetic append under a reversible handle at its exact work bound. A one-short bound refuses before host position/atom reads and reservation. Reverse two successful overwrites and a usage update to recover identical retained rows, cursor and usage without more work, reads or allocation. A foreign, out-of-order or stale handle leaves state unchanged. A refused operation publishes no handle or state. | Test |
+| FR-043-AC-10 | Export and restore a wrapped ring with known, missing and conflicting cells, then compare logical carry, usage and next-input results with uninterrupted execution. An unsupported version, foreign owner or binding, changed cell or header with the same shape, malformed row, impossible usage, cancellation or insufficient declared storage refuses before any observation read or state publication. Restore a sparse closed carry with only synthetic rows retained and reject totals above its possible observed range or its committed nonsynthetic row bound. Restore a feature-enabled lasso whose closing row refers to a retained position. | Test |
+| FR-043-AC-11 | In a full ring, accept an ordinary or synthetic append under a reversible handle. Reverse two successful overwrites and a usage update to recover identical retained rows, cursor and usage without reads or allocation. A foreign, out-of-order or stale handle leaves state unchanged. A refused operation publishes no handle or state. | Test |
 | FR-043-AC-12 | An explicitly closed finite open state retains the original prepared identity and shared graph extent. Closure adds no position, valuation or atom read. Invalid boundary, cancellation, repeated closure and a later append return typed refusals. Reversing closure restores the original open state. | Test |
-| FR-043-AC-13 | Restore the bounded positional future continuation with an evicted origin and first decisive row. Compare subsequent ordered evidence, first reason, closure outcome and usage with uninterrupted execution, including empty, false and unknown windows and sparse positions. A legacy version, foreign owner or activation, altered historical evidence, an impossible evicted ordinal or unknown count allocation, cancellation and one-short restore work or storage refuse before any historical read or state publication. The successful restore authenticates once and accepts undo handles only from the new live state. | Test |
-| FR-043-AC-14 | On the three-word, twelve-visit sparse `Future[2,8]` recovery corpus, authenticate and resume from independent checkpoints after visits 3, 6 and 9 using a one-row carry. Match uninterrupted usage, exact ordered settlement evidence and first resource stops after repeated eviction. Read only the new suffix, preserving the frozen pre-close state when settlement stops or closure is undone. | Test |
+| FR-043-AC-13 | Restore the bounded positional future continuation with an evicted origin and first decisive row. Compare subsequent ordered evidence, first reason, closure outcome and usage with uninterrupted execution, including empty, false and unknown windows and sparse positions. A legacy version, foreign owner or activation, altered historical evidence, an impossible evicted ordinal or unknown count allocation, cancellation and insufficient declared storage refuse before any historical read or state publication. The successful restore authenticates once and accepts undo handles only from the new live state. | Test |
+| FR-043-AC-14 | On the three-word, twelve-visit sparse `Future[2,8]` recovery corpus, authenticate and resume from independent checkpoints after visits 3, 6 and 9 using a one-row carry. Match uninterrupted usage and ordered settlement evidence after repeated eviction. Read only the new suffix, preserving the frozen pre-close state when settlement stops or closure is undone. | Test |
 
 ## Dependencies
 
