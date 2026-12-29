@@ -12,7 +12,7 @@ use tl_syntax::formula::discrete::DiscreteExtent;
 mod checkpoint;
 pub use checkpoint::{
     ResidualCheckpointHeader, ResidualCheckpointInput, ResidualRestoreError, ResidualRestoreHost,
-    ResidualRestoreRequest, RESIDUAL_CHECKPOINT_V1,
+    ResidualRestoreRequest, RESIDUAL_CHECKPOINT_V2,
 };
 
 /// First executable instruction set for discrete residuals.
@@ -127,10 +127,39 @@ impl<'plan, 'graph> ResidualProgram<'plan, 'graph> {
 /// Physical retention allowances owned by the caller of a residual.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ResidualLimits {
-    /// Maximum retained candidate evidence keys.
+    /// Detail selected before binding. It cannot change during execution.
+    pub detail: ResidualDetail,
+    /// Maximum retained candidate evidence keys in ordered-support mode.
     pub max_evidence_keys: u64,
     /// Maximum bytes in one caller-held undo, including the displaced row.
     pub max_undo_bytes: u64,
+}
+
+/// Supporting evidence selected for one residual binding.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum ResidualDetail {
+    /// Report the outcome, reason and decisive key without collecting support.
+    #[default]
+    OutcomeOnly,
+    /// Retain and return all original ordered candidate keys.
+    OrderedSupport,
+}
+
+/// A residual evaluation and the original supporting-detail selection.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ResidualSettlement<P> {
+    /// Outcome, diagnostics and any requested supporting keys.
+    pub evaluation: DiscreteEvaluationBatch<P>,
+    /// Distinguishes omitted support from an explicitly requested empty list.
+    pub detail: ResidualDetail,
+}
+
+impl<P> std::ops::Deref for ResidualSettlement<P> {
+    type Target = DiscreteEvaluationBatch<P>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.evaluation
+    }
 }
 
 /// Refusal to admit, stage or close a residual.
@@ -178,6 +207,8 @@ struct Continuation {
     unknowns: usize,
     lower: UnaryReduction,
     upper: UnaryReduction,
+    lower_ordinal: Option<u64>,
+    upper_ordinal: Option<u64>,
 }
 
 /// An opaque handle for one mutation of the original binding and continuation.
@@ -198,7 +229,7 @@ pub struct ResidualExecution<'plan, 'graph, Activation> {
     end: u64,
     slot: AtomSlotIdentity,
     continuation: Continuation,
-    evidence: Vec<AtomCellKey>,
+    evidence: Option<Vec<AtomCellKey>>,
     limits: ResidualLimits,
 }
 
@@ -242,7 +273,7 @@ impl<'plan, 'graph, Activation> ResidualExecution<'plan, 'graph, Activation> {
             false,
         )
         .map_err(ResidualError::Execution)?;
-        let evidence = storage.allocate()?;
+        let evidence = storage.allocate(limits.detail)?;
         Ok(Self {
             execution,
             activation,
@@ -254,6 +285,8 @@ impl<'plan, 'graph, Activation> ResidualExecution<'plan, 'graph, Activation> {
                 unknowns: 0,
                 lower: UnaryReduction::new(true),
                 upper: UnaryReduction::new(true),
+                lower_ordinal: None,
+                upper_ordinal: None,
             },
             evidence,
             limits,
@@ -280,7 +313,7 @@ impl<'plan, 'graph, Activation> ResidualExecution<'plan, 'graph, Activation> {
     ) -> Result<(AdvanceResult, Option<ResidualUndo>), ResidualError<H::Payload>> {
         let ordinal = self.execution.usage().positions;
         let in_window = (self.start..=self.end).contains(&ordinal);
-        let evidence_len = self.evidence.len();
+        let evidence_len = self.evidence.as_ref().map_or(0, Vec::len);
         let prior = self.continuation;
         let origin = self.execution.stream.origin;
         let limits = self.limits;
@@ -292,7 +325,10 @@ impl<'plan, 'graph, Activation> ResidualExecution<'plan, 'graph, Activation> {
                 if prior.anchor.is_none() && input.position != origin {
                     return Err(ResidualError::OriginMismatch);
                 }
-                if in_window && evidence_len as u64 >= limits.max_evidence_keys {
+                if in_window
+                    && limits.detail == ResidualDetail::OrderedSupport
+                    && evidence_len as u64 >= limits.max_evidence_keys
+                {
                     return Err(ResidualError::EvidenceLimit);
                 }
                 check_residual_undo(limits, displaced_cells)
@@ -304,7 +340,7 @@ impl<'plan, 'graph, Activation> ResidualExecution<'plan, 'graph, Activation> {
         };
         // The admitted class supplies one observed cell. Keep fail-closed
         // rollback if that invariant is broken by an execution change.
-        if let Err(error) = self.observe(in_window) {
+        if let Err(error) = self.observe(ordinal, in_window) {
             self.execution
                 .rollback(&mut undo)
                 .map_err(ResidualError::Rollback)?;
@@ -320,7 +356,7 @@ impl<'plan, 'graph, Activation> ResidualExecution<'plan, 'graph, Activation> {
         ))
     }
 
-    fn observe<P>(&mut self, in_window: bool) -> Result<(), ResidualError<P>> {
+    fn observe<P>(&mut self, ordinal: u64, in_window: bool) -> Result<(), ResidualError<P>> {
         let Some((row, [Some(cell)])) = self.execution.carry_row(self.execution.len - 1) else {
             return Err(ResidualError::UnsupportedProperty);
         };
@@ -340,7 +376,15 @@ impl<'plan, 'graph, Activation> ResidualExecution<'plan, 'graph, Activation> {
             self.continuation
                 .upper
                 .observe(known.unwrap_or(true), true, reason, Some(key), false);
-            self.evidence.push(key);
+            if known == Some(true) {
+                self.continuation.lower_ordinal.get_or_insert(ordinal);
+            }
+            if known != Some(false) {
+                self.continuation.upper_ordinal.get_or_insert(ordinal);
+            }
+            if let Some(evidence) = &mut self.evidence {
+                evidence.push(key);
+            }
         }
         Ok(())
     }
@@ -354,10 +398,8 @@ impl<'plan, 'graph, Activation> ResidualExecution<'plan, 'graph, Activation> {
         closure: ExecutionClosure,
         limits: DiscreteEvaluationLimits,
         host: &mut H,
-    ) -> Result<
-        (DiscreteEvaluationBatch<H::Payload>, Option<ResidualUndo>),
-        ResidualError<H::Payload>,
-    > {
+    ) -> Result<(ResidualSettlement<H::Payload>, Option<ResidualUndo>), ResidualError<H::Payload>>
+    {
         let anchor = self
             .continuation
             .anchor
@@ -381,7 +423,7 @@ impl<'plan, 'graph, Activation> ResidualExecution<'plan, 'graph, Activation> {
                         Some(ResidualUndo {
                             execution: undo,
                             prior: self.continuation,
-                            evidence_len: self.evidence.len(),
+                            evidence_len: self.evidence.as_ref().map_or(0, Vec::len),
                         }),
                     )
                 })
@@ -405,7 +447,7 @@ impl<'plan, 'graph, Activation> ResidualExecution<'plan, 'graph, Activation> {
         &self,
         limits: DiscreteEvaluationLimits,
         host: &mut H,
-    ) -> Result<DiscreteEvaluationBatch<H::Payload>, ResidualError<H::Payload>> {
+    ) -> Result<ResidualSettlement<H::Payload>, ResidualError<H::Payload>> {
         if self.execution.closure().is_none() {
             return Err(ResidualError::StillOpen);
         }
@@ -421,7 +463,9 @@ impl<'plan, 'graph, Activation> ResidualExecution<'plan, 'graph, Activation> {
     pub fn rollback(&mut self, undo: &mut ResidualUndo) -> Result<(), ExecutionRollbackError> {
         self.execution.rollback(&mut undo.execution)?;
         self.continuation = undo.prior;
-        self.evidence.truncate(undo.evidence_len);
+        if let Some(evidence) = &mut self.evidence {
+            evidence.truncate(undo.evidence_len);
+        }
         Ok(())
     }
 
@@ -430,16 +474,19 @@ impl<'plan, 'graph, Activation> ResidualExecution<'plan, 'graph, Activation> {
         anchor: CarriedPosition,
         limits: DiscreteEvaluationLimits,
         host: &mut H,
-    ) -> Result<DiscreteEvaluationBatch<H::Payload>, DiscreteEvaluationError> {
+    ) -> Result<ResidualSettlement<H::Payload>, DiscreteEvaluationError> {
         let count_error = DiscreteEvaluationError::CountOverflow;
         self.execution
             .last_position
             .and_then(|last| last.checked_add(self.end))
             .ok_or(count_error)?;
         let stop = |stop| {
-            Ok(DiscreteEvaluationBatch {
-                completed: Vec::new(),
-                stopped_at: Some((0, anchor.cursor, stop)),
+            Ok(ResidualSettlement {
+                detail: self.limits.detail,
+                evaluation: DiscreteEvaluationBatch {
+                    completed: Vec::new(),
+                    stopped_at: Some((0, anchor.cursor, stop)),
+                },
             })
         };
         let limit = DiscreteEvaluationStop::Limit;
@@ -451,8 +498,9 @@ impl<'plan, 'graph, Activation> ResidualExecution<'plan, 'graph, Activation> {
         {
             return stop(limit(DiscreteEvaluationStopLimit::Completions));
         }
+        let evidence = self.evidence.as_deref().unwrap_or_default();
         let result_bytes = bytes_for::<DiscreteEvaluation>(1)
-            .and_then(|bytes| bytes.checked_add(bytes_for::<AtomCellKey>(self.evidence.len())?))
+            .and_then(|bytes| bytes.checked_add(bytes_for::<AtomCellKey>(evidence.len())?))
             .ok_or(count_error)?;
         if result_bytes > limits.max_scratch_bytes {
             return stop(limit(DiscreteEvaluationStopLimit::ScratchBytes));
@@ -462,10 +510,12 @@ impl<'plan, 'graph, Activation> ResidualExecution<'plan, 'graph, Activation> {
             .try_reserve_exact(1)
             .map_err(|_| DiscreteEvaluationError::Allocation)?;
         let mut support = Vec::new();
-        if support.try_reserve_exact(self.evidence.len()).is_err() {
-            return stop(limit(DiscreteEvaluationStopLimit::Allocation));
+        if let Some(evidence) = &self.evidence {
+            if support.try_reserve_exact(evidence.len()).is_err() {
+                return stop(limit(DiscreteEvaluationStopLimit::Allocation));
+            }
+            support.extend_from_slice(evidence);
         }
-        support.extend_from_slice(&self.evidence);
         let lower = self.continuation.lower;
         let upper = self.continuation.upper;
         let possibilities = possibilities(!lower.value, upper.value);
@@ -480,9 +530,12 @@ impl<'plan, 'graph, Activation> ResidualExecution<'plan, 'graph, Activation> {
             decisive_atom,
             decisive_position: decisive_atom.map(|key| key.position),
         });
-        Ok(DiscreteEvaluationBatch {
-            completed,
-            stopped_at: None,
+        Ok(ResidualSettlement {
+            detail: self.limits.detail,
+            evaluation: DiscreteEvaluationBatch {
+                completed,
+                stopped_at: None,
+            },
         })
     }
 }
@@ -514,12 +567,18 @@ impl ResidualStorage {
         Ok(Self { capacity })
     }
 
-    fn allocate<P>(self) -> Result<Vec<AtomCellKey>, ResidualError<P>> {
+    fn allocate<P>(
+        self,
+        detail: ResidualDetail,
+    ) -> Result<Option<Vec<AtomCellKey>>, ResidualError<P>> {
+        if detail == ResidualDetail::OutcomeOnly {
+            return Ok(None);
+        }
         let mut evidence = Vec::new();
         evidence
             .try_reserve_exact(self.capacity)
             .map_err(|_| ResidualError::Allocation)?;
-        Ok(evidence)
+        Ok(Some(evidence))
     }
 }
 

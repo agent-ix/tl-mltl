@@ -9,8 +9,8 @@ use std::{
 use tl_mltl::discrete::{
     ExecutionCarryHeader, ExecutionCarryInput, ExecutionCloseError, ExecutionClosure, ExecutionEnd,
     ExecutionRestoreError, ExecutionRestoreHost, ExecutionRollbackError, PreparedPropertyKey,
-    ResidualCheckpointHeader, ResidualCheckpointInput, ResidualError, ResidualExecution,
-    ResidualInstruction, ResidualLimits, ResidualProgram, ResidualRestoreError,
+    ResidualCheckpointHeader, ResidualCheckpointInput, ResidualDetail, ResidualError,
+    ResidualExecution, ResidualInstruction, ResidualLimits, ResidualProgram, ResidualRestoreError,
     ResidualRestoreHost, ResidualRestoreRequest, RESIDUAL_PROGRAM_V1,
 };
 use tl_mltl::{
@@ -1534,6 +1534,7 @@ fn bounded_future_checkpoint_restores_evicted_facts_without_observation_reads() 
     let stream = execution_stream(property);
     let execution_limits = execution_limits(1);
     let retention = ResidualLimits {
+        detail: ResidualDetail::OrderedSupport,
         max_evidence_keys: 3,
         max_undo_bytes: 4096,
     };
@@ -1632,6 +1633,7 @@ fn bounded_future_checkpoint_restores_evicted_facts_without_observation_reads() 
                 .unwrap();
             let (after, resumed_undo) = restored.close(closure, evaluation, &mut host).unwrap();
             assert_eq!(before.completed, after.completed);
+            assert_eq!(after.detail, ResidualDetail::OrderedSupport);
             assert_eq!(after.completed[0].possibilities, expected);
             assert_eq!(
                 after.completed[0].support.len(),
@@ -1771,6 +1773,7 @@ fn bounded_future_checkpoint_refuses_impossible_evicted_history() {
         let stream = execution_stream(property);
         let execution_limits = execution_limits(1);
         let limits = ResidualLimits {
+            detail: ResidualDetail::OrderedSupport,
             max_evidence_keys: 2,
             max_undo_bytes: 4096,
         };
@@ -1872,6 +1875,31 @@ fn check_checkpoint_refusals(
         wrong_program,
         make_host(),
         ResidualRestoreError::ProgramMismatch,
+    );
+    let mut wrong_detail = request.clone();
+    wrong_detail.limits.detail = ResidualDetail::OutcomeOnly;
+    check(
+        wrong_detail,
+        make_host(),
+        ResidualRestoreError::DetailMismatch,
+    );
+    let mut forged_detail = request.clone();
+    forged_detail.limits.detail = ResidualDetail::OutcomeOnly;
+    forged_detail.checkpoint.header.detail = ResidualDetail::OutcomeOnly;
+    forged_detail.checkpoint.evidence = &[];
+    check(
+        forged_detail,
+        make_host(),
+        ResidualRestoreError::Host(HostStop::HostSpecific(92)),
+    );
+    let mut missing_support = request.clone();
+    missing_support.checkpoint.evidence = &[];
+    let mut missing_host = make_host();
+    missing_host.saved_residual.as_mut().unwrap().2.clear();
+    check(
+        missing_support,
+        missing_host,
+        ResidualRestoreError::InvalidContinuation,
     );
     let mut wrong_activation = request.clone();
     wrong_activation.activation = "another activation";
@@ -2471,6 +2499,7 @@ fn bounded_future_residual_checks_finite_tail_position() {
                 execution_limits(1),
                 "origin",
                 ResidualLimits {
+                    detail: ResidualDetail::OutcomeOnly,
                     max_evidence_keys: 1,
                     max_undo_bytes: 4096,
                 },
@@ -2511,7 +2540,7 @@ fn bounded_future_residual_checks_finite_tail_position() {
             );
         } else {
             let (batch, undo) = residual.close(closure, evaluation, &mut host).unwrap();
-            assert_eq!(batch, expected.unwrap());
+            assert_eq!(batch.evaluation, expected.unwrap());
             assert_eq!(
                 batch.completed[0].possibilities,
                 DiscreteEvaluationPossibilities::False
@@ -2578,6 +2607,7 @@ fn bounded_future_residual_preserves_evicted_origin_and_ordered_evidence() {
     let binding = ExecutionBindingIdentity::new(1);
     let stream = execution_stream(property);
     let residual_limits = ResidualLimits {
+        detail: ResidualDetail::OrderedSupport,
         max_evidence_keys: 2,
         max_undo_bytes: 4096,
     };

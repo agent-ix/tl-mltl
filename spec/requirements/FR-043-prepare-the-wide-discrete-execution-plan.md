@@ -201,7 +201,10 @@ the continuation SHALL keep the original observation path.
 The checkpoint for the bounded positional future continuation SHALL include
 the base carry, the TL program version and instruction, the original anchor,
 the saturated count of unknown cells, the first missing or conflicting reason,
-both completion extremes' first decisive keys, and the ordered support keys.
+both completion extremes' first decisive keys, their visit ordinals, and the
+selected detail. It SHALL include ordered support keys only in ordered mode.
+Authentication SHALL bind the selected detail to the original live request.
+Restore SHALL refuse a mode mismatch without reconstructing discarded support.
 The host SHALL encode the checkpoint and authenticate the entire payload in
 one operation against the current prepared owner, binding, admitted stream
 and clock, and opaque activation. TL SHALL refuse a legacy row-only

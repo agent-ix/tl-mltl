@@ -67,14 +67,22 @@ struct Owner<'plan, 'graph> {
     program: ResidualProgram<'plan, 'graph>,
     binding: ExecutionBindingIdentity,
     stream: ExecutionStream,
+    detail: ResidualDetail,
 }
 
 impl<'plan, 'graph> Owner<'plan, 'graph> {
     const ACTIVATION: &'static str = "sparse bounded-future recovery";
-    const RETENTION: ResidualLimits = ResidualLimits {
-        max_evidence_keys: SUPPORT_LEN as u64,
-        max_undo_bytes: 4096,
-    };
+    fn retention(self) -> ResidualLimits {
+        ResidualLimits {
+            detail: self.detail,
+            max_evidence_keys: if self.detail == ResidualDetail::OutcomeOnly {
+                0
+            } else {
+                SUPPORT_LEN as u64
+            },
+            max_undo_bytes: 4096,
+        }
+    }
 
     fn start(self, host: &mut TestHost) -> Residual<'plan, 'graph> {
         self.program
@@ -83,7 +91,7 @@ impl<'plan, 'graph> Owner<'plan, 'graph> {
                 self.stream,
                 execution_limits(1),
                 Self::ACTIVATION,
-                Self::RETENTION,
+                self.retention(),
                 host,
             )
             .unwrap()
@@ -108,7 +116,7 @@ impl<'plan, 'graph> Owner<'plan, 'graph> {
                     stream: self.stream,
                     execution_limits: execution_limits(1),
                     activation: Self::ACTIVATION,
-                    limits: Self::RETENTION,
+                    limits: self.retention(),
                     checkpoint: residual_input(fixture),
                 },
                 &mut host,
@@ -152,6 +160,7 @@ fn sparse_bounded_future_recovers_at_checkpoint_quartiles() {
         program: property.residual_program().unwrap(),
         binding: ExecutionBindingIdentity::new(6),
         stream: execution_stream(property),
+        detail: ResidualDetail::default(),
     };
     let closure = closure_at(POSITIONS[POSITIONS.len() - 1]);
     for word in CORPUS {
@@ -186,71 +195,80 @@ fn sparse_bounded_future_recovers_at_checkpoint_quartiles() {
             word.name
         );
 
-        let mut uninterrupted = None;
-        for split in std::iter::once(None).chain(QUARTILES.map(Some)) {
-            let mut host = TestHost::default();
-            let mut residual = owner.start(&mut host);
-            let skip = if let Some(split) = split {
-                advance(&mut residual, &mut host, &cells, 0..split);
-                assert_eq!(residual.execution().usage().positions, split as u64);
+        for detail in [ResidualDetail::OutcomeOnly, ResidualDetail::OrderedSupport] {
+            let owner = Owner { detail, ..owner };
+            let mut expected = direct.clone();
+            if detail == ResidualDetail::OutcomeOnly {
+                expected.completed[0].support.clear();
+            }
+            let mut uninterrupted = None;
+            for split in std::iter::once(None).chain(QUARTILES.map(Some)) {
+                let mut host = TestHost::default();
+                let mut residual = owner.start(&mut host);
+                let skip = if let Some(split) = split {
+                    advance(&mut residual, &mut host, &cells, 0..split);
+                    assert_eq!(residual.execution().usage().positions, split as u64);
+                    assert_eq!(residual.execution().carried_len(), 1);
+                    assert_eq!(
+                        residual.execution().carried_position(0).unwrap().position,
+                        POSITIONS[split - 1]
+                    );
+                    (residual, host) = owner.restore(&residual_data(&residual));
+                    split
+                } else {
+                    0
+                };
+                advance(&mut residual, &mut host, &cells, skip..POSITIONS.len());
+                let observed = (POSITIONS.len() - skip) as u64;
+                assert_eq!(atom_callbacks(&host), (observed, observed));
+                assert_eq!(
+                    residual.execution().usage().positions,
+                    POSITIONS.len() as u64
+                );
                 assert_eq!(residual.execution().carried_len(), 1);
                 assert_eq!(
-                    residual.execution().carried_position(0).unwrap().position,
-                    POSITIONS[split - 1]
+                    tl_mltl::evaluate_at(
+                        property,
+                        residual.execution(),
+                        0,
+                        DistanceMode::Position,
+                        EVALUATION_LIMITS,
+                        &mut host
+                    ),
+                    Err(DiscreteEvaluationError::AnchorNotRetained {
+                        index: 0,
+                        cursor: 0
+                    })
                 );
-                (residual, host) = owner.restore(&residual_data(&residual));
-                split
-            } else {
-                0
-            };
-            advance(&mut residual, &mut host, &cells, skip..POSITIONS.len());
-            let observed = (POSITIONS.len() - skip) as u64;
-            assert_eq!(atom_callbacks(&host), (observed, observed));
-            assert_eq!(
-                residual.execution().usage().positions,
-                POSITIONS.len() as u64
-            );
-            assert_eq!(residual.execution().carried_len(), 1);
-            assert_eq!(
-                tl_mltl::evaluate_at(
-                    property,
-                    residual.execution(),
-                    0,
-                    DistanceMode::Position,
-                    EVALUATION_LIMITS,
-                    &mut host
-                ),
-                Err(DiscreteEvaluationError::AnchorNotRetained {
-                    index: 0,
-                    cursor: 0
-                })
-            );
-            let prefix = residual_data(&residual);
-            if let Some(expected) = &uninterrupted {
-                assert_eq!(&prefix, expected, "{} at {split:?}", word.name);
-            } else {
-                uninterrupted = Some(prefix.clone());
-            }
-            check_close_and_rollback(&mut residual, &mut host, &direct, closure, &prefix);
-            let (closed, undo) = residual
-                .close(closure, EVALUATION_LIMITS, &mut host)
-                .unwrap();
-            assert_eq!(closed.completed, direct.completed);
-            drop(undo.unwrap());
-            assert_eq!(atom_callbacks(&host), (observed, observed));
+                let prefix = residual_data(&residual);
+                if let Some(expected) = &uninterrupted {
+                    assert_eq!(&prefix, expected, "{} at {split:?}", word.name);
+                } else {
+                    uninterrupted = Some(prefix.clone());
+                }
+                assert_eq!(prefix.2, expected.completed[0].support);
+                check_close_and_rollback(&mut residual, &mut host, &expected, closure, &prefix);
+                let (closed, undo) = residual
+                    .close(closure, EVALUATION_LIMITS, &mut host)
+                    .unwrap();
+                assert_eq!(closed.detail, detail);
+                assert_eq!(closed.completed, expected.completed);
+                drop(undo.unwrap());
+                assert_eq!(atom_callbacks(&host), (observed, observed));
 
-            let closed_checkpoint = residual_data(&residual);
-            let (restored, mut closed_host) = owner.restore(&closed_checkpoint);
-            assert_eq!(restored.execution().closure(), Some(closure));
-            assert_eq!(
-                restored
-                    .settle_closed(EVALUATION_LIMITS, &mut closed_host)
-                    .unwrap()
-                    .completed,
-                direct.completed
-            );
-            assert_eq!(residual_data(&restored), closed_checkpoint);
-            assert_eq!(atom_callbacks(&closed_host), (0, 0));
+                let closed_checkpoint = residual_data(&residual);
+                let (restored, mut closed_host) = owner.restore(&closed_checkpoint);
+                assert_eq!(restored.execution().closure(), Some(closure));
+                assert_eq!(
+                    restored
+                        .settle_closed(EVALUATION_LIMITS, &mut closed_host)
+                        .unwrap()
+                        .completed,
+                    expected.completed
+                );
+                assert_eq!(residual_data(&restored), closed_checkpoint);
+                assert_eq!(atom_callbacks(&closed_host), (0, 0));
+            }
         }
     }
 }

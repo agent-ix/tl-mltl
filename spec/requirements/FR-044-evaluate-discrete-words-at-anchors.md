@@ -248,6 +248,14 @@ attribution; it is never coerced to false or to a conclusive result.
 
 ### Bounded residual evaluation
 
+The caller SHALL select outcome-only or ordered supporting evidence before
+binding the residual. Outcome-only SHALL retain the origin, first reason,
+decisive keys, and bounded completion facts without collecting the
+supporting key sequence. Ordered support SHALL use the same reduction and
+retain the original key order within the declared evidence limit. The
+result SHALL distinguish omitted support from requested empty support. An
+active residual SHALL keep its original detail selection after eviction.
+
 The caller SHALL own the activation token, observe the admitted inputs in
 order, and supply any explicit closure. TL SHALL own the logical
 continuation and semantic reductions. A residual SHALL share the

@@ -3,8 +3,8 @@
 use super::*;
 use crate::discrete::{ExecutionCarryInput, ExecutionRestoreError};
 
-/// First version of the bounded residual checkpoint, independent of the host codec.
-pub const RESIDUAL_CHECKPOINT_V1: u16 = 1;
+/// Version that binds the detail selection and decisive visit ordinals.
+pub const RESIDUAL_CHECKPOINT_V2: u16 = 2;
 
 /// Logical continuation facts that remain available after observation eviction.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -13,6 +13,8 @@ pub struct ResidualCheckpointHeader {
     pub version: u16,
     /// Version of the executable residual instruction set.
     pub program_version: u16,
+    /// Original supporting-detail selection.
+    pub detail: ResidualDetail,
     /// Original program instruction to compare against the live prepared property.
     pub instruction: ResidualInstruction,
     /// Original observation at the activation origin, even after its row was evicted.
@@ -23,8 +25,12 @@ pub struct ResidualCheckpointHeader {
     pub first_reason: Option<DiscreteEvaluationReason>,
     /// First true candidate when all unknown cells are assigned false.
     pub lower_decisive: Option<AtomCellKey>,
+    /// Original visit ordinal of the lower decisive candidate.
+    pub lower_ordinal: Option<u64>,
     /// First true candidate when all unknown cells are assigned true.
     pub upper_decisive: Option<AtomCellKey>,
+    /// Original visit ordinal of the upper decisive candidate.
+    pub upper_ordinal: Option<u64>,
 }
 
 /// Borrowed contents of one host-carried residual checkpoint.
@@ -82,6 +88,8 @@ pub enum ResidualRestoreError<P> {
     },
     /// The saved instruction or program version differs from the admitted program.
     ProgramMismatch,
+    /// Saved supporting detail differs from the live selection.
+    DetailMismatch,
     /// The anchor, completion state or support is inconsistent with the saved carry.
     InvalidContinuation,
     /// The base carry failed its typed restoration checks.
@@ -100,8 +108,9 @@ impl<Activation> ResidualExecution<'_, '_, Activation> {
     /// Implements: FR-043-AC-13
     pub const fn checkpoint_header(&self) -> ResidualCheckpointHeader {
         ResidualCheckpointHeader {
-            version: RESIDUAL_CHECKPOINT_V1,
+            version: RESIDUAL_CHECKPOINT_V2,
             program_version: RESIDUAL_PROGRAM_V1,
+            detail: self.limits.detail,
             instruction: ResidualInstruction::ExistsOverPositions {
                 atom: self.slot,
                 start: self.start,
@@ -111,13 +120,15 @@ impl<Activation> ResidualExecution<'_, '_, Activation> {
             unknowns: self.continuation.unknowns as u8,
             first_reason: self.continuation.lower.reason,
             lower_decisive: self.continuation.lower.decisive,
+            lower_ordinal: self.continuation.lower_ordinal,
             upper_decisive: self.continuation.upper.decisive,
+            upper_ordinal: self.continuation.upper_ordinal,
         }
     }
 
     /// Lends the ordered candidate keys for host checkpoint encoding.
     pub fn checkpoint_evidence(&self) -> &[AtomCellKey] {
-        &self.evidence
+        self.evidence.as_deref().unwrap_or_default()
     }
 }
 
@@ -142,13 +153,16 @@ impl<'plan, 'graph> ResidualProgram<'plan, 'graph> {
             checkpoint,
         } = request;
         let header = checkpoint.header;
-        if header.version != RESIDUAL_CHECKPOINT_V1 {
+        if header.version != RESIDUAL_CHECKPOINT_V2 {
             return Err(ResidualRestoreError::UnsupportedVersion {
                 version: header.version,
             });
         }
         if header.program_version != self.version() || header.instruction != self.instruction {
             return Err(ResidualRestoreError::ProgramMismatch);
+        }
+        if header.detail != limits.detail {
+            return Err(ResidualRestoreError::DetailMismatch);
         }
         ExecutionState::check_restore_header(
             self.property,
@@ -166,7 +180,9 @@ impl<'plan, 'graph> ResidualProgram<'plan, 'graph> {
         let ResidualInstruction::ExistsOverPositions { atom, start, end } = self.instruction;
         let storage = ResidualStorage::for_window(start, end, limits)
             .map_err(ResidualRestoreError::Retention)?;
-        if checkpoint.evidence.len() > storage.capacity {
+        if limits.detail == ResidualDetail::OrderedSupport
+            && checkpoint.evidence.len() > storage.capacity
+        {
             return Err(ResidualRestoreError::Retention(
                 ResidualError::EvidenceLimit,
             ));
@@ -182,9 +198,11 @@ impl<'plan, 'graph> ResidualProgram<'plan, 'graph> {
         )
         .map_err(ResidualRestoreError::Execution)?;
         let mut evidence = storage
-            .allocate()
+            .allocate(limits.detail)
             .map_err(ResidualRestoreError::Retention)?;
-        evidence.extend_from_slice(checkpoint.evidence);
+        if let Some(evidence) = &mut evidence {
+            evidence.extend_from_slice(checkpoint.evidence);
+        }
         Ok(ResidualExecution {
             execution,
             activation,
@@ -217,7 +235,11 @@ fn restore_continuation<P>(
     } else {
         0
     };
-    if evidence_len != expected_len || u64::from(header.unknowns) > positions.min(u64::BITS.into())
+    let required_len = match header.detail {
+        ResidualDetail::OutcomeOnly => 0,
+        ResidualDetail::OrderedSupport => expected_len,
+    };
+    if evidence_len != required_len || u64::from(header.unknowns) > positions.min(u64::BITS.into())
     {
         return Err(invalid);
     }
@@ -233,8 +255,13 @@ fn restore_continuation<P>(
         .flatten()
         .filter(|cell| !matches!(cell, AtomCell::Known(_)))
         .count() as u64;
-    let unknowns = check_support(checkpoint, atom, start, evicted)
-        .ok_or(ResidualRestoreError::InvalidContinuation)?;
+    let unknowns = match header.detail {
+        ResidualDetail::OutcomeOnly => {
+            check_compact(checkpoint, atom, start, expected_len, evicted)
+        }
+        ResidualDetail::OrderedSupport => check_support(checkpoint, atom, start, evicted),
+    }
+    .ok_or(ResidualRestoreError::InvalidContinuation)?;
     if !unknowns.can_explain(header, retained_unknowns, evicted) {
         return Err(invalid);
     }
@@ -243,6 +270,8 @@ fn restore_continuation<P>(
         unknowns: usize::from(header.unknowns),
         lower: reducer(header.first_reason, header.lower_decisive),
         upper: reducer(header.first_reason, header.upper_decisive),
+        lower_ordinal: header.lower_ordinal,
+        upper_ordinal: header.upper_ordinal,
     })
 }
 
@@ -323,6 +352,88 @@ impl WindowUnknowns {
     }
 }
 
+fn check_compact(
+    checkpoint: &ResidualCheckpointInput<'_>,
+    atom: AtomSlotIdentity,
+    start: u64,
+    length: u64,
+    evicted: u64,
+) -> Option<WindowUnknowns> {
+    let header = checkpoint.header;
+    let end = start.checked_add(length)?;
+    let witnesses = [
+        header.upper_ordinal.zip(header.upper_decisive),
+        header.lower_ordinal.zip(header.lower_decisive),
+    ];
+    if let (Some((upper, first)), Some((lower, last))) = (witnesses[0], witnesses[1]) {
+        if (lower == upper && first != last)
+            || !has_visit_room(first.position, last.position, lower - upper)
+        {
+            return None;
+        }
+    }
+    for (ordinal, key) in witnesses.into_iter().flatten() {
+        let anchor = header.anchor?;
+        if !(start..end).contains(&ordinal)
+            || key.slot != atom
+            || (ordinal == 0 && key.position != anchor.position)
+            || !has_visit_room(anchor.position, key.position, ordinal)
+        {
+            return None;
+        }
+        if let Some(index) = ordinal.checked_sub(evicted) {
+            if checkpoint.execution.rows.get(index as usize)?.position != key.position {
+                return None;
+            }
+        } else if !has_visit_room(
+            key.position,
+            checkpoint.execution.rows.first()?.position,
+            evicted - ordinal,
+        ) {
+            return None;
+        }
+    }
+    let end_evicted = end.min(evicted);
+    let mut unknowns = WindowUnknowns {
+        evicted_slots: end_evicted.saturating_sub(start),
+        ..WindowUnknowns::default()
+    };
+    // From the first upper witness onward, an evicted window candidate may
+    // be unknown except at the lower (known true) witness itself.
+    if let Some(upper) = header
+        .upper_ordinal
+        .filter(|&ordinal| ordinal < end_evicted)
+    {
+        if header.first_reason.is_some() {
+            unknowns.possible = end_evicted - upper;
+            if header
+                .lower_ordinal
+                .is_some_and(|lower| lower < end_evicted)
+            {
+                unknowns.possible -= 1;
+            }
+        }
+        unknowns.required = u64::from(header.lower_ordinal != Some(upper));
+    }
+    for ordinal in start.max(evicted)..end {
+        let index = (ordinal - evicted) as usize;
+        let row = checkpoint.execution.rows.get(index)?;
+        let (known, reason) =
+            residual_cell(checkpoint.execution.cells.get(index).copied().flatten()?);
+        let key = AtomCellKey {
+            position: row.position,
+            slot: atom,
+        };
+        if !agrees_with_retained_candidate(key, known == Some(true), header.lower_decisive)
+            || !agrees_with_retained_candidate(key, known != Some(false), header.upper_decisive)
+        {
+            return None;
+        }
+        unknowns.first_retained = unknowns.first_retained.or(reason);
+    }
+    Some(unknowns)
+}
+
 fn check_support(
     checkpoint: &ResidualCheckpointInput<'_>,
     atom: AtomSlotIdentity,
@@ -373,8 +484,8 @@ fn check_support(
                 return None;
             }
         }
-        lower_found |= Some(key) == header.lower_decisive;
-        upper_found |= Some(key) == header.upper_decisive;
+        lower_found |= Some(key) == header.lower_decisive && Some(ordinal) == header.lower_ordinal;
+        upper_found |= Some(key) == header.upper_decisive && Some(ordinal) == header.upper_ordinal;
     }
     (lower_found && upper_found).then_some(unknowns)
 }
@@ -392,6 +503,15 @@ fn agrees_with_retained_candidate(
 }
 
 fn valid_reduction_header(header: ResidualCheckpointHeader) -> bool {
+    if header.lower_decisive.is_some() != header.lower_ordinal.is_some()
+        || header.upper_decisive.is_some() != header.upper_ordinal.is_some()
+        || header
+            .lower_ordinal
+            .zip(header.upper_ordinal)
+            .is_some_and(|(lower, upper)| upper > lower)
+    {
+        return false;
+    }
     match header.first_reason {
         None => header.lower_decisive == header.upper_decisive,
         Some(DiscreteEvaluationReason::MissingCell | DiscreteEvaluationReason::ConflictingCell) => {
