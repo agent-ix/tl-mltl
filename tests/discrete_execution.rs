@@ -8,10 +8,11 @@ use std::{
 
 use tl_mltl::{
     AdvanceInput, AdvanceResult, AtomCell, AtomCellIdentity, DiscreteEvaluationLimits,
-    DiscreteEvaluationPossibilities, DiscreteEvaluationReason, DistanceMode,
-    ExecutionBindingIdentity, ExecutionError, ExecutionHost, ExecutionLimits,
-    ExecutionRegistryIdentity, ExecutionState, ExecutionStream, HostStop, PlanPreparationError,
-    PreparationError, PreparationLimits, PreparedPlan, StorageReservation,
+    DiscreteEvaluationPossibilities, DiscreteEvaluationReason, DiscreteEvaluationStop,
+    DiscreteEvaluationStopLimit, DistanceMode, ExecutionBindingIdentity, ExecutionError,
+    ExecutionHost, ExecutionLimits, ExecutionRegistryIdentity, ExecutionState, ExecutionStream,
+    HostStop, PlanPreparationError, PreparationError, PreparationLimits, PreparedPlan,
+    StorageReservation,
 };
 use tl_syntax::formula::discrete::{
     AtomSlotIdentity, DiscreteAtomSlot, DiscreteExtent, DiscreteGraphInput, DiscreteGraphLimits,
