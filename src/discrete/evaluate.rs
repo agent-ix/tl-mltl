@@ -2149,6 +2149,17 @@ fn evaluate_kind(
                 open_limit,
                 distance,
             )?;
+            let right_is_annihilator = property
+                .plan
+                .graph
+                .nodes()
+                .get(usize::try_from(right).map_err(|_| ())?)
+                .is_some_and(|node| {
+                    matches!(
+                        (dual, node.kind),
+                        (false, DiscreteNodeKind::False) | (true, DiscreteNodeKind::True)
+                    )
+                });
             output.value = !existential;
             let mut extension_witness = false;
             let mut all_stable = true;
@@ -2261,7 +2272,9 @@ fn evaluate_kind(
             output.extension_stable = if past {
                 all_candidates_resolved || extension_witness
             } else if open_limit.is_some() && (interval.end.is_none() || has_open_candidate) {
-                extension_witness || (all_candidates_resolved && extension_blocker)
+                right_is_annihilator
+                    || extension_witness
+                    || (all_candidates_resolved && extension_blocker)
             } else {
                 all_candidates_resolved || extension_witness
             };

@@ -4257,6 +4257,61 @@ fn open_suffix_keeps_alternating_gf_obligations_live() {
         "a later stable guard blocker must not erase an unresolved current witness"
     );
     assert_eq!(reason, Some(DiscreteEvaluationReason::OpenBoundary));
+
+    let until_false = [
+        DiscreteNode {
+            occurrence_index: 0,
+            subformula: PreparedSubformulaIdentity::new(1308),
+            kind: DiscreteNodeKind::Atom { slot: 0 },
+        },
+        DiscreteNode {
+            occurrence_index: 1,
+            subformula: PreparedSubformulaIdentity::new(1309),
+            kind: DiscreteNodeKind::False,
+        },
+        DiscreteNode {
+            occurrence_index: 2,
+            subformula: PreparedSubformulaIdentity::new(1310),
+            kind: DiscreteNodeKind::Until {
+                interval: DiscreteInterval {
+                    start: 0,
+                    end: None,
+                },
+                left: 0,
+                right: 1,
+            },
+        },
+    ];
+    assert_eq!(
+        evaluate_open_single_row(&until_false, &slots, 2, &[true]).0,
+        DiscreteEvaluationPossibilities::False,
+        "a false right annihilator settles unbounded until"
+    );
+    let release_true = [
+        until_false[0],
+        DiscreteNode {
+            occurrence_index: 1,
+            subformula: PreparedSubformulaIdentity::new(1311),
+            kind: DiscreteNodeKind::True,
+        },
+        DiscreteNode {
+            occurrence_index: 2,
+            subformula: PreparedSubformulaIdentity::new(1312),
+            kind: DiscreteNodeKind::Release {
+                interval: DiscreteInterval {
+                    start: 0,
+                    end: None,
+                },
+                left: 0,
+                right: 1,
+            },
+        },
+    ];
+    assert_eq!(
+        evaluate_open_single_row(&release_true, &slots, 2, &[false]).0,
+        DiscreteEvaluationPossibilities::True,
+        "a true right annihilator settles unbounded release"
+    );
 }
 
 #[cfg(feature = "infinite-trace")]
@@ -5132,18 +5187,12 @@ fn all_short_lasso_decompositions_match_the_independent_fixpoint_oracle() {
                         .map(|value| BTreeMap::from([(PropositionId(0), *value)]))
                         .collect();
                     for (position, outcomes) in expected.iter_mut().enumerate() {
-                        let oracle_position = if position < values.len() {
-                            position
-                        } else {
-                            prefix as usize
-                                + (position - prefix as usize) % (values.len() - prefix as usize)
-                        };
                         outcomes.insert(
                             tl_oracle::fixpoint::decide_complete(
                                 &oracle,
                                 &oracle_cells,
                                 prefix as usize,
-                                oracle_position,
+                                position,
                                 tl_oracle::Limits::default(),
                             )
                             .expect("independent fixpoint oracle settles the completed lasso"),
@@ -5209,12 +5258,6 @@ fn all_short_lasso_decompositions_match_the_independent_fixpoint_oracle() {
                     )
                     .expect("single lasso anchor evaluates");
                     assert_eq!(single.completed[0], *result, "values={values:?}");
-                    let oracle_position = if position < values.len() {
-                        position
-                    } else {
-                        prefix as usize
-                            + (position - prefix as usize) % (values.len() - prefix as usize)
-                    };
                     let independent =
                         tl_mltl::infinite::evaluate_lasso(&tl_mltl::infinite::LassoRequest {
                             formula: &independent_formula,
@@ -5223,7 +5266,7 @@ fn all_short_lasso_decompositions_match_the_independent_fixpoint_oracle() {
                             evidence_closure: tl_mltl::infinite::EvidenceClosure::Closed,
                             graph_id: &graph_id,
                             trace_id: &trace_id,
-                            selected_position: u64::try_from(oracle_position)
+                            selected_position: u64::try_from(position)
                                 .expect("short lasso position"),
                             limit: tl_mltl::infinite::EvaluationLimit::default(),
                         })
@@ -5430,6 +5473,7 @@ fn ten_infinite_formulae_match_fixpoints_on_all_short_lassos() {
                     )
                     .expect("all lasso anchors evaluate");
                     assert!(actual.stopped_at.is_none());
+                    assert_eq!(actual.completed.len(), anchors.len());
                     let unknown_positions = values
                         .iter()
                         .enumerate()
