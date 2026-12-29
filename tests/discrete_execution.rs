@@ -18,7 +18,11 @@ use tl_syntax::formula::discrete::{
     DiscreteInterval, DiscreteNode, DiscreteNodeKind, PreparedFormulaIdentity,
     PreparedSubformulaIdentity, DISCRETE_GRAPH_V1,
 };
-use tl_syntax::PropositionId;
+use tl_syntax::{
+    Formula, InfiniteClock, InfiniteFormulaDocument, InfiniteNode, InfiniteNodeKind, Interval,
+    LassoTraceDocument, Node, NodeId, NodeKind, PartialValuation, PartialValue, PropositionId,
+    SemanticProfile, TemporalInterval, TraceObservation, UnboundedInterval, ValuationEntry,
+};
 
 fn limits() -> PreparationLimits {
     PreparationLimits {
@@ -4016,6 +4020,17 @@ fn short_three_symbol_words_match_the_independent_closed_oracle_at_every_anchor(
         tl_oracle::Interval::Closed { start: 0, end: 1 },
         Box::new(tl_oracle::Formula::Atom(PropositionId(0))),
     );
+    let legacy_nodes = [
+        Node::new(NodeKind::Proposition {
+            proposition: PropositionId(0),
+        }),
+        Node::new(NodeKind::Future {
+            interval: Interval::new(0, 1).expect("valid interval"),
+            operand: NodeId(0),
+        }),
+    ];
+    let legacy_formula = Formula::new(SemanticProfile::ClosedTraceV1, NodeId(1), &legacy_nodes)
+        .expect("legacy closed formula validates");
     let mut checked_words = 0_u64;
     for len in 1..=4_u32 {
         for code in 0..3_u32.pow(len) {
@@ -4111,11 +4126,41 @@ fn short_three_symbol_words_match_the_independent_closed_oracle_at_every_anchor(
                     .expect("oracle evaluates a bounded word")
                 })
                 .collect();
+            let legacy_cells: Vec<Vec<PropositionId>> = values
+                .iter()
+                .map(|value| {
+                    if *value {
+                        vec![PropositionId(0)]
+                    } else {
+                        Vec::new()
+                    }
+                })
+                .collect();
             assert_eq!(actual.completed.len(), values.len());
             for (position, (result, expected)) in
                 actual.completed.iter().zip(expected.iter()).enumerate()
             {
-                assert_eq!(result.active, true);
+                let legacy = tl_mltl::evaluate_closed_at(
+                    legacy_formula,
+                    "short-word-corpus",
+                    &legacy_cells,
+                    "short-word-corpus",
+                    u64::try_from(position).expect("short word position"),
+                    tl_mltl::EvaluationLimits::default(),
+                )
+                .expect("legacy evaluator decides a closed word");
+                assert!(result.active);
+                assert_eq!(result.reason, None, "complete word has no stop reason");
+                assert!(result.support.iter().all(|cell| {
+                    cell.position < u64::try_from(values.len()).expect("short word length")
+                        && cell.slot == slots[0].identity()
+                }));
+                if let Some(decisive) = result.decisive_atom {
+                    assert!(result.support.contains(&decisive));
+                    assert_eq!(result.decisive_position, Some(decisive.position));
+                } else {
+                    assert_eq!(result.decisive_position, None);
+                }
                 assert_eq!(
                     result.possibilities,
                     if *expected {
@@ -4124,6 +4169,15 @@ fn short_three_symbol_words_match_the_independent_closed_oracle_at_every_anchor(
                         DiscreteEvaluationPossibilities::False
                     },
                     "word={values:?} position={position}"
+                );
+                assert_eq!(
+                    legacy.verdict,
+                    if *expected {
+                        tl_mltl::TruthValue::True
+                    } else {
+                        tl_mltl::TruthValue::False
+                    },
+                    "legacy evaluator word={values:?} position={position}"
                 );
             }
             let first_actual_failure = actual
@@ -4168,6 +4222,21 @@ fn all_short_lasso_decompositions_match_the_independent_fixpoint_oracle() {
         tl_oracle::Interval::Unbounded { start: 0 },
         Box::new(tl_oracle::Formula::Atom(PropositionId(0))),
     );
+    let independent_formula = InfiniteFormulaDocument::new(
+        SemanticProfile::InfiniteTraceV1,
+        InfiniteClock::EventPosition,
+        NodeId(1),
+        vec![
+            InfiniteNode::new(InfiniteNodeKind::Proposition {
+                proposition: PropositionId(0),
+            }),
+            InfiniteNode::new(InfiniteNodeKind::Globally {
+                interval: TemporalInterval::Unbounded(UnboundedInterval::new(0)),
+                operand: NodeId(0),
+            }),
+        ],
+    )
+    .expect("independent lasso formula validates");
     let mut checked = 0_u64;
     for len in 1..=3_u32 {
         for prefix in 0..len {
@@ -4269,6 +4338,47 @@ fn all_short_lasso_decompositions_match_the_independent_fixpoint_oracle() {
                     .iter()
                     .map(|value| BTreeMap::from([(PropositionId(0), *value)]))
                     .collect();
+                let propositions = vec![PropositionId(0)];
+                let observations = values
+                    .iter()
+                    .enumerate()
+                    .map(|(position, value)| {
+                        let valuation = PartialValuation::new(
+                            "discrete-lasso-corpus".to_owned(),
+                            &propositions,
+                            vec![ValuationEntry {
+                                proposition: PropositionId(0),
+                                value: if *value {
+                                    PartialValue::True
+                                } else {
+                                    PartialValue::False
+                                },
+                            }],
+                        )
+                        .expect("complete lasso valuation validates");
+                        TraceObservation {
+                            position: u32::try_from(position).expect("short lasso"),
+                            valuation,
+                        }
+                    })
+                    .collect::<Vec<_>>();
+                let prefix_observations = observations[..prefix as usize].to_vec();
+                let loop_observations = observations[prefix as usize..].to_vec();
+                let independent_trace = LassoTraceDocument::new(
+                    SemanticProfile::InfiniteTraceV1,
+                    InfiniteClock::EventPosition,
+                    "discrete-lasso-corpus".to_owned(),
+                    propositions,
+                    prefix_observations,
+                    loop_observations,
+                )
+                .expect("complete lasso trace validates");
+                let graph_id = independent_formula
+                    .content_identity()
+                    .expect("formula identity encodes");
+                let trace_id = independent_trace
+                    .content_identity()
+                    .expect("trace identity encodes");
                 for (position, result) in actual.completed.iter().enumerate() {
                     let oracle_position = if position < values.len() {
                         position
@@ -4284,6 +4394,35 @@ fn all_short_lasso_decompositions_match_the_independent_fixpoint_oracle() {
                         tl_oracle::Limits::default(),
                     )
                     .expect("independent fixpoint oracle settles the lasso");
+                    let independent =
+                        tl_mltl::infinite::evaluate_lasso(&tl_mltl::infinite::LassoRequest {
+                            formula: &independent_formula,
+                            trace: &independent_trace,
+                            fairness: None,
+                            evidence_closure: tl_mltl::infinite::EvidenceClosure::Closed,
+                            graph_id: &graph_id,
+                            trace_id: &trace_id,
+                            selected_position: u64::try_from(oracle_position)
+                                .expect("short lasso position"),
+                            limit: tl_mltl::infinite::EvaluationLimit::default(),
+                        })
+                        .expect("independent native lasso evaluator settles the loop");
+                    let independent_truth = match independent.disposition {
+                        tl_mltl::infinite::Disposition::Proved => true,
+                        tl_mltl::infinite::Disposition::Refuted => false,
+                        other => panic!("complete short lasso returned {other:?}"),
+                    };
+                    assert_eq!(result.reason, None, "complete lasso has no stop reason");
+                    assert!(result.support.iter().all(|cell| {
+                        cell.position < u64::try_from(values.len()).expect("short lasso length")
+                            && cell.slot == slots[0].identity()
+                    }));
+                    if let Some(decisive) = result.decisive_atom {
+                        assert!(result.support.contains(&decisive));
+                        assert_eq!(result.decisive_position, Some(decisive.position));
+                    } else {
+                        assert_eq!(result.decisive_position, None);
+                    }
                     assert_eq!(
                         result.possibilities,
                         if expected {
@@ -4292,6 +4431,10 @@ fn all_short_lasso_decompositions_match_the_independent_fixpoint_oracle() {
                             DiscreteEvaluationPossibilities::False
                         },
                         "prefix={prefix} values={values:?} position={position}"
+                    );
+                    assert_eq!(
+                        independent_truth, expected,
+                        "independent lasso evaluator prefix={prefix} values={values:?} position={position}"
                     );
                 }
                 assert_eq!(actual.completed.len(), last + 2);
