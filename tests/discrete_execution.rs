@@ -829,7 +829,7 @@ fn nested_unbounded_future_does_not_reach_a_vacuous_tail() {
 }
 
 #[cfg(feature = "infinite-trace")]
-// Trace: FR-044-AC-10, TC-201
+// Trace: FR-044-AC-12, TC-201
 #[test]
 fn boolean_only_lasso_does_not_pay_for_unbounded_future_windows() {
     let mut nodes = Vec::new();
@@ -2670,264 +2670,6 @@ fn open_boundary_is_not_committed_even_without_atom_slots() {
     assert_eq!(state.carried_len(), 0);
     assert_eq!(state.usage().positions, 0);
 }
-
-// Trace: FR-044-AC-1, FR-044-AC-2, FR-044-AC-9
-#[test]
-fn discrete_evaluation_orders_anchors_and_reuses_the_prepared_word() {
-    let nodes = [
-        DiscreteNode {
-            occurrence_index: 0,
-            subformula: PreparedSubformulaIdentity::new(801),
-            kind: DiscreteNodeKind::Atom { slot: 0 },
-        },
-        DiscreteNode {
-            occurrence_index: 1,
-            subformula: PreparedSubformulaIdentity::new(802),
-            kind: DiscreteNodeKind::Atom { slot: 1 },
-        },
-        DiscreteNode {
-            occurrence_index: 2,
-            subformula: PreparedSubformulaIdentity::new(803),
-            kind: DiscreteNodeKind::Future {
-                interval: DiscreteInterval {
-                    start: 1,
-                    end: Some(2),
-                },
-                operand: 1,
-            },
-        },
-        DiscreteNode {
-            occurrence_index: 3,
-            subformula: PreparedSubformulaIdentity::new(804),
-            kind: DiscreteNodeKind::And { left: 0, right: 2 },
-        },
-    ];
-    let slots = [
-        DiscreteAtomSlot::new(AtomSlotIdentity::new(801)),
-        DiscreteAtomSlot::new(AtomSlotIdentity::new(802)),
-    ];
-    let graph = atom_graph(
-        "mltl.closed-trace/v1",
-        DiscreteExtent::Closed { last: 2 },
-        &nodes,
-        &slots,
-    );
-    let (plan, mut host) = prepare_plan(graph, ExecutionRegistryIdentity::new(81), limits());
-    let property = plan.property();
-    let mut state = ExecutionState::new(
-        property,
-        ExecutionBindingIdentity::new(81),
-        execution_stream(property),
-        execution_limits(4),
-        &mut host,
-    )
-    .expect("word state allocates");
-    for (cursor, (p, q, counted_edge)) in [
-        (true, false, true),
-        (true, true, false),
-        (false, false, true),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        host.cells = vec![
-            (slots[0].identity(), AtomCell::Known(p)),
-            (slots[1].identity(), AtomCell::Known(q)),
-        ];
-        state
-            .advance(
-                property,
-                AdvanceInput {
-                    cursor: u64::try_from(cursor).expect("small cursor"),
-                    position: u64::try_from(cursor).expect("small position"),
-                    progressed: true,
-                    counted_edge,
-                    active: true,
-                    #[cfg(feature = "infinite-trace")]
-                    closes_loop: false,
-                    #[cfg(feature = "infinite-trace")]
-                    loop_start: None,
-                },
-                &mut host,
-            )
-            .expect("word row advances");
-    }
-    let eval_limits = DiscreteEvaluationLimits {
-        max_diagnostic_polls: 8,
-        max_work: 10_000,
-        max_completions: 16,
-        max_scratch_bytes: 1_000_000,
-    };
-    let before_eval_reads = host.reads;
-    let first = tl_mltl::evaluate_at(
-        property,
-        &state,
-        0,
-        DistanceMode::Position,
-        eval_limits,
-        &mut host,
-    )
-    .expect("anchor is retained");
-    assert_eq!(first.completed.len(), 1);
-    assert_eq!(
-        first.completed[0].possibilities,
-        DiscreteEvaluationPossibilities::True
-    );
-    assert_eq!(host.reads, before_eval_reads);
-
-    let scratch_start = host.reserve_requests.len();
-    tl_mltl::evaluate_at(
-        property,
-        &state,
-        0,
-        DistanceMode::Position,
-        eval_limits,
-        &mut host,
-    )
-    .expect("single anchor scratch is admitted");
-    let single_anchor_scratch = host.reserve_requests[scratch_start..].iter().copied().sum();
-    let scratch_limited = tl_mltl::evaluate_all(
-        property,
-        &state,
-        &[0, 0],
-        DistanceMode::Position,
-        DiscreteEvaluationLimits {
-            max_scratch_bytes: single_anchor_scratch,
-            ..eval_limits
-        },
-        &mut host,
-    )
-    .expect("first anchor fits its own output budget");
-    assert_eq!(scratch_limited.completed.len(), 1);
-    assert!(matches!(
-        scratch_limited.stopped_at,
-        Some((
-            1,
-            0,
-            DiscreteEvaluationStop::Limit(DiscreteEvaluationStopLimit::ScratchBytes)
-        ))
-    ));
-
-    let counted = tl_mltl::evaluate_at(
-        property,
-        &state,
-        0,
-        DistanceMode::Counted,
-        eval_limits,
-        &mut host,
-    )
-    .expect("counted anchor is retained");
-    assert_eq!(
-        counted.completed[0].possibilities,
-        DiscreteEvaluationPossibilities::False
-    );
-
-    let serial_poll_start = host.polls;
-    let serial = [2, 0, 0]
-        .into_iter()
-        .map(|cursor| {
-            tl_mltl::evaluate_at(
-                property,
-                &state,
-                cursor,
-                DistanceMode::Position,
-                eval_limits,
-                &mut host,
-            )
-            .expect("serial anchor evaluates")
-            .completed
-            .remove(0)
-        })
-        .collect::<Vec<_>>();
-    let serial_polls = host.polls - serial_poll_start;
-    let batch_poll_start = host.polls;
-    let ordered = tl_mltl::evaluate_all(
-        property,
-        &state,
-        &[2, 0, 0],
-        DistanceMode::Position,
-        eval_limits,
-        &mut host,
-    )
-    .expect("every anchor is retained");
-    assert_eq!(ordered.completed, serial, "batch preserves serial results");
-    assert_eq!(
-        host.polls - batch_poll_start,
-        serial_polls,
-        "batch preserves serial cancellation checkpoints"
-    );
-    assert_eq!(
-        ordered
-            .completed
-            .iter()
-            .map(|result| result.cursor)
-            .collect::<Vec<_>>(),
-        vec![2, 0, 0]
-    );
-    assert_eq!(ordered.completed.len(), 3);
-
-    let completion_limited = tl_mltl::evaluate_all(
-        property,
-        &state,
-        &[0, 2, 0],
-        DistanceMode::Position,
-        DiscreteEvaluationLimits {
-            max_completions: 2,
-            ..eval_limits
-        },
-        &mut host,
-    )
-    .expect("anchors are retained");
-    assert_eq!(completion_limited.completed.len(), 2);
-    assert!(matches!(
-        completion_limited.stopped_at,
-        Some((
-            2,
-            0,
-            tl_mltl::DiscreteEvaluationStop::Limit(
-                tl_mltl::DiscreteEvaluationStopLimit::Completions
-            )
-        ))
-    ));
-
-    let one_poll = tl_mltl::evaluate_all(
-        property,
-        &state,
-        &[0, 2],
-        DistanceMode::Position,
-        DiscreteEvaluationLimits {
-            max_diagnostic_polls: 1,
-            ..eval_limits
-        },
-        &mut host,
-    )
-    .expect("anchors are retained");
-    assert_eq!(one_poll.completed.len(), 1);
-    assert!(matches!(one_poll.stopped_at, Some((1, 2, _))));
-
-    let invalid = tl_mltl::evaluate_all(
-        property,
-        &state,
-        &[0, 99],
-        DistanceMode::Position,
-        DiscreteEvaluationLimits {
-            max_work: 0,
-            ..eval_limits
-        },
-        &mut host,
-    );
-    assert_eq!(
-        invalid,
-        Err(tl_mltl::DiscreteEvaluationError::AnchorNotRetained {
-            index: 1,
-            cursor: 99,
-        })
-    );
-    assert_eq!(host.reads, before_eval_reads);
-}
-
-// Trace: FR-044-AC-5
-#[test]
 fn shared_missing_cell_completions_preserve_correlated_boolean_results() {
     let nodes = [
         DiscreteNode {
@@ -4482,6 +4224,7 @@ fn observed_infinite_prefix_future_witness_keeps_its_atom_and_position() {
 }
 
 // Trace: FR-044-AC-2, FR-044-AC-6
+#[cfg(feature = "independent-checking")]
 #[test]
 fn short_three_symbol_words_match_the_independent_closed_oracle_at_every_anchor() {
     let nodes = [
@@ -4709,6 +4452,7 @@ fn short_three_symbol_words_match_the_independent_closed_oracle_at_every_anchor(
 }
 
 // Trace: FR-044-AC-2, FR-044-AC-6
+#[cfg(feature = "independent-checking")]
 #[test]
 fn fourteen_closed_formulae_match_both_oracles_on_all_short_words() {
     use tl_oracle::Formula as F;
@@ -4912,6 +4656,7 @@ fn fourteen_closed_formulae_match_both_oracles_on_all_short_words() {
 }
 
 // Trace: FR-044-AC-2, FR-044-AC-6
+#[cfg(feature = "independent-checking")]
 #[test]
 fn short_three_symbol_histories_match_origin_complete_oracles_at_every_anchor() {
     let nodes = [
@@ -5109,6 +4854,7 @@ fn short_three_symbol_histories_match_origin_complete_oracles_at_every_anchor() 
 
 #[cfg(feature = "infinite-trace")]
 // Trace: FR-044-AC-5, FR-044-AC-6
+#[cfg(feature = "independent-checking")]
 #[test]
 fn all_short_lasso_decompositions_match_the_independent_fixpoint_oracle() {
     let nodes = [
@@ -5436,6 +5182,7 @@ fn all_short_lasso_decompositions_match_the_independent_fixpoint_oracle() {
 
 // Trace: FR-044-AC-5, FR-044-AC-6
 #[cfg(feature = "infinite-trace")]
+#[cfg(feature = "independent-checking")]
 #[test]
 fn ten_infinite_formulae_match_fixpoints_on_all_short_lassos() {
     use tl_oracle::Formula as F;

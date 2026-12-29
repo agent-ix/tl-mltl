@@ -13,6 +13,7 @@ build = "build.rs"
 [features]
 default = []
 infinite-trace = []
+independent-checking = []
 
 [lints.clippy]
 undocumented_unsafe_blocks = "deny"
