@@ -270,6 +270,7 @@ fn evaluate_all_internal<H: ExecutionHost>(
         property,
         state,
         &state_rows,
+        fairness_roots,
         distance,
         limits.max_scratch_bytes,
     )?;
@@ -290,7 +291,7 @@ fn evaluate_all_internal<H: ExecutionHost>(
     }
     let nodes = property.plan.graph.nodes();
     let slots = property.plan.graph.atom_slots();
-    let used_slots = reachable_slots(property, fairness_roots)?;
+    let (used_slots, has_past_operator) = reachable_slots(property, fairness_roots)?;
     if !fairness_roots.is_empty()
         && used_slots.iter().any(|slot| {
             !property
@@ -301,6 +302,13 @@ fn evaluate_all_internal<H: ExecutionHost>(
         })
     {
         return Err(DiscreteEvaluationError::FairnessInputsNotRead);
+    }
+    let mut required_past = property.plan.summary.past_reach;
+    for root in fairness_roots {
+        if let TemporalReach::Finite(required) = required_past {
+            required_past =
+                TemporalReach::Finite(required.max(maximum_past_offset(property, *root)?));
+        }
     }
     let mut unknowns = Vec::new();
     let mut unknown_indices = BTreeMap::new();
@@ -458,6 +466,35 @@ fn evaluate_all_internal<H: ExecutionHost>(
         }
     };
     let _reservation = reservation;
+    let setup_work = u64::try_from(nodes.len())
+        .ok()
+        .and_then(|nodes| {
+            let rows = if distance == DistanceMode::Counted {
+                u64::try_from(state_rows.len()).ok()?
+            } else {
+                0
+            };
+            nodes.checked_add(rows)
+        })
+        .ok_or(DiscreteEvaluationError::CountOverflow)?;
+    if setup_work > limits.max_work {
+        return Ok(DiscreteEvaluationBatch {
+            completed,
+            stopped_at: Some((
+                0,
+                cursors[0],
+                DiscreteEvaluationStop::Limit(DiscreteEvaluationStopLimit::Work),
+            )),
+        });
+    }
+    if setup_work > 0 {
+        if let Err(host_stop) = host.charge_work(setup_work) {
+            return Ok(DiscreteEvaluationBatch {
+                completed,
+                stopped_at: Some((0, cursors[0], DiscreteEvaluationStop::Host(host_stop))),
+            });
+        }
+    }
     let counted_prefix = if distance == DistanceMode::Counted {
         let mut prefix = Vec::new();
         prefix
@@ -512,29 +549,7 @@ fn evaluate_all_internal<H: ExecutionHost>(
         values.resize_with(nodes.len() * rows.rows.len(), || None);
         memos.push(values);
     }
-    let mut work = if distance == DistanceMode::Counted {
-        u64::try_from(state_rows.len()).map_err(|_| DiscreteEvaluationError::CountOverflow)?
-    } else {
-        0
-    };
-    if work > limits.max_work {
-        return Ok(DiscreteEvaluationBatch {
-            completed,
-            stopped_at: Some((
-                0,
-                cursors[0],
-                DiscreteEvaluationStop::Limit(DiscreteEvaluationStopLimit::Work),
-            )),
-        });
-    }
-    if work > 0 {
-        if let Err(host_stop) = host.charge_work(work) {
-            return Ok(DiscreteEvaluationBatch {
-                completed,
-                stopped_at: Some((0, cursors[0], DiscreteEvaluationStop::Host(host_stop))),
-            });
-        }
-    }
+    let mut work = setup_work;
     let mut completion_work = 0_u64;
     let mut retained_support_bytes = 0_u64;
     for (anchor_index, (&cursor, &anchor_row)) in cursors.iter().zip(&anchors).enumerate() {
@@ -543,30 +558,26 @@ fn evaluate_all_internal<H: ExecutionHost>(
             DistanceMode::Position => u64::try_from(retained_anchor).unwrap_or(u64::MAX),
             DistanceMode::Counted => *counted_prefix
                 .as_ref()
-                .and_then(|prefix| prefix.get(retained_anchor))
+                .and_then(|prefix| prefix.get(retained_anchor.saturating_add(1)))
                 .ok_or(DiscreteEvaluationError::CountOverflow)?,
         };
-        let has_past_operator = nodes.iter().any(|node| {
-            matches!(
-                node.kind,
-                DiscreteNodeKind::Once { .. }
-                    | DiscreteNodeKind::Historically { .. }
-                    | DiscreteNodeKind::StrongPrevious { .. }
-                    | DiscreteNodeKind::Since { .. }
-                    | DiscreteNodeKind::Triggered { .. }
-            )
-        });
         let history_missing = has_past_operator
             && state_rows
                 .first()
                 .is_some_and(|(_, first)| first.position > state.stream.origin)
-            && match property.plan.summary.past_reach {
+            && match required_past {
                 // Keep one extra counted position before the requested reach:
                 // an evicted row can tie the oldest retained row when uncounted
                 // edges precede it, and traversal order distinguishes those rows.
                 TemporalReach::Finite(required) => match distance {
                     DistanceMode::Position => available_past < required,
-                    DistanceMode::Counted => available_past <= required,
+                    DistanceMode::Counted => {
+                        available_past < required
+                            || (available_past == required
+                                && !state_rows
+                                    .first()
+                                    .is_some_and(|(_, first)| first.counted_edge))
+                    }
                 },
                 TemporalReach::Unbounded => true,
             };
@@ -871,7 +882,7 @@ fn evaluate_all_internal<H: ExecutionHost>(
 fn reachable_slots(
     property: PreparedProperty<'_, '_>,
     extra_roots: &[u64],
-) -> Result<BTreeSet<usize>, DiscreteEvaluationError> {
+) -> Result<(BTreeSet<usize>, bool), DiscreteEvaluationError> {
     let nodes = property.plan.graph.nodes();
     let mut pending = Vec::new();
     pending
@@ -886,6 +897,7 @@ fn reachable_slots(
     pending.extend(extra_roots.iter().copied());
     let mut visited = BTreeSet::new();
     let mut slots = BTreeSet::new();
+    let mut has_past_operator = false;
     while let Some(node_index) = pending.pop() {
         if !visited.insert(node_index) {
             continue;
@@ -895,6 +907,14 @@ fn reachable_slots(
         let node = nodes
             .get(index)
             .ok_or(DiscreteEvaluationError::CountOverflow)?;
+        has_past_operator |= matches!(
+            node.kind,
+            DiscreteNodeKind::Once { .. }
+                | DiscreteNodeKind::Historically { .. }
+                | DiscreteNodeKind::StrongPrevious { .. }
+                | DiscreteNodeKind::Since { .. }
+                | DiscreteNodeKind::Triggered { .. }
+        );
         match node.kind {
             DiscreteNodeKind::False | DiscreteNodeKind::True => {}
             DiscreteNodeKind::Atom { slot } => {
@@ -921,7 +941,7 @@ fn reachable_slots(
             }
         }
     }
-    Ok(slots)
+    Ok((slots, has_past_operator))
 }
 
 struct EvaluationRows {
@@ -955,17 +975,21 @@ fn state_rows(
 
 fn minimum_future_offset(
     property: PreparedProperty<'_, '_>,
+    root: u64,
 ) -> Result<u64, DiscreteEvaluationError> {
-    required_temporal_offset(property, true)
+    required_temporal_offset(property, root, true)
 }
 
-#[cfg(feature = "infinite-trace")]
-fn maximum_past_offset(property: PreparedProperty<'_, '_>) -> Result<u64, DiscreteEvaluationError> {
-    required_temporal_offset(property, false)
+fn maximum_past_offset(
+    property: PreparedProperty<'_, '_>,
+    root: u64,
+) -> Result<u64, DiscreteEvaluationError> {
+    required_temporal_offset(property, root, false)
 }
 
 fn required_temporal_offset(
     property: PreparedProperty<'_, '_>,
+    root: u64,
     future: bool,
 ) -> Result<u64, DiscreteEvaluationError> {
     let nodes = property.plan.graph.nodes();
@@ -978,8 +1002,7 @@ fn required_temporal_offset(
     pending
         .try_reserve_exact(nodes.len())
         .map_err(|_| DiscreteEvaluationError::Allocation)?;
-    let root =
-        usize::try_from(property.root()).map_err(|_| DiscreteEvaluationError::CountOverflow)?;
+    let root = usize::try_from(root).map_err(|_| DiscreteEvaluationError::CountOverflow)?;
     pending.push((root, false));
     while let Some((node_index, leaving)) = pending.pop() {
         if values.get(node_index).is_some_and(Option::is_some) {
@@ -1072,6 +1095,7 @@ fn evaluation_rows(
     property: PreparedProperty<'_, '_>,
     state: &ExecutionState<'_, '_>,
     state_rows: &[(usize, CarriedPosition)],
+    fairness_roots: &[u64],
     distance: DistanceMode,
     max_scratch_bytes: u64,
 ) -> Result<EvaluationRows, DiscreteEvaluationError> {
@@ -1087,7 +1111,7 @@ fn evaluation_rows(
             cursor: 0,
         },
     )?;
-    let past = match property.plan.summary.past_reach {
+    let mut past = match property.plan.summary.past_reach {
         TemporalReach::Finite(value) if first.position == state.stream.origin => value,
         TemporalReach::Finite(_) => 0,
         TemporalReach::Unbounded
@@ -1097,11 +1121,17 @@ fn evaluation_rows(
         }
         TemporalReach::Unbounded => return Err(DiscreteEvaluationError::UnboundedPastReach),
     };
+    for root in fairness_roots {
+        past = past.max(maximum_past_offset(property, *root)?);
+    }
     let is_open = matches!(
         state.stream.extent,
         tl_syntax::formula::discrete::DiscreteExtent::Open { .. }
     );
-    let future_floor = minimum_future_offset(property)?;
+    let mut future_floor = minimum_future_offset(property, property.root())?;
+    for root in fairness_roots {
+        future_floor = future_floor.max(minimum_future_offset(property, *root)?);
+    }
     let future = match property.plan.summary.lookahead {
         TemporalReach::Finite(value) => value.max(future_floor),
         TemporalReach::Unbounded => {
@@ -1162,10 +1192,7 @@ fn evaluation_rows(
         loop_rows.extend((cycle_start..=closure_index).map(|index| state_rows[index]));
         let loop_length =
             u64::try_from(loop_rows.len()).map_err(|_| DiscreteEvaluationError::CountOverflow)?;
-        let past_margin = match property.plan.summary.past_reach {
-            TemporalReach::Finite(value) => value,
-            TemporalReach::Unbounded => maximum_past_offset(property)?,
-        };
+        let past_margin = past;
         let counted_progress = loop_rows
             .iter()
             .filter(|(_, metadata)| metadata.counted_edge)
@@ -1191,6 +1218,9 @@ fn evaluation_rows(
                         .checked_add(counted_progress - 1)
                         .ok_or(DiscreteEvaluationError::CountOverflow)?
                         / counted_progress;
+                    let cycles = cycles
+                        .checked_add(1)
+                        .ok_or(DiscreteEvaluationError::CountOverflow)?;
                     cycles
                         .checked_mul(loop_length)
                         .ok_or(DiscreteEvaluationError::CountOverflow)?

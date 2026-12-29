@@ -2527,7 +2527,7 @@ fn counted_lasso_does_not_invent_progress_on_a_zero_count_cycle() {
 #[cfg(feature = "infinite-trace")]
 // Trace: FR-044-AC-5, TC-198
 #[test]
-fn zero_count_lasso_keeps_transient_past_visits_until_recurrence() {
+fn counted_lasso_keeps_tied_past_visits_until_recurrence() {
     let nodes = [
         DiscreteNode {
             occurrence_index: 0,
@@ -2599,7 +2599,7 @@ fn zero_count_lasso_keeps_transient_past_visits_until_recurrence() {
                     cursor: position,
                     position,
                     progressed: true,
-                    counted_edge: false,
+                    counted_edge: position == 9,
                     active: true,
                     closes_loop: false,
                     loop_start: None,
