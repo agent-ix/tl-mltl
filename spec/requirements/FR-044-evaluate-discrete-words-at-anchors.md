@@ -276,6 +276,14 @@ existential candidate reducer and SHALL NOT remove the debit or limit
 check for the full common completion domain. End extension SHALL use
 semantic false and SHALL NOT fabricate observations or evidence.
 
+The prepared property SHALL lower this class to a versioned residual
+program that borrows the original prepared plan and carries the ordered
+atom slot and inclusive positional bounds of the existential reduction.
+The same program MAY be used for multiple original bindings. Starting
+the program SHALL use the same carried execution, continuation and
+reducer as the direct residual entry point. An unsupported property
+SHALL expose no executable residual program.
+
 Close evaluates the complete finite binding using the retained
 continuation, even if its origin row is no longer stored. The logical
 evaluation limits SHALL check the same materialization, completion,
@@ -305,7 +313,7 @@ residual checkpoint codec.
 | FR-044-AC-10 | Preparation and multi-anchor evaluation reuse caller-owned plan and equivalence identities, charge structural comparison/read/evaluation/materialization at canonical semantic checkpoints, and compare TL with current FSL on the same supported semantics and outputs, including cold preparation. Diagnostic polls, direct evaluation work, completion enumeration, and any FSL FR-523 named usage are reported in their own units; explored model-state and reached automaton-state counts remain with their owner. Measurements report cold/warm scaling across every named dimension without per-anchor full-formula rescans or repeated observation decoding; each reported regression has a phase cause and disposition before promotion. | performance-benchmarking |
 | FR-044-AC-11 | FR-327-corresponding finite evaluation executes every required atom callback at each observed position in FR-043 prepared clause order until the FR-327 stop rule, even if all results are ordinary Booleans and a Boolean shortcut already decides the formula. Undefined/refused precedence is preserved, no shortcut skips a required potentially decisive non-value read, and synthetic pre-origin/post-end positions invoke no callback. | unit-testing |
 | FR-044-AC-12 | Evaluate the same originally open one-row state before closure, after an explicit close at that row, and after undoing the close. A formula requiring a true next-position atom remains pending in both open cases and is false in the closed case. Evaluation of the closed state preserves the original property and performs no observation read. | unit-testing |
-| FR-044-AC-13 | For origin-activated positional `Future[1,2] p` on an admitted finite-profile word, close a one-row residual and a sufficiently retained original evaluator after the same inputs. The residual preserves the evicted anchor, ordered support, first reason and decisive key, without an observation callback during close. Completion and support work limits one short reproduce the original first stop. A stale cursor, cancellation, work refusal, or open boundary keeps its original disposition when evidence is full. One-short evidence or undo storage, or denial of the undo reservation after funding the displaced row, refuses before any atom read or append commit. A denied close undo reservation installs no closure. Undo and retry reproduce the same carry and result. | unit-testing |
+| FR-044-AC-13 | For origin-activated positional `Future[1,2] p` on an admitted finite-profile word, the original prepared property emits the versioned existential-position program with the original atom and bounds. A property outside the class emits no residual program. Start from the program, then close a one-row residual and a sufficiently retained original evaluator after the same inputs. The residual preserves the evicted anchor, ordered support, first reason and decisive key, without an observation callback during close. Completion and support work limits one short reproduce the original first stop. A stale cursor, cancellation, work refusal, or open boundary keeps its original disposition when evidence is full. One-short evidence or undo storage, or denial of the undo reservation after funding the displaced row, refuses before any atom read or append commit. A denied close undo reservation installs no closure. Undo and retry reproduce the same carry and result. | unit-testing |
 
 ## Dependencies
 
