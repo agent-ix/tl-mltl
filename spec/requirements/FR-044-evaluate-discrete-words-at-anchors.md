@@ -58,9 +58,11 @@ interpretation of predicates, captures, clocks, and activation identity.
 - The binding's admitted word kind, end mode, origin or history cutoff, count
   mask, activation selection, keyed atom cells, progress, and optional lasso.
 - The caller's work, cancellation, and scratch-reservation limits.
-- Separate caller allowances for diagnostic cancellation polls, the semantic
-  model-work budget, automaton-transition budget, and completion-enumeration
-  budget. These allowances have distinct units and are not interchangeable.
+- Separate caller allowances for diagnostic cancellation polls, direct
+  word-evaluation work, and completion enumeration. These allowances have
+  distinct units and are not interchangeable. Explored model-state and reached
+  automaton-state limits belong to their model-checking owner, not this direct
+  evaluator contract.
 
 The evaluator SHALL use only the position, atom, identity, and stop semantics
 admitted by the selected profile. It SHALL NOT infer additional positions from
@@ -84,6 +86,15 @@ attribution; it is never coerced to false or to a conclusive result.
   `evaluate_at` calls would return for the same ordered anchors, binding,
   admitted inputs, and one shared work/cancellation allowance. The allowance
   is cumulative across the batch and is never reset at an anchor boundary.
+  The parity baseline prepares the FR-043 plan once and gives both paths the
+  same prepared-plan generation, initial cache state, and batch-local memo
+  lifetime/keying; serial dispatch differs only in calling `evaluate_at` once
+  per anchor. Both paths execute the same canonical work checkpoints in the
+  same order, charge each checkpoint before cache lookup or reused work, and
+  use the same cancellation-poll sequence. A cache hit may avoid computation
+  but SHALL NOT suppress, reorder, or change the charge at that checkpoint.
+  Separate `evaluate_at` calls with fresh preparation or fresh memo state are
+  not the stop-parity baseline.
   Every requested anchor occurrence, including a repeated anchor, has one
   result in caller order; an empty sequence yields no results and no atom
   reads. Before evaluating any anchor, the evaluator SHALL validate the whole
@@ -155,13 +166,15 @@ attribution; it is never coerced to false or to a conclusive result.
   requirement adds no timestamped or dense-time interpretation.
 
 - For an execution using FR-327 finite-clause semantics, atom reads at each
-  eligible observed position follow the prepared atom order from FR-043.
-  Boolean simplification or a fast true/false shortcut SHALL NOT skip an atom
-  read whose `Undefined` or refused result has precedence under FR-327. The
-  selected profile's non-value ordering remains authoritative; FR-044 does not
-  impose FR-327's ordering on a profile that does not admit it. A synthetic
-  pre-origin or post-end position supplied by the selected profile performs no
-  host atom callback, as required by FR-043/FR-327.
+  eligible observed position execute the complete required atom-read sequence
+  in the FR-043 prepared order, stopping only at the FR-327 contract's typed
+  stop rule. Ordinary Boolean results do not short-circuit this sequence, even
+  when a Boolean shortcut already determines the formula value. `Undefined`
+  and refused results retain FR-327's non-value precedence and stop rule; a
+  shortcut SHALL NOT skip a required read that can determine that precedence.
+  FR-044 does not impose FR-327's ordering on a profile that does not admit it.
+  A synthetic pre-origin or post-end position supplied by the selected
+  profile performs no host atom callback, as required by FR-043/FR-327.
 
 ### Partial cells, lasso completion, and fairness
 
@@ -205,15 +218,16 @@ attribution; it is never coerced to false or to a conclusive result.
   fairness, activation, or product state.
 - Scratch reservation, cancellation polling, and work charging SHALL occur at
   the existing semantic boundaries before the corresponding allocation or
-  operation. Diagnostic cancellation polls are reported separately from work
-  and are not FR-523 units. Structural comparison, atom decoding, subformula
-  evaluation, and result/support materialization SHALL be charged when
-  performed. The semantic model-work, automaton-transition, and completion-
-  enumeration budgets have separate counters and independently bindable limits;
-  where an execution also reports FR-523 usage, each named FR-523 counter is
-  separately charged under that contract. No counter is inferred from or
-  substituted for another. A refused operation commits no semantic count,
-  denied charge, or partial result beyond an already completed batch prefix.
+  operation. Diagnostic cancellation polls, direct word-evaluation work, and
+  completion-enumeration charges are distinct quantities. Where an execution
+  reports FSL FR-523 usage, its named counters retain their FR-523 meanings and
+  are reported separately; FR-044 does not derive one quantity from another.
+  Explored model-state and reached automaton-state budgets remain with their
+  model-checking owner and SHALL NOT be mapped to evaluator work or completion
+  units. Structural comparison, atom decoding, subformula evaluation, and
+  result/support materialization SHALL be charged at their canonical work
+  checkpoints. A refused operation commits no semantic count, denied charge,
+  or partial result beyond an already completed batch prefix.
 - Performance evidence SHALL report cold preparation separately from warm
   evaluation and vary word length, formula DAG size, repeated subformula
   count, ambiguous-cell count, and requested anchor count. It SHALL report
@@ -225,16 +239,17 @@ attribution; it is never coerced to false or to a conclusive result.
 
 | ID | Criteria | Verification |
 |---|---|---|
-| FR-044-AC-1 | For every admitted graph, binding, and ordered anchor sequence, `evaluate_all` matches serial `evaluate_at` execution with the same shared work and cancellation allowance, preserving completed-prefix results, exact stop anchor, empty/repeated sequences, and caller order. Whole-sequence anchor prevalidation refuses the first invalid anchor before any atom read or partial result, including an invalid interior anchor after an earlier would-stop anchor. | property-based-testing |
+| FR-044-AC-1 | For every admitted graph, binding, and ordered anchor sequence, `evaluate_all` matches the serial `evaluate_at` parity baseline with one FR-043 preparation, the same initial and batch-local memo/cache state, identical semantic cache keys and lifetime, canonical work checkpoints charged before lookup/reuse, and the same cancellation-poll sequence. It preserves completed-prefix results, exact stop anchor, empty/repeated sequences, and caller order. Whole-sequence anchor prevalidation refuses the first invalid anchor before any atom read or partial result, including an invalid interior anchor after an earlier would-stop anchor. | property-based-testing |
 | FR-044-AC-2 | Boolean, F/G/U/R/O/H/Y/S/T and derived W/M agree with independent definitions for nesting in either direction, inclusive endpoints, nonzero guards, origin, and history cutoff; Y at origin agrees with FR-042, and U/S left guards never read below their lower bound. Distinct positions tied at counted distance use traversal order for guard checking and first-witness selection; U/S and dual R/T vectors cover the tie. | property-based-testing |
-| FR-044-AC-3 | Closed and open event/sample words preserve closure, unknown future, silent positions, event progress, origin/each activation, and first-failure ordering; `G[1,1]p` on one row with `p=false` is false under closed false extension, pending on the same open prefix, and true only on an already-admitted true-stutter lasso. An observed `F p` witness in an infinite prefix retains its evaluator truth and identifies its witness position and atom without producing a settled liveness proof. | property-based-testing |
+| FR-044-AC-3 | Closed and open event/sample words preserve closure, unknown future, silent positions, event progress, origin/each activation, and first-failure ordering; with one stored row and `p=true` in every mode, `G[1,1]p` is false under closed false extension, pending on the same open prefix, and true only on an already-admitted true-stutter lasso. An observed `F p` witness in an infinite prefix retains its evaluator truth and identifies its witness position and atom without producing a settled liveness proof. | property-based-testing |
 | FR-044-AC-4 | For every admitted word and anchor, the positional/count-distance invariant is agreement with independent edge-distance semantics, including an uncounted witness, zero-count loop, counted loop, and counted lasso-closing edge. | property-based-testing |
 | FR-044-AC-5 | For every admitted prefix, lasso, partial valuation, and fairness set, the evaluation invariant is preservation of the selected profile and FR-033 settlement boundary, independent past fixed point, common cell completions including correlated `p or not p`, and FR-032 fairness without vacuous settlement. | property-based-testing |
 | FR-044-AC-6 | Production `evaluate_at` and `evaluate_all` each agree with both independent native and development-only oracles over all 120 nonempty three-symbol words through length four and 102 stem/loop decompositions through length three for truth/possibilities, reason, support, activation, decisive atom, and first failure. Hand-calculated vectors do not use constructors under test; `evaluate_closed_trace_v1` and `evaluate_origin_complete` replace the legacy clipping routine; clipping and zero-guard mutations are detected. | property-based-testing |
 | FR-044-AC-7 | In the two `mltl_differential.rs` integration suites, TC-2604 and TC-3024 preserve the existing supported cases and mixed-direction export refusal under FR-932. | integration-testing |
 | FR-044-AC-8 | Existing finite, prefix, past, and infinite entry points preserve their prior profile, result, and refusal contracts as adapters to the shared evaluation semantics. | integration-testing |
-| FR-044-AC-9 | FR-327-corresponding finite evaluation follows FR-043 prepared atom read order, preserves the selected non-value precedence despite fast Boolean shortcuts, and invokes no callback for synthetic pre-origin/post-end positions. A Boolean shortcut around an otherwise `Undefined` atom cannot change the specified result. | unit-testing |
-| FR-044-AC-10 | Preparation and multi-anchor evaluation reuse caller-owned plan and equivalence identities, charge structural comparison/read/evaluation/materialization at semantic boundaries, and compare TL with current FSL on the same supported semantics and outputs, including cold preparation. Diagnostic polls, FR-523 counters, semantic model work, automaton transitions, and completion enumeration are reported separately; binding each limit independently stops before its denied operation and retains the completed batch prefix. Measurements report cold/warm scaling across every named dimension without per-anchor full-formula rescans or repeated observation decoding; each reported regression has a phase cause and disposition before promotion. | performance-benchmarking |
+| FR-044-AC-9 | An out-of-domain anchor in any batch slot returns the declared typed batch refusal for the first invalid anchor before any atom read or partial result, including an invalid interior anchor when an earlier anchor would otherwise stop. | unit-testing |
+| FR-044-AC-10 | Preparation and multi-anchor evaluation reuse caller-owned plan and equivalence identities, charge structural comparison/read/evaluation/materialization at canonical semantic checkpoints, and compare TL with current FSL on the same supported semantics and outputs, including cold preparation. Diagnostic polls, direct evaluation work, completion enumeration, and any FSL FR-523 named usage are reported in their own units; explored model-state and reached automaton-state counts remain with their owner. Measurements report cold/warm scaling across every named dimension without per-anchor full-formula rescans or repeated observation decoding; each reported regression has a phase cause and disposition before promotion. | performance-benchmarking |
+| FR-044-AC-11 | FR-327-corresponding finite evaluation executes every required atom callback at each observed position in FR-043 prepared clause order until the FR-327 stop rule, even if all results are ordinary Booleans and a Boolean shortcut already decides the formula. Undefined/refused precedence is preserved, no shortcut skips a required potentially decisive non-value read, and synthetic pre-origin/post-end positions invoke no callback. | unit-testing |
 
 ## Dependencies
 
