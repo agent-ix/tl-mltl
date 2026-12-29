@@ -554,6 +554,11 @@ fn evaluate_all_internal<H: ExecutionHost>(
     let mut completion_work = 0_u64;
     let mut retained_support_bytes = 0_u64;
     for (anchor_index, (&cursor, &anchor_row)) in cursors.iter().zip(&anchors).enumerate() {
+        if anchor_index > 0 {
+            for memo in &mut memos {
+                memo.fill(None);
+            }
+        }
         let next_setup_work = work
             .checked_add(setup_work)
             .ok_or(DiscreteEvaluationError::CountOverflow)?;
