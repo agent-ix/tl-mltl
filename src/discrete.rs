@@ -143,6 +143,8 @@ pub enum PreparationError {
     StorageReservationTooSmall { requested: u64, granted: u64 },
     /// The graph has no root row.
     EmptyGraph,
+    /// An explicitly prepared auxiliary root is outside the graph.
+    RootNotInGraph { root: u64 },
     /// Past history is unbounded and cannot fit a finite carry window.
     UnboundedPastReach,
 }
@@ -253,6 +255,21 @@ impl<'a> PreparedPlan<'a> {
         limits: PreparationLimits,
         host: &mut H,
     ) -> Result<Self, PlanPreparationError<H::Payload>> {
+        Self::prepare_with_roots(input, registry, &[], limits, host)
+    }
+
+    /// Prepares the property root and additional roots in one shared atom-read plan.
+    ///
+    /// Auxiliary roots are used for fairness premises and other obligations that
+    /// must observe the same carried word as the property. Their atoms are read
+    /// once, in the same deterministic graph order, during each execution step.
+    pub fn prepare_with_roots<H: ExecutionHost>(
+        input: DiscreteGraphInput<'a>,
+        registry: ExecutionRegistryIdentity,
+        roots: &[u64],
+        limits: PreparationLimits,
+        host: &mut H,
+    ) -> Result<Self, PlanPreparationError<H::Payload>> {
         host.poll_cancel().map_err(PlanPreparationError::Host)?;
         let node_count = u64::try_from(input.nodes.len())
             .map_err(|_| PlanPreparationError::Invalid(PreparationError::CountOverflow))?;
@@ -280,9 +297,12 @@ impl<'a> PreparedPlan<'a> {
         // Four full-node scans run, reachability and reach-fold each inspect
         // at most two operands per row, and the atom-slot seen table is
         // initialized once.
+        let root_count = u64::try_from(roots.len())
+            .map_err(|_| PlanPreparationError::Invalid(PreparationError::CountOverflow))?;
         let preparation_work = node_count
             .checked_mul(8)
             .and_then(|work| work.checked_add(slot_count))
+            .and_then(|work| work.checked_add(root_count))
             .ok_or(PlanPreparationError::Invalid(
                 PreparationError::CountOverflow,
             ))?;
@@ -370,6 +390,14 @@ impl<'a> PreparedPlan<'a> {
         let root = usize::try_from(graph.root())
             .map_err(|_| PlanPreparationError::Invalid(PreparationError::CountOverflow))?;
         reachable[root] = true;
+        for root in roots {
+            let root_index = usize::try_from(*root)
+                .map_err(|_| PlanPreparationError::Invalid(PreparationError::CountOverflow))?;
+            let prepared = reachable.get_mut(root_index).ok_or_else(|| {
+                PlanPreparationError::Invalid(PreparationError::RootNotInGraph { root: *root })
+            })?;
+            *prepared = true;
+        }
         for index in (0..nodes.len()).rev() {
             if !reachable[index] {
                 continue;
@@ -598,7 +626,8 @@ impl<'a> PreparedPlan<'a> {
         self.summary
     }
 
-    /// Returns the graph-local atom-slot indices in deterministic first-use order.
+    /// Returns graph-local atom slots in deterministic first-use order across
+    /// the property root and every root supplied to [`Self::prepare_with_roots`].
     pub fn atom_read_order(&self) -> &[u64] {
         &self.read_order
     }

@@ -275,6 +275,12 @@ fn evaluate_all_internal<H: ExecutionHost>(
     let slots = property.plan.graph.atom_slots();
     let (used_slots, has_past_operator, unbounded_future_nodes, future_nodes) =
         reachable_slots(property, fairness_roots)?;
+    let open_unbounded_future = matches!(
+        state.stream.extent,
+        tl_syntax::formula::discrete::DiscreteExtent::Open { .. }
+    ) && !state.loop_closed
+        && property.plan.graph.profile() == DiscreteProfile::InfiniteTraceV1
+        && matches!(property.plan.summary.lookahead, TemporalReach::Unbounded);
     if !fairness_roots.is_empty()
         && used_slots.iter().any(|slot| {
             !property
@@ -285,6 +291,35 @@ fn evaluate_all_internal<H: ExecutionHost>(
         })
     {
         return Err(DiscreteEvaluationError::FairnessInputsNotRead);
+    }
+    let setup_work = u64::try_from(nodes.len())
+        .ok()
+        .and_then(|nodes| {
+            let rows = if distance == DistanceMode::Counted {
+                u64::try_from(state_rows.len()).ok()?
+            } else {
+                0
+            };
+            nodes.checked_add(rows)
+        })
+        .ok_or(DiscreteEvaluationError::CountOverflow)?;
+    if setup_work > limits.max_work {
+        return Ok(DiscreteEvaluationBatch {
+            completed: Vec::new(),
+            stopped_at: Some((
+                0,
+                cursors[0],
+                DiscreteEvaluationStop::Limit(DiscreteEvaluationStopLimit::Work),
+            )),
+        });
+    }
+    if setup_work > 0 {
+        if let Err(host_stop) = host.charge_work(setup_work) {
+            return Ok(DiscreteEvaluationBatch {
+                completed: Vec::new(),
+                stopped_at: Some((0, cursors[0], DiscreteEvaluationStop::Host(host_stop))),
+            });
+        }
     }
     let rows = evaluation_rows(
         property,
@@ -472,35 +507,6 @@ fn evaluate_all_internal<H: ExecutionHost>(
         }
     };
     let _reservation = reservation;
-    let setup_work = u64::try_from(nodes.len())
-        .ok()
-        .and_then(|nodes| {
-            let rows = if distance == DistanceMode::Counted {
-                u64::try_from(state_rows.len()).ok()?
-            } else {
-                0
-            };
-            nodes.checked_add(rows)
-        })
-        .ok_or(DiscreteEvaluationError::CountOverflow)?;
-    if setup_work > limits.max_work {
-        return Ok(DiscreteEvaluationBatch {
-            completed,
-            stopped_at: Some((
-                0,
-                cursors[0],
-                DiscreteEvaluationStop::Limit(DiscreteEvaluationStopLimit::Work),
-            )),
-        });
-    }
-    if setup_work > 0 {
-        if let Err(host_stop) = host.charge_work(setup_work) {
-            return Ok(DiscreteEvaluationBatch {
-                completed,
-                stopped_at: Some((0, cursors[0], DiscreteEvaluationStop::Host(host_stop))),
-            });
-        }
-    }
     let counted_prefix = if distance == DistanceMode::Counted {
         let mut prefix = Vec::new();
         prefix
@@ -853,6 +859,11 @@ fn evaluate_all_internal<H: ExecutionHost>(
             break;
         }
         work = next_work;
+        let has_open_support = support.iter().any(|key| {
+            !state_rows
+                .iter()
+                .any(|(_, position)| position.position == key.position)
+        });
         support_keys.extend(support);
         retained_support_bytes = retained_support_bytes
             .checked_add(output_reservation.bytes())
@@ -862,6 +873,19 @@ fn evaluate_all_internal<H: ExecutionHost>(
             (true, false) => DiscreteEvaluationPossibilities::False,
             (false, true) => DiscreteEvaluationPossibilities::True,
             _ => DiscreteEvaluationPossibilities::Both,
+        };
+        let observed_witness =
+            decisive.is_some_and(|key| has_known_observed_cell(property, state, &state_rows, key));
+        let unresolved_open_future = open_unbounded_future && !observed_witness && has_open_support;
+        let possibilities = if unresolved_open_future {
+            DiscreteEvaluationPossibilities::Both
+        } else {
+            possibilities
+        };
+        let reason = if unresolved_open_future && reason.is_none() {
+            Some(DiscreteEvaluationReason::OpenBoundary)
+        } else {
+            reason
         };
         let decisive = if possibilities == DiscreteEvaluationPossibilities::Both {
             None
@@ -1241,6 +1265,42 @@ fn node_children(kind: DiscreteNodeKind) -> [Option<u64>; 2] {
         | DiscreteNodeKind::Since { left, right, .. }
         | DiscreteNodeKind::Triggered { left, right, .. } => [Some(left), Some(right)],
     }
+}
+
+fn has_known_observed_cell(
+    property: PreparedProperty<'_, '_>,
+    state: &ExecutionState<'_, '_>,
+    state_rows: &[(usize, CarriedPosition)],
+    key: AtomCellKey,
+) -> bool {
+    let Some(slot_index) = property
+        .plan
+        .graph
+        .atom_slots()
+        .iter()
+        .position(|slot| slot.identity() == key.slot)
+    else {
+        return false;
+    };
+    let Some(read_order) = property
+        .plan
+        .read_order
+        .iter()
+        .position(|slot| usize::try_from(*slot).ok() == Some(slot_index))
+    else {
+        return false;
+    };
+    state_rows.iter().any(|(storage_index, position)| {
+        if position.position != key.position {
+            return false;
+        }
+        storage_index
+            .checked_mul(state.slot_count)
+            .and_then(|base| base.checked_add(read_order))
+            .and_then(|index| state.cells.get(index))
+            .and_then(|cell| *cell)
+            .is_some_and(|cell| matches!(cell, AtomCell::Known(_)))
+    })
 }
 
 fn evaluation_rows(
