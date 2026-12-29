@@ -2134,6 +2134,100 @@ fn unbounded_future_does_not_use_a_fabricated_lasso_tail_as_a_witness() {
     );
 }
 
+#[cfg(feature = "infinite-trace")]
+// Trace: FR-044-AC-3, FR-044-AC-5
+#[test]
+fn unbounded_future_observes_lasso_past_after_its_transient() {
+    let nodes = [
+        DiscreteNode {
+            occurrence_index: 0,
+            subformula: PreparedSubformulaIdentity::new(1091),
+            kind: DiscreteNodeKind::True,
+        },
+        DiscreteNode {
+            occurrence_index: 1,
+            subformula: PreparedSubformulaIdentity::new(1092),
+            kind: DiscreteNodeKind::StrongPrevious { operand: 0 },
+        },
+        DiscreteNode {
+            occurrence_index: 2,
+            subformula: PreparedSubformulaIdentity::new(1093),
+            kind: DiscreteNodeKind::Future {
+                interval: DiscreteInterval {
+                    start: 0,
+                    end: None,
+                },
+                operand: 1,
+            },
+        },
+    ];
+    let slots = [];
+    let graph = atom_graph(
+        "mltl.infinite-trace/v1",
+        DiscreteExtent::Open { origin: 0 },
+        &nodes,
+        &slots,
+    );
+    let (plan, mut host) = prepare_plan(graph, ExecutionRegistryIdentity::new(109), limits());
+    let property = plan.property();
+    let mut state = ExecutionState::new(
+        property,
+        ExecutionBindingIdentity::new(109),
+        execution_stream(property),
+        execution_limits(2),
+        &mut host,
+    )
+    .expect("lasso word allocates");
+    state
+        .advance(
+            property,
+            AdvanceInput {
+                cursor: 0,
+                position: 0,
+                progressed: true,
+                counted_edge: true,
+                active: true,
+                closes_loop: false,
+                loop_start: None,
+            },
+            &mut host,
+        )
+        .expect("lasso stem advances");
+    state
+        .advance(
+            property,
+            AdvanceInput {
+                cursor: 1,
+                position: 0,
+                progressed: true,
+                counted_edge: true,
+                active: true,
+                closes_loop: true,
+                loop_start: Some(0),
+            },
+            &mut host,
+        )
+        .expect("lasso closes at its admitted row");
+    let outcome = tl_mltl::evaluate_at(
+        property,
+        &state,
+        0,
+        DistanceMode::Position,
+        DiscreteEvaluationLimits {
+            max_diagnostic_polls: 1,
+            max_work: 10_000,
+            max_completions: 8,
+            max_scratch_bytes: 100_000,
+        },
+        &mut host,
+    )
+    .expect("anchor is retained");
+    assert_eq!(
+        outcome.completed[0].possibilities,
+        DiscreteEvaluationPossibilities::True
+    );
+}
+
 // Trace: FR-044-AC-3
 #[test]
 fn open_cutoff_does_not_turn_a_distant_unavailable_future_into_false() {
@@ -2213,6 +2307,95 @@ fn open_cutoff_does_not_turn_a_distant_unavailable_future_into_false() {
     assert_eq!(
         outcome.completed[0].reason,
         Some(DiscreteEvaluationReason::OpenBoundary)
+    );
+}
+
+// Trace: FR-044-AC-3
+#[test]
+fn open_unbounded_future_does_not_treat_the_synthetic_tail_as_closed() {
+    let nodes = [
+        DiscreteNode {
+            occurrence_index: 0,
+            subformula: PreparedSubformulaIdentity::new(1081),
+            kind: DiscreteNodeKind::Atom { slot: 0 },
+        },
+        DiscreteNode {
+            occurrence_index: 1,
+            subformula: PreparedSubformulaIdentity::new(1082),
+            kind: DiscreteNodeKind::Globally {
+                interval: DiscreteInterval {
+                    start: 1,
+                    end: Some(1),
+                },
+                operand: 0,
+            },
+        },
+        DiscreteNode {
+            occurrence_index: 2,
+            subformula: PreparedSubformulaIdentity::new(1083),
+            kind: DiscreteNodeKind::Future {
+                interval: DiscreteInterval {
+                    start: 0,
+                    end: None,
+                },
+                operand: 1,
+            },
+        },
+    ];
+    let slots = one_slot();
+    let graph = atom_graph(
+        "mltl.online-prefix/v1",
+        DiscreteExtent::Open { origin: 0 },
+        &nodes,
+        &slots,
+    );
+    let (plan, mut host) = prepare_plan(graph, ExecutionRegistryIdentity::new(108), limits());
+    host.cell = Some(AtomCell::Known(false));
+    let property = plan.property();
+    let mut stream = execution_stream(property);
+    stream.cutoff = Some(0);
+    let mut state = ExecutionState::new(
+        property,
+        ExecutionBindingIdentity::new(108),
+        stream,
+        execution_limits(2),
+        &mut host,
+    )
+    .expect("open word allocates");
+    state
+        .advance(
+            property,
+            AdvanceInput {
+                cursor: 0,
+                position: 0,
+                progressed: true,
+                counted_edge: true,
+                active: true,
+                #[cfg(feature = "infinite-trace")]
+                closes_loop: false,
+                #[cfg(feature = "infinite-trace")]
+                loop_start: None,
+            },
+            &mut host,
+        )
+        .expect("open row advances");
+    let outcome = tl_mltl::evaluate_at(
+        property,
+        &state,
+        0,
+        DistanceMode::Position,
+        DiscreteEvaluationLimits {
+            max_diagnostic_polls: 1,
+            max_work: 10_000,
+            max_completions: 64,
+            max_scratch_bytes: 100_000,
+        },
+        &mut host,
+    )
+    .expect("anchor is retained");
+    assert_eq!(
+        outcome.completed[0].possibilities,
+        DiscreteEvaluationPossibilities::Both
     );
 }
 
@@ -2547,5 +2730,145 @@ fn counted_previous_uses_counted_distance_not_adjacent_storage_row() {
     assert_eq!(
         counted.completed[0].possibilities,
         DiscreteEvaluationPossibilities::True
+    );
+}
+
+// Trace: FR-042-AC-1, FR-044-AC-2, FR-044-AC-4
+#[test]
+fn counted_previous_at_origin_matches_once_over_the_false_extension() {
+    let slots = [];
+    let previous_nodes = [
+        DiscreteNode {
+            occurrence_index: 0,
+            subformula: PreparedSubformulaIdentity::new(1401),
+            kind: DiscreteNodeKind::True,
+        },
+        DiscreteNode {
+            occurrence_index: 1,
+            subformula: PreparedSubformulaIdentity::new(1402),
+            kind: DiscreteNodeKind::StrongPrevious { operand: 0 },
+        },
+    ];
+    let previous_graph = atom_graph(
+        "mltl.origin-complete-history/v1",
+        DiscreteExtent::Closed { last: 0 },
+        &previous_nodes,
+        &slots,
+    );
+    let (previous_plan, mut previous_host) = prepare_plan(
+        previous_graph,
+        ExecutionRegistryIdentity::new(140),
+        limits(),
+    );
+    let previous_property = previous_plan.property();
+    let mut previous_state = ExecutionState::new(
+        previous_property,
+        ExecutionBindingIdentity::new(140),
+        execution_stream(previous_property),
+        execution_limits(2),
+        &mut previous_host,
+    )
+    .expect("origin history allocates");
+    previous_state
+        .advance(
+            previous_property,
+            AdvanceInput {
+                cursor: 0,
+                position: 0,
+                progressed: true,
+                counted_edge: false,
+                active: true,
+                #[cfg(feature = "infinite-trace")]
+                closes_loop: false,
+                #[cfg(feature = "infinite-trace")]
+                loop_start: None,
+            },
+            &mut previous_host,
+        )
+        .expect("origin row advances");
+    let previous = tl_mltl::evaluate_at(
+        previous_property,
+        &previous_state,
+        0,
+        DistanceMode::Counted,
+        DiscreteEvaluationLimits {
+            max_diagnostic_polls: 1,
+            max_work: 100,
+            max_completions: 2,
+            max_scratch_bytes: 10_000,
+        },
+        &mut previous_host,
+    )
+    .expect("origin is retained");
+
+    let once_nodes = [
+        previous_nodes[0],
+        DiscreteNode {
+            occurrence_index: 1,
+            subformula: PreparedSubformulaIdentity::new(1403),
+            kind: DiscreteNodeKind::Once {
+                interval: DiscreteInterval {
+                    start: 1,
+                    end: Some(1),
+                },
+                operand: 0,
+            },
+        },
+    ];
+    let once_graph = atom_graph(
+        "mltl.origin-complete-history/v1",
+        DiscreteExtent::Closed { last: 0 },
+        &once_nodes,
+        &slots,
+    );
+    let (once_plan, mut once_host) =
+        prepare_plan(once_graph, ExecutionRegistryIdentity::new(141), limits());
+    let once_property = once_plan.property();
+    let mut once_state = ExecutionState::new(
+        once_property,
+        ExecutionBindingIdentity::new(141),
+        execution_stream(once_property),
+        execution_limits(2),
+        &mut once_host,
+    )
+    .expect("origin history allocates");
+    once_state
+        .advance(
+            once_property,
+            AdvanceInput {
+                cursor: 0,
+                position: 0,
+                progressed: true,
+                counted_edge: false,
+                active: true,
+                #[cfg(feature = "infinite-trace")]
+                closes_loop: false,
+                #[cfg(feature = "infinite-trace")]
+                loop_start: None,
+            },
+            &mut once_host,
+        )
+        .expect("origin row advances");
+    let once = tl_mltl::evaluate_at(
+        once_property,
+        &once_state,
+        0,
+        DistanceMode::Counted,
+        DiscreteEvaluationLimits {
+            max_diagnostic_polls: 1,
+            max_work: 100,
+            max_completions: 2,
+            max_scratch_bytes: 10_000,
+        },
+        &mut once_host,
+    )
+    .expect("origin is retained");
+    assert_eq!(
+        previous.completed[0].possibilities,
+        DiscreteEvaluationPossibilities::True
+    );
+    assert_eq!(
+        once.completed[0].possibilities,
+        previous.completed[0].possibilities
     );
 }

@@ -440,6 +440,7 @@ pub fn evaluate_all<H: ExecutionHost>(
                 state,
                 &rows.rows,
                 rows.cycle,
+                rows.open_limit,
                 anchor_row,
                 distance,
                 completion as u64,
@@ -565,7 +566,15 @@ fn reachable_slots(
 struct EvaluationRows {
     rows: Vec<EvaluationRow>,
     prepend: u64,
-    cycle: Option<(usize, usize)>,
+    cycle: Option<CycleRange>,
+    open_limit: Option<usize>,
+}
+
+#[derive(Clone, Copy)]
+struct CycleRange {
+    start: usize,
+    length: usize,
+    settle_rows: usize,
 }
 
 fn state_rows(
@@ -634,15 +643,15 @@ fn minimum_future_offset(
                     .ok_or(DiscreteEvaluationError::CountOverflow)?,
             );
         }
-        let interval_start = match node.kind {
+        let interval_extent = match node.kind {
             DiscreteNodeKind::Future { interval, .. }
             | DiscreteNodeKind::Globally { interval, .. }
             | DiscreteNodeKind::Until { interval, .. }
-            | DiscreteNodeKind::Release { interval, .. } => interval.start,
+            | DiscreteNodeKind::Release { interval, .. } => interval.end.unwrap_or(interval.start),
             _ => 0,
         };
         let offset = offset
-            .checked_add(interval_start)
+            .checked_add(interval_extent)
             .ok_or(DiscreteEvaluationError::CountOverflow)?;
         *values
             .get_mut(node_index)
@@ -794,7 +803,11 @@ fn evaluation_rows(
     }
     let past_usize = usize::try_from(past).map_err(|_| DiscreteEvaluationError::CountOverflow)?;
     #[cfg(feature = "infinite-trace")]
-    let cycle = cycle_start_state_index.map(|index| (past_usize + index, loop_rows.len()));
+    let cycle = cycle_start_state_index.map(|index| CycleRange {
+        start: past_usize + index,
+        length: loop_rows.len(),
+        settle_rows: property.plan.graph.nodes().len(),
+    });
     #[cfg(not(feature = "infinite-trace"))]
     let cycle = None;
     let state_len = state_rows.len();
@@ -804,6 +817,11 @@ fn evaluation_rows(
         .checked_add(state_len)
         .and_then(|count| count.checked_add(future_usize))
         .ok_or(DiscreteEvaluationError::CountOverflow)?;
+    let open_limit = if is_open && cycle.is_none() {
+        Some(row_count.saturating_sub(property.plan.graph.nodes().len()))
+    } else {
+        None
+    };
     let estimated = row_count
         .checked_mul(size_of::<EvaluationRow>())
         .and_then(|bytes| {
@@ -836,7 +854,15 @@ fn evaluation_rows(
                 RowSource::State { storage_index }
             },
             metadata: Some(metadata),
-            counted_edge: metadata.counted_edge,
+            counted_edge: if metadata.position == state.stream.origin
+                && state_rows
+                    .first()
+                    .is_some_and(|(_, first)| first.position == state.stream.origin)
+            {
+                true
+            } else {
+                metadata.counted_edge
+            },
         });
     }
     let mut position = last.position;
@@ -869,6 +895,7 @@ fn evaluation_rows(
         rows,
         prepend: past,
         cycle,
+        open_limit,
     })
 }
 
@@ -909,7 +936,8 @@ fn evaluate_node<H: ExecutionHost>(
     property: PreparedProperty<'_, '_>,
     state: &ExecutionState<'_, '_>,
     rows: &[EvaluationRow],
-    cycle: Option<(usize, usize)>,
+    cycle: Option<CycleRange>,
+    open_limit: Option<usize>,
     anchor: usize,
     distance: DistanceMode,
     completion: u64,
@@ -945,8 +973,9 @@ fn evaluate_node<H: ExecutionHost>(
             .ok_or(EvalStop::Allocation)?;
         if !leaving {
             stack.push((node_index, row_index, true));
-            let dependencies = dependencies(node.kind, row_index, rows, cycle, distance)
-                .map_err(|_| EvalStop::Allocation)?;
+            let dependencies =
+                dependencies(node.kind, row_index, rows, cycle, open_limit, distance)
+                    .map_err(|_| EvalStop::Allocation)?;
             for (child, child_row) in dependencies.into_iter().rev() {
                 let child = usize::try_from(child).map_err(|_| EvalStop::Allocation)?;
                 if child >= node_count || child_row >= row_count {
@@ -967,6 +996,7 @@ fn evaluate_node<H: ExecutionHost>(
             row_index,
             rows,
             cycle,
+            open_limit,
             distance,
             row_count,
             memo,
@@ -995,7 +1025,8 @@ fn dependencies(
     kind: DiscreteNodeKind,
     row: usize,
     rows: &[EvaluationRow],
-    cycle: Option<(usize, usize)>,
+    cycle: Option<CycleRange>,
+    open_limit: Option<usize>,
     distance: DistanceMode,
 ) -> Result<Vec<(u64, usize)>, ()> {
     let mut result = Vec::new();
@@ -1003,7 +1034,7 @@ fn dependencies(
         DiscreteNodeKind::False | DiscreteNodeKind::True | DiscreteNodeKind::Atom { .. } => {}
         DiscreteNodeKind::Not { operand } => result.push((operand, row)),
         DiscreteNodeKind::StrongPrevious { operand } => {
-            for candidate in candidates(rows, row, true, 1, Some(1), cycle, distance)? {
+            for candidate in candidates(rows, row, true, 1, Some(1), cycle, open_limit, distance)? {
                 result.push((operand, candidate));
             }
         }
@@ -1029,6 +1060,7 @@ fn dependencies(
                 interval.start,
                 interval.end,
                 cycle,
+                open_limit,
                 distance,
             )? {
                 result.push((operand, candidate));
@@ -1065,6 +1097,7 @@ fn dependencies(
                 interval.start,
                 interval.end,
                 cycle,
+                open_limit,
                 distance,
             )?;
             for target in targets {
@@ -1088,7 +1121,8 @@ fn candidates(
     past: bool,
     start: u64,
     end: Option<u64>,
-    cycle: Option<(usize, usize)>,
+    cycle: Option<CycleRange>,
+    open_limit: Option<usize>,
     distance_mode: DistanceMode,
 ) -> Result<Vec<usize>, ()> {
     let mut result = Vec::new();
@@ -1096,13 +1130,25 @@ fn candidates(
     let mut row = anchor;
     let mut in_cycle_window = false;
     let mut cycle_steps = 0_usize;
+    let mut row_limit = rows.len().checked_sub(1).ok_or(())?;
+    if end.is_none() && !past && cycle.is_none() {
+        if let Some(limit) = open_limit {
+            row_limit = row_limit.min(limit);
+        }
+    }
     loop {
+        if row > row_limit {
+            break;
+        }
         if end.is_none() && !past {
-            if let Some((cycle_start, cycle_len)) = cycle {
+            if let Some(cycle) = cycle {
+                let cycle_start = cycle.start;
+                let cycle_len = cycle.length;
                 if cycle_len == 0 {
                     return Err(());
                 }
-                if in_cycle_window && cycle_steps >= cycle_len {
+                let settled_period = cycle_len.checked_add(cycle.settle_rows).ok_or(())?;
+                if in_cycle_window && cycle_steps >= settled_period {
                     break;
                 }
                 if row >= cycle_start && offset >= start {
@@ -1119,6 +1165,9 @@ fn candidates(
             row.checked_add(1).filter(|next| *next < rows.len())
         };
         let Some(next) = next else { break };
+        if !past && cycle.is_none() && next > row_limit {
+            break;
+        }
         let was_in_cycle_window = in_cycle_window;
         let edge = match distance_mode {
             DistanceMode::Position => 1,
@@ -1185,7 +1234,8 @@ fn evaluate_kind(
     kind: DiscreteNodeKind,
     row: usize,
     rows: &[EvaluationRow],
-    cycle: Option<(usize, usize)>,
+    cycle: Option<CycleRange>,
+    open_limit: Option<usize>,
     distance: DistanceMode,
     row_count: usize,
     memo: &[Option<MemoValue>],
@@ -1302,7 +1352,7 @@ fn evaluate_kind(
             };
         }
         DiscreteNodeKind::StrongPrevious { operand } => {
-            let candidates = candidates(rows, row, true, 1, Some(1), cycle, distance)?;
+            let candidates = candidates(rows, row, true, 1, Some(1), cycle, open_limit, distance)?;
             output.value = false;
             for candidate in candidates {
                 let child = value(operand, candidate)?;
@@ -1332,6 +1382,7 @@ fn evaluate_kind(
                 interval.start,
                 interval.end,
                 cycle,
+                open_limit,
                 distance,
             )?;
             output.value = !existential;
@@ -1383,6 +1434,7 @@ fn evaluate_kind(
                 interval.start,
                 interval.end,
                 cycle,
+                open_limit,
                 distance,
             )?;
             output.value = dual;
