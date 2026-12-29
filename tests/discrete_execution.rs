@@ -1724,6 +1724,172 @@ fn closure_at(position: u64) -> ExecutionClosure {
     }
 }
 
+// Trace: TC-212, FR-043-AC-13
+#[test]
+fn bounded_future_checkpoint_refuses_impossible_evicted_history() {
+    struct Case {
+        window: (u64, u64),
+        positions: [u64; 4],
+        retained: AtomCell,
+        corrupt: fn(&mut FixtureResidual),
+    }
+    let cases = [
+        Case {
+            window: (1, 2),
+            positions: [0, 1, 2, 3],
+            retained: AtomCell::Missing(AtomCellIdentity::new(90)),
+            corrupt: |fixture| {
+                fixture.0.first_reason = Some(DiscreteEvaluationReason::MissingCell);
+                fixture.0.upper_decisive = Some(fixture.2[0]);
+            },
+        },
+        Case {
+            window: (1, 2),
+            positions: [0, 1, 2, 3],
+            retained: AtomCell::Known(false),
+            corrupt: |fixture| fixture.0.unknowns = 2,
+        },
+        Case {
+            window: (2, 2),
+            positions: [0, 1, 2, 3],
+            retained: AtomCell::Known(false),
+            corrupt: |fixture| fixture.2[0].position = 1,
+        },
+        Case {
+            window: (1, 1),
+            positions: [0, 2, 4, 6],
+            retained: AtomCell::Known(false),
+            corrupt: |fixture| fixture.2[0].position = 5,
+        },
+        Case {
+            window: (2, 2),
+            positions: [0, 2, 4, 6],
+            retained: AtomCell::Known(false),
+            corrupt: |fixture| fixture.0.anchor.as_mut().unwrap().cursor = 10,
+        },
+        #[cfg(feature = "infinite-trace")]
+        Case {
+            window: (2, 2),
+            positions: [0, 2, 4, 6],
+            retained: AtomCell::Known(false),
+            corrupt: |fixture| fixture.0.anchor.as_mut().unwrap().loop_start = Some(0),
+        },
+    ];
+    for Case {
+        window: (start, end),
+        positions,
+        retained,
+        corrupt,
+    } in cases
+    {
+        let nodes = [
+            one_atom_nodes()[0],
+            DiscreteNode {
+                occurrence_index: 1,
+                subformula: PreparedSubformulaIdentity::new(1002),
+                kind: DiscreteNodeKind::Future {
+                    interval: DiscreteInterval {
+                        start,
+                        end: Some(end),
+                    },
+                    operand: 0,
+                },
+            },
+        ];
+        let slots = one_slot();
+        let graph = atom_graph(
+            "mltl.online-prefix/v1",
+            DiscreteExtent::Open { origin: 0 },
+            &nodes,
+            &slots,
+        );
+        let (plan, _) = prepare_plan(graph, ExecutionRegistryIdentity::new(17), limits());
+        let property = plan.property();
+        let program = property.residual_program().unwrap();
+        let binding = ExecutionBindingIdentity::new(5);
+        let stream = execution_stream(property);
+        let execution_limits = execution_limits(1);
+        let limits = ResidualLimits {
+            max_evidence_keys: 2,
+            max_undo_bytes: 4096,
+        };
+        let mut host = TestHost::default();
+        let mut original = program
+            .start(
+                binding,
+                stream,
+                execution_limits,
+                "original",
+                limits,
+                &mut host,
+            )
+            .unwrap();
+        for (position, cell) in positions
+            .into_iter()
+            .zip([AtomCell::Known(false); 3].into_iter().chain([retained]))
+        {
+            host.cell = Some(cell);
+            assert_eq!(
+                original
+                    .advance(transition_input(position), &mut host)
+                    .unwrap()
+                    .0,
+                AdvanceResult::Observed
+            );
+        }
+        let fixture = residual_data(&original);
+        let restore = |fixture: &FixtureResidual| {
+            let mut host = TestHost {
+                residual_context: Some((property.key(), binding, stream, "original")),
+                saved_residual: Some(fixture.clone()),
+                ..TestHost::default()
+            };
+            let result = program.restore(
+                ResidualRestoreRequest {
+                    binding,
+                    stream,
+                    execution_limits,
+                    activation: "original",
+                    limits,
+                    checkpoint: residual_input(fixture),
+                },
+                &mut host,
+            );
+            assert_eq!(
+                (host.authentications, host.availability_reads, host.reads),
+                (1, 0, 0)
+            );
+            (result, host)
+        };
+        let (restored, mut host) = restore(&fixture);
+        let mut restored = restored.unwrap();
+        assert_eq!(residual_data(&restored), fixture);
+        let evaluation = DiscreteEvaluationLimits {
+            max_diagnostic_polls: 10,
+            max_work: 1_000,
+            max_completions: 4,
+            max_scratch_bytes: 100_000,
+        };
+        let (batch, _undo) = restored
+            .close(closure_at(positions[3]), evaluation, &mut host)
+            .unwrap();
+        assert_eq!(
+            batch.completed[0].possibilities,
+            DiscreteEvaluationPossibilities::False
+        );
+        assert_eq!(host.reads, 0);
+
+        let mut malformed = fixture;
+        corrupt(&mut malformed);
+        let (refusal, host) = restore(&malformed);
+        assert_eq!(
+            refusal.unwrap_err(),
+            ResidualRestoreError::InvalidContinuation
+        );
+        assert!(host.reserve_requests.is_empty());
+    }
+}
+
 fn check_checkpoint_refusals(
     program: ResidualProgram<'_, '_>,
     request: ResidualRestoreRequest<'_, &'static str>,

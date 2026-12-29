@@ -230,7 +230,9 @@ fn restore_continuation<H: ExecutionHost>(
         .ok_or(ResidualRestoreError::Retention(ResidualError::Allocation))?;
     host.poll_cancel().map_err(ResidualRestoreError::Host)?;
     host.charge_work(work).map_err(ResidualRestoreError::Host)?;
-    if !valid_origin(header.anchor, &checkpoint.execution, evicted) {
+    if !valid_origin(header.anchor, &checkpoint.execution, evicted)
+        || !valid_reduction_header(header)
+    {
         return Err(invalid);
     }
     let retained_unknowns = checkpoint
@@ -240,17 +242,9 @@ fn restore_continuation<H: ExecutionHost>(
         .flatten()
         .filter(|cell| !matches!(cell, AtomCell::Known(_)))
         .count() as u64;
-    let recorded_unknowns = u64::from(header.unknowns);
-    let cap = u64::from(u64::BITS);
-    if !(retained_unknowns.min(cap)..=(evicted + retained_unknowns).min(cap))
-        .contains(&recorded_unknowns)
-    {
-        return Err(invalid);
-    }
-    if !valid_support(checkpoint, atom, start, evicted) {
-        return Err(invalid);
-    }
-    if !valid_reduction_header(header) {
+    let unknowns = check_support(checkpoint, atom, start, evicted)
+        .ok_or(ResidualRestoreError::InvalidContinuation)?;
+    if !unknowns.can_explain(header, retained_unknowns, evicted) {
         return Err(invalid);
     }
     Ok(Continuation {
@@ -270,7 +264,7 @@ fn valid_origin(
         (None, None) => carry.header.usage.positions == 0 && carry.header.closure.is_none(),
         (Some(anchor), Some(first)) => {
             #[cfg(feature = "infinite-trace")]
-            if anchor.closes_loop || first.closes_loop {
+            if anchor.closes_loop || anchor.loop_start.is_some() {
                 return false;
             }
             anchor.position == carry.header.stream.origin
@@ -279,37 +273,85 @@ fn valid_origin(
                 && if evicted == 0 {
                     anchor == *first
                 } else {
-                    anchor.position < first.position && anchor.cursor < first.cursor
+                    has_visit_room(anchor.position, first.position, evicted)
+                        && has_visit_room(anchor.cursor, first.cursor, evicted)
                 }
         }
         _ => false,
     }
 }
 
-fn valid_support(
+fn has_visit_room(before: u64, after: u64, visits: u64) -> bool {
+    after.checked_sub(before).is_some_and(|span| span >= visits)
+}
+
+#[derive(Default)]
+struct WindowUnknowns {
+    evicted_slots: u64,
+    possible: u64,
+    required: u64,
+    first_retained: Option<DiscreteEvaluationReason>,
+}
+
+impl WindowUnknowns {
+    fn observe_evicted(&mut self, key: AtomCellKey, header: ResidualCheckpointHeader) {
+        self.evicted_slots += 1;
+        // Before the first upper witness, every candidate was known false.
+        // The first upper witness itself was unknown if it was not also the
+        // first lower witness. A lower witness was known true.
+        let can_be_unknown = header.first_reason.is_some()
+            && header
+                .upper_decisive
+                .is_some_and(|upper| upper.position <= key.position)
+            && header.lower_decisive != Some(key);
+        self.possible += u64::from(can_be_unknown);
+        self.required +=
+            u64::from(header.upper_decisive == Some(key) && header.lower_decisive != Some(key));
+    }
+
+    fn can_explain(
+        self,
+        header: ResidualCheckpointHeader,
+        retained_unknowns: u64,
+        evicted: u64,
+    ) -> bool {
+        if header.first_reason.is_none() && self.first_retained.is_some() {
+            return false;
+        }
+        // An absent or different first retained reason needs an earlier
+        // evicted window unknown. It cannot spend an unknown from outside
+        // the window or one already counted on the retained side.
+        let required = self
+            .required
+            .max(u64::from(header.first_reason != self.first_retained));
+        let possible = evicted - self.evicted_slots + self.possible;
+        let cap = u64::from(u64::BITS);
+        required <= self.possible
+            && ((retained_unknowns + required).min(cap)..=(retained_unknowns + possible).min(cap))
+                .contains(&u64::from(header.unknowns))
+    }
+}
+
+fn check_support(
     checkpoint: &ResidualCheckpointInput<'_>,
     atom: AtomSlotIdentity,
     start: u64,
     evicted: u64,
-) -> bool {
+) -> Option<WindowUnknowns> {
     let header = checkpoint.header;
     let mut previous = None;
     let mut lower_found = header.lower_decisive.is_none();
     let mut upper_found = header.upper_decisive.is_none();
-    let mut first_retained_reason = None;
+    let mut unknowns = WindowUnknowns::default();
     for (offset, key) in checkpoint.evidence.iter().copied().enumerate() {
         let ordinal = start + offset as u64;
+        let anchor = header.anchor?;
         if key.slot != atom
-            || header.anchor.is_none_or(|anchor| {
-                if ordinal == 0 {
-                    key.position != anchor.position
-                } else {
-                    key.position <= anchor.position
-                }
-            })
+            || (ordinal == 0 && key.position != anchor.position)
+            || !has_visit_room(anchor.position, key.position, ordinal)
             || previous.is_some_and(|position| position >= key.position)
         {
-            return false;
+            return None;
         }
         previous = Some(key.position);
         let retained = if let Some(index) = ordinal.checked_sub(evicted) {
@@ -320,38 +362,30 @@ fn valid_support(
                 .get(index)
                 .is_none_or(|row| row.position != key.position)
             {
-                return false;
+                return None;
             }
             checkpoint.execution.cells[index]
         } else {
-            if checkpoint
-                .execution
-                .rows
-                .first()
-                .is_none_or(|first| key.position >= first.position)
-            {
-                return false;
+            let first = checkpoint.execution.rows.first()?;
+            if !has_visit_room(key.position, first.position, evicted - ordinal) {
+                return None;
             }
+            unknowns.observe_evicted(key, header);
             None
         };
         if let Some(cell) = retained {
             let (known, reason) = residual_cell(cell);
-            first_retained_reason = first_retained_reason.or(reason);
+            unknowns.first_retained = unknowns.first_retained.or(reason);
             if !agrees_with_retained_candidate(key, known == Some(true), header.lower_decisive)
                 || !agrees_with_retained_candidate(key, known != Some(false), header.upper_decisive)
             {
-                return false;
+                return None;
             }
         }
         lower_found |= Some(key) == header.lower_decisive;
         upper_found |= Some(key) == header.upper_decisive;
     }
-    let reason_consistent = if start >= evicted {
-        first_retained_reason == header.first_reason
-    } else {
-        first_retained_reason.is_none() || header.first_reason.is_some()
-    };
-    lower_found && upper_found && reason_consistent
+    (lower_found && upper_found).then_some(unknowns)
 }
 
 fn agrees_with_retained_candidate(
