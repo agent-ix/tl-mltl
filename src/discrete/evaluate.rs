@@ -277,15 +277,17 @@ fn evaluate_all_internal<H: ExecutionHost>(
     let slots = property.plan.graph.atom_slots();
     let (used_slots, has_past_operator, unbounded_future_nodes, future_nodes) =
         reachable_slots(property, fairness_roots)?;
-    let loop_closed = false;
     #[cfg(feature = "infinite-trace")]
-    let loop_closed = state.loop_closed;
-    let open_unbounded_future = matches!(
-        state.stream.extent,
-        tl_syntax::formula::discrete::DiscreteExtent::Open { .. }
-    ) && !loop_closed
-        && property.plan.graph.profile() == DiscreteProfile::InfiniteTraceV1
-        && matches!(property.plan.summary.lookahead, TemporalReach::Unbounded);
+    let open_unbounded_future = {
+        matches!(
+            state.stream.extent,
+            tl_syntax::formula::discrete::DiscreteExtent::Open { .. }
+        ) && !state.loop_closed
+            && property.plan.graph.profile() == DiscreteProfile::InfiniteTraceV1
+            && matches!(property.plan.summary.lookahead, TemporalReach::Unbounded)
+    };
+    #[cfg(not(feature = "infinite-trace"))]
+    let open_unbounded_future = false;
     if !fairness_roots.is_empty()
         && used_slots.iter().any(|slot| {
             !property
@@ -2168,6 +2170,7 @@ fn evaluate_kind(
             )?;
             output.value = dual;
             let mut extension_witness = false;
+            let mut extension_blocker = false;
             let mut all_stable = true;
             let mut has_open_candidate = false;
             for target in candidates {
@@ -2199,6 +2202,7 @@ fn evaluate_kind(
                     }
                 } else {
                     all_stable &= guard_stable && right_value.extension_stable;
+                    extension_blocker |= !guard && guard_stable;
                 }
                 has_open_candidate |= matches!(rows[target].source, RowSource::Open { .. });
                 merge(&mut output, right_value);
@@ -2206,9 +2210,9 @@ fn evaluate_kind(
             output.extension_stable = if past {
                 all_stable || extension_witness
             } else if open_limit.is_some() && (interval.end.is_none() || has_open_candidate) {
-                extension_witness
+                extension_witness || extension_blocker
             } else {
-                all_stable || extension_witness
+                all_stable || extension_witness || extension_blocker
             };
         }
     }

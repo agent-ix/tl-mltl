@@ -18,10 +18,12 @@ use tl_syntax::formula::discrete::{
     DiscreteInterval, DiscreteNode, DiscreteNodeKind, PreparedFormulaIdentity,
     PreparedSubformulaIdentity, DISCRETE_GRAPH_V1,
 };
+use tl_syntax::PropositionId;
+#[cfg(feature = "infinite-trace")]
 use tl_syntax::{
     InfiniteClock, InfiniteFormulaDocument, InfiniteNode, InfiniteNodeKind, LassoTraceDocument,
-    NodeId, PartialValuation, PartialValue, PropositionId, SemanticProfile, TemporalInterval,
-    TraceObservation, UnboundedInterval, ValuationEntry,
+    NodeId, PartialValuation, PartialValue, SemanticProfile, TemporalInterval, TraceObservation,
+    UnboundedInterval, ValuationEntry,
 };
 
 fn limits() -> PreparationLimits {
@@ -4621,6 +4623,12 @@ fn all_short_lasso_decompositions_match_the_independent_fixpoint_oracle() {
                         }
                         other => panic!("complete short lasso returned {other:?}"),
                     };
+                    let expected_possibilities =
+                        match (expected.contains(&false), expected.contains(&true)) {
+                            (true, false) => DiscreteEvaluationPossibilities::False,
+                            (false, true) => DiscreteEvaluationPossibilities::True,
+                            _ => DiscreteEvaluationPossibilities::Both,
+                        };
                     if expected_possibilities == DiscreteEvaluationPossibilities::Both {
                         assert_eq!(
                             result.reason,
@@ -4641,12 +4649,6 @@ fn all_short_lasso_decompositions_match_the_independent_fixpoint_oracle() {
                     } else {
                         assert_eq!(result.decisive_position, None);
                     }
-                    let expected_possibilities =
-                        match (expected.contains(&false), expected.contains(&true)) {
-                            (true, false) => DiscreteEvaluationPossibilities::False,
-                            (false, true) => DiscreteEvaluationPossibilities::True,
-                            _ => DiscreteEvaluationPossibilities::Both,
-                        };
                     assert_eq!(
                         result.possibilities, expected_possibilities,
                         "prefix={prefix} values={values:?} position={position}"
