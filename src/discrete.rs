@@ -160,45 +160,74 @@ impl<P> From<PreparationError> for PlanPreparationError<P> {
 }
 
 fn operand_work(kind: DiscreteNodeKind) -> u64 {
-    match kind {
-        DiscreteNodeKind::False | DiscreteNodeKind::True | DiscreteNodeKind::Atom { .. } => 0,
-        DiscreteNodeKind::Not { .. }
-        | DiscreteNodeKind::Future { .. }
-        | DiscreteNodeKind::Globally { .. }
-        | DiscreteNodeKind::Once { .. }
-        | DiscreteNodeKind::Historically { .. }
-        | DiscreteNodeKind::StrongPrevious { .. } => 1,
-        DiscreteNodeKind::And { .. }
-        | DiscreteNodeKind::Or { .. }
-        | DiscreteNodeKind::Implies { .. }
-        | DiscreteNodeKind::Equivalent { .. }
-        | DiscreteNodeKind::Until { .. }
-        | DiscreteNodeKind::Release { .. }
-        | DiscreteNodeKind::Since { .. }
-        | DiscreteNodeKind::Triggered { .. } => 2,
+    match node_operands(kind).into_iter().flatten().count() {
+        0 => 0,
+        1 => 1,
+        _ => 2,
     }
 }
 
-struct PreparationReservation<'host, H: ExecutionHost> {
-    host: &'host mut H,
-    bytes: u64,
-    retained: bool,
+fn node_operands(kind: DiscreteNodeKind) -> [Option<u64>; 2] {
+    match kind {
+        DiscreteNodeKind::False | DiscreteNodeKind::True | DiscreteNodeKind::Atom { .. } => {
+            [None, None]
+        }
+        DiscreteNodeKind::Not { operand }
+        | DiscreteNodeKind::Future { operand, .. }
+        | DiscreteNodeKind::Globally { operand, .. }
+        | DiscreteNodeKind::Once { operand, .. }
+        | DiscreteNodeKind::Historically { operand, .. }
+        | DiscreteNodeKind::StrongPrevious { operand } => [Some(operand), None],
+        DiscreteNodeKind::And { left, right }
+        | DiscreteNodeKind::Or { left, right }
+        | DiscreteNodeKind::Implies { left, right }
+        | DiscreteNodeKind::Equivalent { left, right }
+        | DiscreteNodeKind::Until { left, right, .. }
+        | DiscreteNodeKind::Release { left, right, .. }
+        | DiscreteNodeKind::Since { left, right, .. }
+        | DiscreteNodeKind::Triggered { left, right, .. } => [Some(left), Some(right)],
+    }
 }
 
-impl<H: ExecutionHost> Drop for PreparationReservation<'_, H> {
-    fn drop(&mut self) {
-        if !self.retained {
-            self.host.release_storage(self.bytes);
+/// Host-owned storage reservation released automatically with its plan or state.
+pub struct StorageReservation {
+    bytes: u64,
+    release: Box<dyn FnMut(u64)>,
+}
+
+impl std::fmt::Debug for StorageReservation {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("StorageReservation")
+            .field("bytes", &self.bytes)
+            .finish_non_exhaustive()
+    }
+}
+
+impl StorageReservation {
+    /// Creates a reservation lease with a host-owned release callback.
+    pub fn new(bytes: u64, release: impl FnMut(u64) + 'static) -> Self {
+        Self {
+            bytes,
+            release: Box::new(release),
         }
     }
+
+    /// Returns the byte count held by this reservation.
+    pub const fn bytes(&self) -> u64 {
+        self.bytes
+    }
+
+    fn shrink_to(&mut self, bytes: u64) {
+        let released = self.bytes - bytes;
+        (self.release)(released);
+        self.bytes = bytes;
+    }
 }
 
-impl<H: ExecutionHost> PreparationReservation<'_, H> {
-    fn retain(&mut self, bytes: u64) {
-        let release = self.bytes - bytes;
-        self.host.release_storage(release);
-        self.bytes = bytes;
-        self.retained = true;
+impl Drop for StorageReservation {
+    fn drop(&mut self) {
+        (self.release)(self.bytes);
     }
 }
 
@@ -209,7 +238,7 @@ pub struct PreparedPlan<'a> {
     registry: ExecutionRegistryIdentity,
     summary: PreparedPlanSummary,
     read_order: Vec<u64>,
-    storage_bytes: u64,
+    _storage: StorageReservation,
 }
 
 impl<'a> PreparedPlan<'a> {
@@ -225,19 +254,31 @@ impl<'a> PreparedPlan<'a> {
             .map_err(|_| PlanPreparationError::Invalid(PreparationError::CountOverflow))?;
         let slot_count = u64::try_from(input.atom_slots.len())
             .map_err(|_| PlanPreparationError::Invalid(PreparationError::CountOverflow))?;
-        let operand_count = input.nodes.iter().try_fold(0_u64, |total, node| {
+        let graph_work = node_count
+            .checked_mul(3)
+            .and_then(|work| work.checked_add(slot_count))
+            .ok_or(PlanPreparationError::Invalid(
+                PreparationError::CountOverflow,
+            ))?;
+        host.charge_work(graph_work)
+            .map_err(PlanPreparationError::Host)?;
+        let graph = DiscreteGraphView::new(input, limits.graph)
+            .map_err(PreparationError::Graph)
+            .map_err(PlanPreparationError::Invalid)?;
+        if graph.profile() == DiscreteProfile::InfiniteTraceV1 && !cfg!(feature = "infinite-trace")
+        {
+            return Err(PlanPreparationError::Invalid(
+                PreparationError::InfiniteFeatureDisabled,
+            ));
+        }
+        let nodes = graph.nodes();
+        let operand_count = nodes.iter().try_fold(0_u64, |total, node| {
             total
                 .checked_add(operand_work(node.kind))
                 .ok_or(PlanPreparationError::Invalid(
                     PreparationError::CountOverflow,
                 ))
         })?;
-        let graph_work = node_count
-            .checked_add(slot_count)
-            .and_then(|work| work.checked_add(operand_count))
-            .ok_or(PlanPreparationError::Invalid(
-                PreparationError::CountOverflow,
-            ))?;
         let preparation_work =
             node_count
                 .checked_add(operand_count)
@@ -252,20 +293,8 @@ impl<'a> PreparedPlan<'a> {
                 },
             ));
         }
-        host.charge_work(graph_work)
-            .map_err(PlanPreparationError::Host)?;
-        let graph = DiscreteGraphView::new(input, limits.graph)
-            .map_err(PreparationError::Graph)
-            .map_err(PlanPreparationError::Invalid)?;
-        if graph.profile() == DiscreteProfile::InfiniteTraceV1 && !cfg!(feature = "infinite-trace")
-        {
-            return Err(PlanPreparationError::Invalid(
-                PreparationError::InfiniteFeatureDisabled,
-            ));
-        }
         host.charge_work(preparation_work)
             .map_err(PlanPreparationError::Host)?;
-        let nodes = graph.nodes();
         if nodes.is_empty() {
             return Err(PlanPreparationError::Invalid(PreparationError::EmptyGraph));
         }
@@ -281,11 +310,13 @@ impl<'a> PreparedPlan<'a> {
                 PreparationError::CountOverflow,
             ))?;
         let seen_bytes = slot_count;
+        let reachable_bytes = node_count;
         let order_bytes = slot_count.checked_mul(size_of::<u64>() as u64).ok_or(
             PlanPreparationError::Invalid(PreparationError::CountOverflow),
         )?;
         let scratch_bytes = node_bytes
             .checked_add(seen_bytes)
+            .and_then(|bytes| bytes.checked_add(reachable_bytes))
             .and_then(|bytes| bytes.checked_add(order_bytes))
             .ok_or(PlanPreparationError::Invalid(
                 PreparationError::CountOverflow,
@@ -298,13 +329,9 @@ impl<'a> PreparedPlan<'a> {
                 },
             ));
         }
-        host.reserve_storage(scratch_bytes)
+        let mut reservation = host
+            .reserve_storage(scratch_bytes)
             .map_err(PlanPreparationError::Host)?;
-        let mut reservation = PreparationReservation {
-            host,
-            bytes: scratch_bytes,
-            retained: false,
-        };
         let mut reaches = Vec::new();
         if reaches.try_reserve_exact(nodes.len()).is_err() {
             return Err(PlanPreparationError::Invalid(
@@ -322,6 +349,34 @@ impl<'a> PreparedPlan<'a> {
             ));
         }
         seen.resize(graph.atom_slots().len(), false);
+        let mut reachable = Vec::new();
+        if reachable.try_reserve_exact(nodes.len()).is_err() {
+            return Err(PlanPreparationError::Invalid(
+                PreparationError::AllocationFailure {
+                    requested_bytes: reachable_bytes,
+                },
+            ));
+        }
+        reachable.resize(nodes.len(), false);
+        let root = usize::try_from(graph.root())
+            .map_err(|_| PlanPreparationError::Invalid(PreparationError::CountOverflow))?;
+        reachable[root] = true;
+        for index in (0..nodes.len()).rev() {
+            if !reachable[index] {
+                continue;
+            }
+            for operand in node_operands(nodes[index].kind).into_iter().flatten() {
+                let child = usize::try_from(operand)
+                    .map_err(|_| PlanPreparationError::Invalid(PreparationError::CountOverflow))?;
+                let reachable_child =
+                    reachable
+                        .get_mut(child)
+                        .ok_or(PlanPreparationError::Invalid(
+                            PreparationError::CountOverflow,
+                        ))?;
+                *reachable_child = true;
+            }
+        }
         let mut read_order = Vec::new();
         if read_order
             .try_reserve_exact(graph.atom_slots().len())
@@ -334,7 +389,7 @@ impl<'a> PreparedPlan<'a> {
             ));
         }
         let mut work = 0_u64;
-        for node in nodes {
+        for (node_index, node) in nodes.iter().enumerate() {
             work = work.checked_add(1).ok_or(PreparationError::CountOverflow)?;
             if work > limits.max_work {
                 return Err(PreparationError::WorkLimitExceeded {
@@ -359,7 +414,7 @@ impl<'a> PreparedPlan<'a> {
                     let was_seen = seen
                         .get_mut(slot_index)
                         .ok_or(PreparationError::CountOverflow)?;
-                    if !*was_seen {
+                    if reachable[node_index] && !*was_seen {
                         *was_seen = true;
                         read_order.push(slot);
                     }
@@ -411,7 +466,6 @@ impl<'a> PreparedPlan<'a> {
                         DiscreteNodeKind::Future { .. } | DiscreteNodeKind::Globally { .. }
                     ) {
                         reach.future = reach.future.add(interval.end)?;
-                        reach.past = reach.past.add(interval.end)?;
                     } else {
                         reach.past = reach.past.add(interval.end)?;
                     }
@@ -450,7 +504,6 @@ impl<'a> PreparedPlan<'a> {
                         DiscreteNodeKind::Until { .. } | DiscreteNodeKind::Release { .. }
                     ) {
                         reach.future = reach.future.add(interval.end)?;
-                        reach.past = reach.past.add(interval.end)?;
                     } else {
                         reach.past = reach.past.add(interval.end)?;
                     }
@@ -458,7 +511,6 @@ impl<'a> PreparedPlan<'a> {
             }
             reaches.push(reach);
         }
-        let root = usize::try_from(graph.root()).map_err(|_| PreparationError::CountOverflow)?;
         let root_reach = reaches
             .get(root)
             .copied()
@@ -470,24 +522,26 @@ impl<'a> PreparedPlan<'a> {
             lookahead: root_reach.future,
             past_reach: root_reach.past,
             capabilities: PreparedCapabilities {
-                future: nodes.iter().any(|node| {
-                    matches!(
-                        node.kind,
-                        DiscreteNodeKind::Future { .. }
-                            | DiscreteNodeKind::Globally { .. }
-                            | DiscreteNodeKind::Until { .. }
-                            | DiscreteNodeKind::Release { .. }
-                    )
+                future: nodes.iter().enumerate().any(|(index, node)| {
+                    reachable[index]
+                        && matches!(
+                            node.kind,
+                            DiscreteNodeKind::Future { .. }
+                                | DiscreteNodeKind::Globally { .. }
+                                | DiscreteNodeKind::Until { .. }
+                                | DiscreteNodeKind::Release { .. }
+                        )
                 }),
-                past: nodes.iter().any(|node| {
-                    matches!(
-                        node.kind,
-                        DiscreteNodeKind::Once { .. }
-                            | DiscreteNodeKind::Historically { .. }
-                            | DiscreteNodeKind::StrongPrevious { .. }
-                            | DiscreteNodeKind::Since { .. }
-                            | DiscreteNodeKind::Triggered { .. }
-                    )
+                past: nodes.iter().enumerate().any(|(index, node)| {
+                    reachable[index]
+                        && matches!(
+                            node.kind,
+                            DiscreteNodeKind::Once { .. }
+                                | DiscreteNodeKind::Historically { .. }
+                                | DiscreteNodeKind::StrongPrevious { .. }
+                                | DiscreteNodeKind::Since { .. }
+                                | DiscreteNodeKind::Triggered { .. }
+                        )
                 }),
                 lasso: cfg!(feature = "infinite-trace")
                     && graph.profile() == DiscreteProfile::InfiniteTraceV1,
@@ -496,13 +550,14 @@ impl<'a> PreparedPlan<'a> {
         };
         drop(reaches);
         drop(seen);
-        reservation.retain(order_bytes);
+        drop(reachable);
+        reservation.shrink_to(order_bytes);
         Ok(Self {
             graph,
             registry,
             summary,
             read_order,
-            storage_bytes: order_bytes,
+            _storage: reservation,
         })
     }
 
@@ -519,11 +574,6 @@ impl<'a> PreparedPlan<'a> {
     /// Returns the graph-local atom-slot indices in deterministic first-use order.
     pub fn atom_read_order(&self) -> &[u64] {
         &self.read_order
-    }
-
-    /// Releases preparation storage charged to the host and consumes this plan.
-    pub fn release<H: ExecutionHost>(self, host: &mut H) {
-        host.release_storage(self.storage_bytes);
     }
 
     /// Creates a cheap identity-bearing handle for sharing the immutable property.
@@ -690,9 +740,10 @@ pub trait ExecutionHost {
     /// Charges work before the corresponding reads and state transition.
     fn charge_work(&mut self, units: u64) -> Result<(), HostStop<Self::Payload>>;
     /// Reserves bytes before state allocation.
-    fn reserve_storage(&mut self, bytes: u64) -> Result<(), HostStop<Self::Payload>>;
-    /// Releases the reservation made by `reserve_storage`.
-    fn release_storage(&mut self, bytes: u64);
+    fn reserve_storage(
+        &mut self,
+        bytes: u64,
+    ) -> Result<StorageReservation, HostStop<Self::Payload>>;
     /// Reports whether an open-trace position exists before any atom reads.
     fn position_available(&mut self, position: u64) -> Result<bool, HostStop<Self::Payload>>;
     /// Reads one graph-local atom slot at an owner position.
@@ -731,13 +782,14 @@ pub enum ExecutionError<P> {
     /// The host stopped the operation with its original payload.
     Host(HostStop<P>),
     /// The lasso closure does not point to an earlier retained position.
-    #[cfg(feature = "infinite-trace")]
     InvalidLoopClosure,
 }
 
 /// Metadata for one position retained in a binding's carry window.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CarriedPosition {
+    /// Monotone execution cursor, independent of canonical position on a lasso.
+    pub cursor: u64,
     /// Owner position.
     pub position: u64,
     /// Whether the owner reported progress at this position.
@@ -810,8 +862,11 @@ pub struct ExecutionState<'plan, 'graph> {
     start: usize,
     len: usize,
     slot_count: usize,
-    storage_bytes: u64,
+    _storage: StorageReservation,
+    last_cursor: Option<u64>,
     last_position: Option<u64>,
+    #[cfg(feature = "infinite-trace")]
+    loop_closed: bool,
     usage: ExecutionUsage,
 }
 
@@ -880,11 +935,11 @@ impl<'plan, 'graph> ExecutionState<'plan, 'graph> {
                 limit: limits.max_storage_bytes,
             });
         }
-        host.reserve_storage(storage_bytes_u64)
+        let storage = host
+            .reserve_storage(storage_bytes_u64)
             .map_err(ExecutionError::Host)?;
         let mut positions = Vec::new();
         if positions.try_reserve_exact(capacity).is_err() {
-            host.release_storage(storage_bytes_u64);
             return Err(ExecutionError::AllocationFailure {
                 requested_bytes: u64::try_from(position_bytes)
                     .map_err(|_| ExecutionError::CountOverflow)?,
@@ -893,7 +948,6 @@ impl<'plan, 'graph> ExecutionState<'plan, 'graph> {
         positions.resize(capacity, None);
         let mut cells = Vec::new();
         if cells.try_reserve_exact(cell_capacity).is_err() {
-            host.release_storage(storage_bytes_u64);
             return Err(ExecutionError::AllocationFailure {
                 requested_bytes: u64::try_from(cell_bytes)
                     .map_err(|_| ExecutionError::CountOverflow)?,
@@ -902,7 +956,6 @@ impl<'plan, 'graph> ExecutionState<'plan, 'graph> {
         cells.resize(cell_capacity, None);
         let mut scratch = Vec::new();
         if scratch.try_reserve_exact(slot_count).is_err() {
-            host.release_storage(storage_bytes_u64);
             return Err(ExecutionError::AllocationFailure {
                 requested_bytes: u64::try_from(scratch_bytes)
                     .map_err(|_| ExecutionError::CountOverflow)?,
@@ -918,8 +971,11 @@ impl<'plan, 'graph> ExecutionState<'plan, 'graph> {
             start: 0,
             len: 0,
             slot_count,
-            storage_bytes: storage_bytes_u64,
+            _storage: storage,
+            last_cursor: None,
             last_position: None,
+            #[cfg(feature = "infinite-trace")]
+            loop_closed: false,
             usage: ExecutionUsage {
                 peak_formula_nodes: property.plan.summary.occurrence_count,
                 peak_instances: 1,
@@ -1017,23 +1073,52 @@ impl<'plan, 'graph> ExecutionState<'plan, 'graph> {
             return Err(ExecutionError::PropertyMismatch);
         }
         if self
-            .last_position
-            .is_some_and(|previous| input.position <= previous)
+            .last_cursor
+            .is_some_and(|previous| input.cursor <= previous)
         {
             return Err(ExecutionError::PositionOrder);
         }
         #[cfg(feature = "infinite-trace")]
-        if (input.closes_loop
-            && input.loop_start.is_none_or(|start| {
-                start >= input.position
-                    || !(0..self.len).any(|offset| {
-                        self.carried_position(offset)
-                            .is_some_and(|row| row.position == start)
-                    })
-            }))
-            || (!input.closes_loop && input.loop_start.is_some())
-        {
+        if self.loop_closed {
             return Err(ExecutionError::InvalidLoopClosure);
+        }
+        #[cfg(feature = "infinite-trace")]
+        let closes_loop = input.closes_loop;
+        #[cfg(not(feature = "infinite-trace"))]
+        let closes_loop = false;
+        #[cfg(feature = "infinite-trace")]
+        let loop_source_index = if closes_loop {
+            if property.plan.graph.profile() != DiscreteProfile::InfiniteTraceV1
+                || input.loop_start != Some(input.position)
+            {
+                return Err(ExecutionError::InvalidLoopClosure);
+            }
+            let source = (0..self.len)
+                .map(|offset| (self.start + offset) % self.positions.len())
+                .find(|index| {
+                    self.positions[*index].is_some_and(|row| row.position == input.position)
+                })
+                .ok_or(ExecutionError::InvalidLoopClosure)?;
+            if self.positions[source]
+                .is_none_or(|row| row.synthetic_false || row.active != input.active)
+            {
+                return Err(ExecutionError::InvalidLoopClosure);
+            }
+            Some(source)
+        } else {
+            if input.loop_start.is_some() {
+                return Err(ExecutionError::InvalidLoopClosure);
+            }
+            None
+        };
+        #[cfg(not(feature = "infinite-trace"))]
+        let loop_source_index: Option<usize> = None;
+        if !closes_loop
+            && self
+                .last_position
+                .is_some_and(|previous| input.position <= previous)
+        {
+            return Err(ExecutionError::PositionOrder);
         }
         let extent = property.plan.graph.extent();
         if let DiscreteExtent::Open { origin } = extent {
@@ -1052,15 +1137,17 @@ impl<'plan, 'graph> ExecutionState<'plan, 'graph> {
         {
             return Ok(AdvanceResult::OpenBoundary);
         }
-        if self.last_position.is_none()
+        if !closes_loop
+            && self.last_position.is_none()
             && input.position == self.stream.origin
             && input.active != self.stream.active
         {
             return Err(ExecutionError::ActivationMismatch);
         }
         host.poll_cancel().map_err(ExecutionError::Host)?;
-        let synthetic_false = matches!(extent, DiscreteExtent::Closed { last } if input.position > self.stream.cutoff.map_or(last, |cutoff| cutoff.min(last)));
-        let charge = if synthetic_false {
+        let synthetic_false = !closes_loop
+            && matches!(extent, DiscreteExtent::Closed { last } if input.position > self.stream.cutoff.map_or(last, |cutoff| cutoff.min(last)));
+        let charge = if synthetic_false || closes_loop {
             1
         } else {
             u64::try_from(self.slot_count)
@@ -1078,7 +1165,7 @@ impl<'plan, 'graph> ExecutionState<'plan, 'graph> {
             .visited_states
             .checked_add(1)
             .ok_or(ExecutionError::CountOverflow)?;
-        let valuations = if synthetic_false {
+        let valuations = if synthetic_false || closes_loop {
             self.usage.valuations
         } else {
             self.usage
@@ -1098,14 +1185,30 @@ impl<'plan, 'graph> ExecutionState<'plan, 'graph> {
             .peak_history
             .max(u64::try_from(next_len).map_err(|_| ExecutionError::CountOverflow)?);
         host.charge_work(charge).map_err(ExecutionError::Host)?;
-        if matches!(extent, DiscreteExtent::Open { .. })
+        if !closes_loop
+            && matches!(extent, DiscreteExtent::Open { .. })
             && !host
                 .position_available(input.position)
                 .map_err(ExecutionError::Host)?
         {
             return Ok(AdvanceResult::OpenBoundary);
         }
-        if !synthetic_false {
+        if closes_loop {
+            let source = loop_source_index.ok_or(ExecutionError::InvalidLoopClosure)?;
+            let start = source
+                .checked_mul(self.slot_count)
+                .ok_or(ExecutionError::CountOverflow)?;
+            self.scratch.clear();
+            for offset in 0..self.slot_count {
+                self.scratch.push(
+                    self.cells
+                        .get(start + offset)
+                        .copied()
+                        .flatten()
+                        .ok_or(ExecutionError::InvalidLoopClosure)?,
+                );
+            }
+        } else if !synthetic_false {
             self.scratch.clear();
             for (offset, slot_index) in property.plan.read_order.iter().copied().enumerate() {
                 let slot =
@@ -1136,14 +1239,19 @@ impl<'plan, 'graph> ExecutionState<'plan, 'graph> {
             index
         };
         self.positions[index] = Some(CarriedPosition {
+            cursor: input.cursor,
             position: input.position,
             progressed: input.progressed,
             counted_edge: input.counted_edge,
             active: input.active,
             #[cfg(feature = "infinite-trace")]
-            closes_loop: input.closes_loop,
+            closes_loop,
             #[cfg(feature = "infinite-trace")]
-            loop_start: input.loop_start,
+            loop_start: if closes_loop {
+                Some(input.position)
+            } else {
+                None
+            },
             synthetic_false,
         });
         let cells_start = index * self.slot_count;
@@ -1154,7 +1262,12 @@ impl<'plan, 'graph> ExecutionState<'plan, 'graph> {
                 Some(self.scratch[slot])
             };
         }
+        self.last_cursor = Some(input.cursor);
         self.last_position = Some(input.position);
+        #[cfg(feature = "infinite-trace")]
+        {
+            self.loop_closed = closes_loop;
+        }
         self.usage.positions = positions;
         self.usage.visited_states = visited_states;
         self.usage.valuations = valuations;
@@ -1165,16 +1278,13 @@ impl<'plan, 'graph> ExecutionState<'plan, 'graph> {
             AdvanceResult::Observed
         })
     }
-
-    /// Releases the one host reservation owned by this state.
-    pub fn release<H: ExecutionHost>(self, host: &mut H) {
-        host.release_storage(self.storage_bytes);
-    }
 }
 
 /// One ordered owner input position.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct AdvanceInput {
+    /// Monotone execution cursor for this binding.
+    pub cursor: u64,
     /// Owner position.
     pub position: u64,
     /// Whether the position makes temporal progress.

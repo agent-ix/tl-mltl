@@ -61,7 +61,7 @@ pub use discrete::{
     ExecutionBindingIdentity, ExecutionError, ExecutionHost, ExecutionLimits,
     ExecutionRegistryIdentity, ExecutionState, ExecutionStream, ExecutionUsage, HostStop,
     PlanPreparationError, PreparationError, PreparationLimits, PreparedCapabilities, PreparedPlan,
-    PreparedPlanSummary, PreparedProperty, PreparedPropertyKey, TemporalReach,
+    PreparedPlanSummary, PreparedProperty, PreparedPropertyKey, StorageReservation, TemporalReach,
     DISCRETE_EXECUTION_V1,
 };
 pub use future::{

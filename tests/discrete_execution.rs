@@ -1,8 +1,13 @@
+use std::sync::{
+    atomic::{AtomicU64, Ordering},
+    Arc,
+};
+
 use tl_mltl::{
     AdvanceInput, AdvanceResult, AtomCell, AtomCellIdentity, ExecutionBindingIdentity,
     ExecutionError, ExecutionHost, ExecutionLimits, ExecutionRegistryIdentity, ExecutionState,
     ExecutionStream, HostStop, PlanPreparationError, PreparationError, PreparationLimits,
-    PreparedPlan,
+    PreparedPlan, StorageReservation,
 };
 use tl_syntax::formula::discrete::{
     AtomSlotIdentity, DiscreteAtomSlot, DiscreteExtent, DiscreteGraphInput, DiscreteGraphLimits,
@@ -69,7 +74,7 @@ struct TestHost {
     available: bool,
     reads: u64,
     charged: u64,
-    reserved: u64,
+    reserved: Arc<AtomicU64>,
     fail_read: Option<HostStop<u32>>,
     stop_cancel: Option<HostStop<u32>>,
     stop_charge: Option<HostStop<u32>>,
@@ -85,7 +90,7 @@ impl Default for TestHost {
             available: true,
             reads: 0,
             charged: 0,
-            reserved: 0,
+            reserved: Arc::new(AtomicU64::new(0)),
             fail_read: None,
             stop_cancel: None,
             stop_charge: None,
@@ -106,16 +111,18 @@ impl ExecutionHost for TestHost {
         self.stop_charge.take().map_or(Ok(()), Err)
     }
 
-    fn reserve_storage(&mut self, bytes: u64) -> Result<(), HostStop<Self::Payload>> {
+    fn reserve_storage(
+        &mut self,
+        bytes: u64,
+    ) -> Result<StorageReservation, HostStop<Self::Payload>> {
         if let Some(stop) = self.stop_reserve.take() {
             return Err(stop);
         }
-        self.reserved += bytes;
-        Ok(())
-    }
-
-    fn release_storage(&mut self, bytes: u64) {
-        self.reserved -= bytes;
+        self.reserved.fetch_add(bytes, Ordering::Relaxed);
+        let ledger = Arc::clone(&self.reserved);
+        Ok(StorageReservation::new(bytes, move |released| {
+            ledger.fetch_sub(released, Ordering::Relaxed);
+        }))
     }
 
     fn position_available(&mut self, _position: u64) -> Result<bool, HostStop<Self::Payload>> {
@@ -239,6 +246,7 @@ fn repeated_occurrences_keep_distinct_identities_while_reusing_one_slot_read() {
         .advance(
             property,
             AdvanceInput {
+                cursor: 0,
                 position: 0,
                 progressed: true,
                 counted_edge: true,
@@ -268,6 +276,11 @@ fn unknown_cells_keep_their_binding_local_slot_keys() {
             subformula: PreparedSubformulaIdentity::new(602),
             kind: DiscreteNodeKind::Atom { slot: 1 },
         },
+        DiscreteNode {
+            occurrence_index: 2,
+            subformula: PreparedSubformulaIdentity::new(603),
+            kind: DiscreteNodeKind::And { left: 0, right: 1 },
+        },
     ];
     let slots = [
         DiscreteAtomSlot::new(AtomSlotIdentity::new(501)),
@@ -277,7 +290,7 @@ fn unknown_cells_keep_their_binding_local_slot_keys() {
         edition: DISCRETE_GRAPH_V1,
         profile: "mltl.closed-trace/v1",
         extent: DiscreteExtent::Closed { last: 2 },
-        root: 1,
+        root: 2,
         prepared_formula: PreparedFormulaIdentity::new(60),
         nodes: &nodes,
         atom_slots: &slots,
@@ -306,6 +319,7 @@ fn unknown_cells_keep_their_binding_local_slot_keys() {
         .advance(
             property,
             AdvanceInput {
+                cursor: 0,
                 position: 0,
                 progressed: true,
                 counted_edge: true,
@@ -357,6 +371,7 @@ fn unknown_cells_keep_their_binding_local_slot_keys() {
         .advance(
             property,
             AdvanceInput {
+                cursor: 0,
                 position: 0,
                 progressed: true,
                 counted_edge: true,
@@ -429,6 +444,7 @@ fn a_same_key_different_plan_cannot_advance_binding_state() {
         state.advance(
             second.property(),
             AdvanceInput {
+                cursor: 0,
                 position: 0,
                 progressed: true,
                 counted_edge: true,
@@ -504,6 +520,7 @@ fn binding_states_advance_independently_with_bounded_long_prefixes() {
 
     for position in 0..5 {
         let input = AdvanceInput {
+            cursor: position,
             position,
             progressed: position != 2,
             counted_edge: position != 0,
@@ -584,6 +601,7 @@ fn closed_post_end_is_synthetic_false_and_host_stops_do_not_commit() {
             .advance(
                 property,
                 AdvanceInput {
+                    cursor: 1,
                     position: 1,
                     progressed: false,
                     counted_edge: false,
@@ -613,6 +631,7 @@ fn closed_post_end_is_synthetic_false_and_host_stops_do_not_commit() {
     let result = stopped.advance(
         property,
         AdvanceInput {
+            cursor: 0,
             position: 0,
             progressed: true,
             counted_edge: true,
@@ -742,7 +761,7 @@ fn lasso_closure_requires_an_earlier_retained_position() {
         property,
         ExecutionBindingIdentity::new(62),
         execution_stream(property),
-        execution_limits(3),
+        execution_limits(2),
         &mut host,
     )
     .expect("enabled lasso profile allocates");
@@ -751,6 +770,7 @@ fn lasso_closure_requires_an_earlier_retained_position() {
             .advance(
                 property,
                 AdvanceInput {
+                    cursor: position,
                     position,
                     progressed: true,
                     counted_edge: true,
@@ -766,7 +786,8 @@ fn lasso_closure_requires_an_earlier_retained_position() {
         state.advance(
             property,
             AdvanceInput {
-                position: 2,
+                cursor: 2,
+                position: 0,
                 progressed: true,
                 counted_edge: true,
                 active: true,
@@ -777,7 +798,7 @@ fn lasso_closure_requires_an_earlier_retained_position() {
         ),
         Ok(AdvanceResult::Observed)
     );
-    assert!(state.carried_position(2).is_some_and(|row| row.closes_loop));
+    assert!(state.carried_position(1).is_some_and(|row| row.closes_loop));
     assert_eq!(state.cell_by_read_order(0, 0), Some(AtomCell::Known(false)));
     assert_eq!(
         state.cell_key_by_read_order(0, 0),
@@ -790,6 +811,7 @@ fn lasso_closure_requires_an_earlier_retained_position() {
         state.advance(
             property,
             AdvanceInput {
+                cursor: 3,
                 position: 3,
                 progressed: true,
                 counted_edge: true,
@@ -802,6 +824,55 @@ fn lasso_closure_requires_an_earlier_retained_position() {
         Err(ExecutionError::InvalidLoopClosure)
     );
     assert_eq!(state.usage().positions, 3);
+
+    let finite_graph = atom_graph(
+        "mltl.closed-trace/v1",
+        DiscreteExtent::Closed { last: 3 },
+        &nodes,
+        &slots,
+    );
+    let (finite_plan, mut finite_host) =
+        prepare_plan(finite_graph, ExecutionRegistryIdentity::new(63), limits());
+    let finite_property = finite_plan.property();
+    let mut finite_state = ExecutionState::new(
+        finite_property,
+        ExecutionBindingIdentity::new(64),
+        execution_stream(finite_property),
+        execution_limits(2),
+        &mut finite_host,
+    )
+    .expect("finite profile allocates");
+    finite_state
+        .advance(
+            finite_property,
+            AdvanceInput {
+                cursor: 0,
+                position: 0,
+                progressed: true,
+                counted_edge: true,
+                active: true,
+                closes_loop: false,
+                loop_start: None,
+            },
+            &mut finite_host,
+        )
+        .expect("finite prefix advances");
+    assert_eq!(
+        finite_state.advance(
+            finite_property,
+            AdvanceInput {
+                cursor: 1,
+                position: 0,
+                progressed: true,
+                counted_edge: true,
+                active: true,
+                closes_loop: true,
+                loop_start: Some(0),
+            },
+            &mut finite_host,
+        ),
+        Err(ExecutionError::InvalidLoopClosure)
+    );
 }
 
 // Trace: FR-043-AC-1, FR-043-AC-5
@@ -824,6 +895,98 @@ fn preparation_refuses_summary_scratch_over_the_host_limit() {
     ));
 }
 
+// Trace: FR-043-AC-1, FR-043-AC-2
+#[test]
+fn detached_atoms_do_not_enter_read_order_and_future_reach_does_not_add_history() {
+    let nodes = [
+        DiscreteNode {
+            occurrence_index: 0,
+            subformula: PreparedSubformulaIdentity::new(701),
+            kind: DiscreteNodeKind::Atom { slot: 0 },
+        },
+        DiscreteNode {
+            occurrence_index: 1,
+            subformula: PreparedSubformulaIdentity::new(702),
+            kind: DiscreteNodeKind::True,
+        },
+    ];
+    let slots = one_slot();
+    let graph = DiscreteGraphInput {
+        edition: DISCRETE_GRAPH_V1,
+        profile: "mltl.closed-trace/v1",
+        extent: DiscreteExtent::Closed { last: 4 },
+        root: 1,
+        prepared_formula: PreparedFormulaIdentity::new(70),
+        nodes: &nodes,
+        atom_slots: &slots,
+    };
+    let (detached_plan, mut host) =
+        prepare_plan(graph, ExecutionRegistryIdentity::new(70), limits());
+    assert!(detached_plan.atom_read_order().is_empty());
+    assert_eq!(detached_plan.summary().atom_read_count, 0);
+    let property = detached_plan.property();
+    let mut state = ExecutionState::new(
+        property,
+        ExecutionBindingIdentity::new(701),
+        execution_stream(property),
+        execution_limits(1),
+        &mut host,
+    )
+    .expect("constant root needs no atom support");
+    state
+        .advance(
+            property,
+            AdvanceInput {
+                cursor: 0,
+                position: 0,
+                progressed: true,
+                counted_edge: true,
+                active: true,
+                #[cfg(feature = "infinite-trace")]
+                closes_loop: false,
+                #[cfg(feature = "infinite-trace")]
+                loop_start: None,
+            },
+            &mut host,
+        )
+        .expect("constant root advances without detached read");
+    assert_eq!(host.reads, 0);
+
+    let future_nodes = [
+        DiscreteNode {
+            occurrence_index: 0,
+            subformula: PreparedSubformulaIdentity::new(711),
+            kind: DiscreteNodeKind::Atom { slot: 0 },
+        },
+        DiscreteNode {
+            occurrence_index: 1,
+            subformula: PreparedSubformulaIdentity::new(712),
+            kind: DiscreteNodeKind::Future {
+                interval: DiscreteInterval {
+                    start: 0,
+                    end: Some(5),
+                },
+                operand: 0,
+            },
+        },
+    ];
+    let future_graph = DiscreteGraphInput {
+        nodes: &future_nodes,
+        prepared_formula: PreparedFormulaIdentity::new(71),
+        ..graph
+    };
+    let (future_plan, _host) =
+        prepare_plan(future_graph, ExecutionRegistryIdentity::new(71), limits());
+    assert_eq!(
+        future_plan.summary().lookahead,
+        tl_mltl::TemporalReach::Finite(5)
+    );
+    assert_eq!(
+        future_plan.summary().past_reach,
+        tl_mltl::TemporalReach::Finite(0)
+    );
+}
+
 // Trace: FR-043-AC-1, FR-043-AC-5
 #[test]
 fn plan_scratch_reservation_is_host_charged_and_released() {
@@ -843,9 +1006,27 @@ fn plan_scratch_reservation_is_host_charged_and_released() {
         &mut host,
     )
     .expect("graph prepares");
-    assert_eq!(host.reserved, plan.summary().atom_read_count * 8);
-    plan.release(&mut host);
-    assert_eq!(host.reserved, 0);
+    assert_eq!(
+        host.reserved.load(Ordering::Relaxed),
+        plan.summary().atom_read_count * 8
+    );
+    let property = plan.property();
+    let state = ExecutionState::new(
+        property,
+        ExecutionBindingIdentity::new(82),
+        execution_stream(property),
+        execution_limits(1),
+        &mut host,
+    )
+    .expect("state storage is reserved");
+    assert!(host.reserved.load(Ordering::Relaxed) > plan.summary().atom_read_count * 8);
+    drop(state);
+    assert_eq!(
+        host.reserved.load(Ordering::Relaxed),
+        plan.summary().atom_read_count * 8
+    );
+    drop(plan);
+    assert_eq!(host.reserved.load(Ordering::Relaxed), 0);
 
     host.stop_reserve = Some(HostStop::Storage(82));
     assert_eq!(
@@ -858,7 +1039,7 @@ fn plan_scratch_reservation_is_host_charged_and_released() {
         .err(),
         Some(PlanPreparationError::Host(HostStop::Storage(82)))
     );
-    assert_eq!(host.reserved, 0);
+    assert_eq!(host.reserved.load(Ordering::Relaxed), 0);
 }
 
 // Trace: FR-043-AC-5, FR-043-AC-6
@@ -884,6 +1065,7 @@ fn cancel_and_work_stops_preserve_payload_and_leave_binding_unadvanced() {
     )
     .expect("state allocates");
     let input = AdvanceInput {
+        cursor: 4,
         position: 4,
         progressed: false,
         counted_edge: false,
@@ -913,6 +1095,7 @@ fn cancel_and_work_stops_preserve_payload_and_leave_binding_unadvanced() {
         state.advance(
             property,
             AdvanceInput {
+                cursor: 5,
                 position: 3,
                 ..input
             },
@@ -967,6 +1150,7 @@ fn open_boundary_is_not_committed_even_without_atom_slots() {
         state.advance(
             property,
             AdvanceInput {
+                cursor: 5,
                 position: 5,
                 progressed: false,
                 counted_edge: false,
