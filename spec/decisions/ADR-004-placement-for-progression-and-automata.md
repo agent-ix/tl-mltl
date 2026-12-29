@@ -59,7 +59,9 @@ This option keeps the mechanics available to independent permissive consumers.
 
 - **Repository:** `agent-ix/filament-mltl`.
 - **Package:** the existing bridge package `filament-mltl`, with progression
-  and automata modules owned there.
+  and automata modules owned there. A new AGPL repository is allowed only if a
+  concrete fit review shows that one of these capabilities cannot live in this
+  package; that finding requires an ADR amendment before implementation moves.
 - **Features:** the bridge exposes non-default Cargo features `progression` and
   `automata`, with corresponding modules under `filament_mltl`. Each feature
   builds independently and both build together.
@@ -94,11 +96,13 @@ explicit permission.
 
 ## Consequences
 
-The AGPL bridge layer is the single home for progression and automata; it
-consumes released TL public ports. Existing TL and bridge semantics remain the
-parity reference through migration. TL word evaluation stays in TL. The
-production TL crate family remains Apache-2.0 available under its existing dual
-terms and does not depend on `filament-mltl`.
+The existing `filament-mltl` package is the single home for progression and
+automata; it consumes released TL public ports. A different AGPL repository is
+permitted only after a concrete fit review shows a capability cannot fit in
+that package, with an ADR amendment before implementation moves. Existing TL
+and bridge semantics remain the parity reference through migration. TL word
+evaluation stays in TL. The production TL crate family remains Apache-2.0
+available under its existing dual terms and does not depend on `filament-mltl`.
 
 ## Alternatives Considered
 
