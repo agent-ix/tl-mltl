@@ -30,15 +30,17 @@ without rescanning prior history.
 - Its opaque prepared formula identity, subformula identities, occurrence
   rows, and atom-slot equivalence mapping, retained from the host's one checked
   preparation walk.
-- Per-binding extent, closed/open end, origin or cutoff, optional nonempty
-  loop, ordered positions, progress events, and per-edge count mask.
+- Per-binding closed/open end, origin or cutoff, optional nonempty loop,
+  ordered positions, progress events, and per-edge count mask. Extent comes
+  from the validated graph view; callers do not supply a second extent.
 - Per-binding activation mode and keyed known, missing, or conflicting atom
   cells.
 - Host callbacks for position/atom reads, cancellation, work accounting, and
   fallible scratch reservation.
-- A host-declared carried-state storage policy for each binding: a finite
-  position/byte bound, or explicitly permitted dynamic growth with a finite
-  byte ceiling and pre-allocation accounting.
+- A host-declared carried-state storage policy for each binding: either a
+  finite live-carry position/byte bound independent of cumulative input length,
+  or explicitly permitted dynamic growth with a finite byte ceiling and
+  pre-allocation accounting.
 
 ## Outputs
 
@@ -78,19 +80,23 @@ The API SHALL expose the opaque `PreparedFormulaIdentity` and
 admitted profile, and an opaque `ExecutionState` handle for each binding or
 monitor. The host registry MUST assign one prepared identity only to a matching
 canonical graph/profile cohort and MUST scope its identity namespace to that
-registry. Binding-specific extent and end shape, origin or cutoff, activation
-mode, positions, progress, count mask, and keyed cell completions belong to
-`ExecutionState`, not the reusable property. A prepared property handle SHALL
+registry. The execution state SHALL use the extent from the validated graph
+view. TL SHALL refuse a contradictory duplicate extent before evaluation.
+Binding-specific end shape, origin or cutoff, activation mode, positions,
+progress, count mask, and keyed cell completions belong to `ExecutionState`,
+not the reusable property. A prepared property handle SHALL
 be reusable across eligible bindings while all dynamic state remains per
 binding.
 
-An execution state SHALL preserve extent, closed/open ends, finite/lasso shape,
+An execution state SHALL preserve the graph-admitted extent, closed/open ends,
+finite/lasso shape,
 origin/cutoff, activation, silent progress positions, and each counted edge
 including the lasso-closing edge. Each missing or conflicting cell SHALL remain
 keyed within that binding's state so repeated reads and loop revisits share the
 same completion without sharing values across bindings. State admission SHALL
-require either a finite position/byte capacity or a host-approved dynamic
-growth policy with a finite byte ceiling. Every growth reservation and work
+require either a finite live-carry position/byte bound independent of total
+consumed positions or a host-approved dynamic growth policy with a finite byte
+ceiling. Every growth reservation and work
 receipt SHALL occur before allocation. Exceeding the declared limit SHALL
 return the original host stop without changing prior state or usage counts.
 Appending an observation advances one state from its cursor and reports the
@@ -126,12 +132,12 @@ preparation semantics; they do not silently select new defaults.
 |---|---|---|
 | FR-043-AC-1 | Preparation of an admitted graph reports the exact root, deterministic read order, lookahead, past reach, capabilities, and checked scratch requirement; overflow and unsupported profiles return typed refusals. | Test |
 | FR-043-AC-2 | Source and package forms with equivalent explicit prepared identities, atom-slot, binding-order, and capture inputs produce equal prepared properties and preserve the same ordered occurrence multiset; reused checked nodes at distinct occurrences remain distinct even when a supplied read-equivalence map permits reusing their atom read. | Test |
-| FR-043-AC-3 | Per-binding extent, closed/open end, origin/cutoff, activation, progress, finite/lasso loop, and count-mask inputs remain distinguishable, including a silent sample and the loop-closing edge; different bindings retain independent stream shape and count state while sharing one prepared property. | Test |
+| FR-043-AC-3 | The graph-admitted extent, per-binding closed/open end, origin/cutoff, activation, progress, finite/lasso loop, and count-mask inputs remain distinguishable, including a silent sample and the loop-closing edge; different bindings retain independent stream shape and count state while sharing one prepared property. A contradictory duplicate extent is refused before evaluation. | Test |
 | FR-043-AC-4 | Known, keyed missing, and keyed conflicting cells preserve exact key identity within each binding across repeated reads and loop revisits; bindings never share cell completions, and a missing cell is never coerced to false. | Test |
 | FR-043-AC-5 | A deterministic cancellation, work ceiling, or storage ceiling returns the original typed host stop before commit; a visit refused at the ceiling changes no count, and no default TL limit is added when the host supplied none. | Test |
 | FR-043-AC-6 | On a closed trace, each post-end atom occurrence resolves to semantic false without a host callback or cell completion, while retaining its occurrence identity; on an open end, an unavailable future is a boundary and no fabricated position or false value is read. | Test |
 | FR-043-AC-7 | Reusing one prepared formula identity within one host registry across two bindings reuses the same immutable prepared formula/property structure while occurrence, valuation, capture, fairness, product, stream, and execution-state identities remain distinct; registry or profile mismatch cannot select this prepared property. | Test |
-| FR-043-AC-8 | Repeated append/advance/resume consumes only the next observation, retains declared carried state, and reports exact cumulative/peak usage under either the finite carry bound or an explicitly permitted metered dynamic-growth ceiling; evaluation does not reread the discarded prefix, and refusal leaves the prior state unchanged. | Test |
+| FR-043-AC-8 | Repeated append/advance/resume consumes only the next observation, retains declared carried state, and reports exact cumulative/peak usage under either the finite live-carry bound or an explicitly permitted metered dynamic-growth ceiling; a long prefix whose total input exceeds the live-carry bound succeeds when live carry stays within it, evaluation does not reread the discarded prefix, and refusal leaves the prior state unchanged. | Test |
 | FR-043-AC-9 | Infinite and lasso execution APIs are unavailable unless the existing `infinite-trace` feature is explicitly enabled; enabling it does not change FSL route admission or widen the closed-past lasso exception. | Test |
 
 ## Dependencies
