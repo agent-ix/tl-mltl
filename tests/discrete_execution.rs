@@ -4934,6 +4934,7 @@ fn short_three_symbol_histories_match_origin_complete_oracles_at_every_anchor() 
             for (position, (result, expected)) in
                 actual.completed.iter().zip(expected.iter()).enumerate()
             {
+                assert!(result.active);
                 assert_eq!(
                     result.possibilities,
                     match (expected.contains(&false), expected.contains(&true)) {
@@ -4944,6 +4945,15 @@ fn short_three_symbol_histories_match_origin_complete_oracles_at_every_anchor() 
                     "history={values:?} position={position}"
                 );
             }
+            assert_eq!(
+                actual.completed.iter().position(|result| {
+                    result.possibilities == DiscreteEvaluationPossibilities::False
+                }),
+                expected
+                    .iter()
+                    .position(|outcomes| outcomes == &BTreeSet::from([false])),
+                "first failure history={values:?}"
+            );
             checked_words += 1;
         }
     }
@@ -5479,6 +5489,15 @@ fn ten_infinite_formulae_match_fixpoints_on_all_short_lassos() {
                             "formula={formula_index} prefix={prefix} values={values:?} position={position}"
                         );
                     }
+                    assert_eq!(
+                        actual.completed.iter().position(|result| {
+                            result.possibilities == DiscreteEvaluationPossibilities::False
+                        }),
+                        expected
+                            .iter()
+                            .position(|outcomes| outcomes == &BTreeSet::from([false])),
+                        "first failure formula={formula_index} prefix={prefix} values={values:?}"
+                    );
                 }
             }
         }
