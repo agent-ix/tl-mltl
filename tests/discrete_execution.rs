@@ -2325,6 +2325,98 @@ fn counted_lasso_does_not_invent_progress_on_a_zero_count_cycle() {
     );
 }
 
+#[cfg(feature = "infinite-trace")]
+// Trace: FR-044-AC-4, FR-044-AC-5
+#[test]
+fn counted_lasso_past_reach_scales_with_rows_per_counted_cycle() {
+    let nodes = [
+        DiscreteNode {
+            occurrence_index: 0,
+            subformula: PreparedSubformulaIdentity::new(1097),
+            kind: DiscreteNodeKind::Atom { slot: 0 },
+        },
+        DiscreteNode {
+            occurrence_index: 1,
+            subformula: PreparedSubformulaIdentity::new(1098),
+            kind: DiscreteNodeKind::Once {
+                interval: DiscreteInterval {
+                    start: 20,
+                    end: Some(20),
+                },
+                operand: 0,
+            },
+        },
+        DiscreteNode {
+            occurrence_index: 2,
+            subformula: PreparedSubformulaIdentity::new(1099),
+            kind: DiscreteNodeKind::Future {
+                interval: DiscreteInterval {
+                    start: 0,
+                    end: None,
+                },
+                operand: 1,
+            },
+        },
+    ];
+    let slots = one_slot();
+    let graph = atom_graph(
+        "mltl.infinite-trace/v1",
+        DiscreteExtent::Open { origin: 0 },
+        &nodes,
+        &slots,
+    );
+    let (plan, mut host) = prepare_plan(graph, ExecutionRegistryIdentity::new(109), limits());
+    host.cell = Some(AtomCell::Known(true));
+    let property = plan.property();
+    let mut state = ExecutionState::new(
+        property,
+        ExecutionBindingIdentity::new(109),
+        execution_stream(property),
+        execution_limits(32),
+        &mut host,
+    )
+    .expect("lasso word allocates");
+    for (cursor, position, counted_edge, closes_loop, loop_start) in [
+        (0, 0, true, false, None),
+        (1, 1, false, false, None),
+        (2, 0, true, true, Some(0)),
+    ] {
+        state
+            .advance(
+                property,
+                AdvanceInput {
+                    cursor,
+                    position,
+                    progressed: true,
+                    counted_edge,
+                    active: true,
+                    closes_loop,
+                    loop_start,
+                },
+                &mut host,
+            )
+            .expect("lasso row advances");
+    }
+    let outcome = tl_mltl::evaluate_at(
+        property,
+        &state,
+        0,
+        DistanceMode::Counted,
+        DiscreteEvaluationLimits {
+            max_diagnostic_polls: 1,
+            max_work: 100_000,
+            max_completions: 8,
+            max_scratch_bytes: 1_000_000,
+        },
+        &mut host,
+    )
+    .expect("anchor is retained");
+    assert_eq!(
+        outcome.completed[0].possibilities,
+        DiscreteEvaluationPossibilities::True
+    );
+}
+
 // Trace: FR-044-AC-3
 #[test]
 fn open_cutoff_does_not_turn_a_distant_unavailable_future_into_false() {

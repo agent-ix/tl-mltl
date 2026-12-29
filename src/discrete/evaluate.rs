@@ -9,7 +9,7 @@ use tl_syntax::formula::discrete::{DiscreteNodeKind, DiscreteProfile};
 
 use super::{
     AtomCell, AtomCellKey, CarriedPosition, ExecutionHost, ExecutionState, HostStop,
-    PreparedProperty, TemporalReach,
+    PreparedProperty, StorageReservation, TemporalReach,
 };
 
 /// Distance used by temporal intervals while traversing a word.
@@ -371,6 +371,10 @@ fn evaluate_all_internal<H: ExecutionHost>(
         }
     };
     let _reservation = reservation;
+    let mut output_reservations = Vec::new();
+    output_reservations
+        .try_reserve_exact(cursors.len())
+        .map_err(|_| DiscreteEvaluationError::Allocation)?;
     let mut memos = Vec::new();
     memos
         .try_reserve_exact(
@@ -395,13 +399,23 @@ fn evaluate_all_internal<H: ExecutionHost>(
     let mut completion_work = 0_u64;
     for (anchor_index, (&cursor, &anchor_row)) in cursors.iter().zip(&anchors).enumerate() {
         let retained_anchor = anchor_row.saturating_sub(prefix);
+        let available_past = match distance {
+            DistanceMode::Position => u64::try_from(retained_anchor).unwrap_or(u64::MAX),
+            DistanceMode::Counted => u64::try_from(
+                state_rows
+                    .iter()
+                    .take(retained_anchor.saturating_add(1))
+                    .skip(1)
+                    .filter(|(_, row)| row.counted_edge)
+                    .count(),
+            )
+            .unwrap_or(u64::MAX),
+        };
         let history_missing = state_rows
             .first()
             .is_some_and(|(_, first)| first.position > state.stream.origin)
             && match property.plan.summary.past_reach {
-                TemporalReach::Finite(required) => {
-                    u64::try_from(retained_anchor).unwrap_or(u64::MAX) < required
-                }
+                TemporalReach::Finite(required) => available_past < required,
                 TemporalReach::Unbounded => true,
             };
         if history_missing {
@@ -502,11 +516,85 @@ fn evaluate_all_internal<H: ExecutionHost>(
             .get(anchor_row.saturating_sub(prefix))
             .copied()
             .ok_or(DiscreteEvaluationError::CountOverflow)?;
-        let support: Vec<_> = support.into_iter().collect();
+        let support_units =
+            u64::try_from(support.len()).map_err(|_| DiscreteEvaluationError::CountOverflow)?;
+        let next_work = work
+            .checked_add(support_units)
+            .ok_or(DiscreteEvaluationError::CountOverflow)?;
+        if next_work > limits.max_work {
+            stop = Some((
+                anchor_index,
+                cursor,
+                DiscreteEvaluationStop::Limit(DiscreteEvaluationStopLimit::Work),
+            ));
+            break;
+        }
+        let support_bytes = support
+            .len()
+            .checked_mul(size_of::<AtomCellKey>())
+            .ok_or(DiscreteEvaluationError::CountOverflow)?;
+        let support_bytes_u64 =
+            u64::try_from(support_bytes).map_err(|_| DiscreteEvaluationError::CountOverflow)?;
+        let retained_support_bytes = output_reservations
+            .iter()
+            .try_fold(0_u64, |total, reservation: &StorageReservation| {
+                total.checked_add(reservation.bytes())
+            });
+        let total_scratch = table_bytes_u64
+            .checked_add(retained_support_bytes.ok_or(DiscreteEvaluationError::CountOverflow)?)
+            .and_then(|value| value.checked_add(support_bytes_u64))
+            .ok_or(DiscreteEvaluationError::CountOverflow)?;
+        if total_scratch > limits.max_scratch_bytes {
+            stop = Some((
+                anchor_index,
+                cursor,
+                DiscreteEvaluationStop::Limit(DiscreteEvaluationStopLimit::ScratchBytes),
+            ));
+            break;
+        }
+        let output_reservation = match host.reserve_storage(support_bytes_u64) {
+            Ok(reservation) if reservation.bytes() >= support_bytes_u64 => reservation,
+            Ok(_) => {
+                stop = Some((
+                    anchor_index,
+                    cursor,
+                    DiscreteEvaluationStop::Limit(DiscreteEvaluationStopLimit::ScratchBytes),
+                ));
+                break;
+            }
+            Err(host_stop) => {
+                stop = Some((
+                    anchor_index,
+                    cursor,
+                    DiscreteEvaluationStop::Host(host_stop),
+                ));
+                break;
+            }
+        };
+        if let Err(host_stop) = host.charge_work(support_units) {
+            stop = Some((
+                anchor_index,
+                cursor,
+                DiscreteEvaluationStop::Host(host_stop),
+            ));
+            break;
+        }
+        work = next_work;
+        let mut support_keys = Vec::new();
+        support_keys
+            .try_reserve_exact(support.len())
+            .map_err(|_| DiscreteEvaluationError::Allocation)?;
+        support_keys.extend(support);
+        output_reservations.push(output_reservation);
         let possibilities = match (can_be_false, can_be_true) {
             (true, false) => DiscreteEvaluationPossibilities::False,
             (false, true) => DiscreteEvaluationPossibilities::True,
             _ => DiscreteEvaluationPossibilities::Both,
+        };
+        let decisive = if possibilities == DiscreteEvaluationPossibilities::Both {
+            None
+        } else {
+            decisive
         };
         completed.push(DiscreteEvaluation {
             cursor,
@@ -516,7 +604,7 @@ fn evaluate_all_internal<H: ExecutionHost>(
             reason,
             decisive_atom: decisive,
             decisive_position: decisive.map(|key: AtomCellKey| key.position),
-            support,
+            support: support_keys,
         });
     }
     Ok(DiscreteEvaluationBatch {
@@ -809,9 +897,30 @@ fn evaluation_rows(
             .try_reserve_exact(closure_index - cycle_start + 1)
             .map_err(|_| DiscreteEvaluationError::Allocation)?;
         loop_rows.extend((cycle_start..=closure_index).map(|index| state_rows[index]));
+        let loop_length =
+            u64::try_from(loop_rows.len()).map_err(|_| DiscreteEvaluationError::CountOverflow)?;
         let past_margin = match property.plan.summary.past_reach {
             TemporalReach::Finite(value) => value,
             TemporalReach::Unbounded => maximum_past_offset(property)?,
+        };
+        let counted_progress = loop_rows
+            .iter()
+            .filter(|(_, metadata)| metadata.counted_edge)
+            .count();
+        let past_rows = match distance {
+            DistanceMode::Position => past_margin,
+            DistanceMode::Counted if counted_progress == 0 => 0,
+            DistanceMode::Counted => {
+                let counted_progress = u64::try_from(counted_progress)
+                    .map_err(|_| DiscreteEvaluationError::CountOverflow)?;
+                let cycles = past_margin
+                    .checked_add(counted_progress - 1)
+                    .ok_or(DiscreteEvaluationError::CountOverflow)?
+                    / counted_progress;
+                cycles
+                    .checked_mul(loop_length)
+                    .ok_or(DiscreteEvaluationError::CountOverflow)?
+            }
         };
         cycle_settle_rows = Some(
             property
@@ -820,13 +929,11 @@ fn evaluation_rows(
                 .nodes()
                 .len()
                 .checked_add(
-                    usize::try_from(past_margin)
+                    usize::try_from(past_rows)
                         .map_err(|_| DiscreteEvaluationError::CountOverflow)?,
                 )
                 .ok_or(DiscreteEvaluationError::CountOverflow)?,
         );
-        let loop_length =
-            u64::try_from(loop_rows.len()).map_err(|_| DiscreteEvaluationError::CountOverflow)?;
         let lookahead = match distance {
             DistanceMode::Position => future,
             DistanceMode::Counted => future
@@ -841,7 +948,7 @@ fn evaluation_rows(
             .checked_mul(convergence_cycles)
             .ok_or(DiscreteEvaluationError::CountOverflow)?;
         let extra = lookahead
-            .checked_add(past_margin)
+            .checked_add(past_rows)
             .and_then(|value| value.checked_add(convergence))
             .ok_or(DiscreteEvaluationError::CountOverflow)?;
         future = extra;
@@ -995,7 +1102,11 @@ fn evaluate_node<H: ExecutionHost>(
     let node_count = property.plan.graph.nodes().len();
     let row_count = rows.len();
     let root = usize::try_from(property.root()).map_err(|_| EvalStop::Allocation)?;
-    let mut stack = vec![(root, anchor, false)];
+    let mut stack = Vec::new();
+    stack
+        .try_reserve_exact(1)
+        .map_err(|_| EvalStop::Allocation)?;
+    stack.push((root, anchor, false));
     while let Some((node_index, row_index, leaving)) = stack.pop() {
         let key = node_index
             .checked_mul(row_count)
@@ -1016,6 +1127,7 @@ fn evaluate_node<H: ExecutionHost>(
             .get(node_index)
             .ok_or(EvalStop::Allocation)?;
         if !leaving {
+            stack.try_reserve(1).map_err(|_| EvalStop::Allocation)?;
             stack.push((node_index, row_index, true));
             let dependencies =
                 dependencies(node.kind, row_index, rows, cycle, open_limit, distance)
@@ -1030,6 +1142,7 @@ fn evaluate_node<H: ExecutionHost>(
                     .and_then(|base| base.checked_add(child_row))
                     .ok_or(EvalStop::Allocation)?;
                 if memo.get(child_key).is_none_or(Option::is_none) {
+                    stack.try_reserve(1).map_err(|_| EvalStop::Allocation)?;
                     stack.push((child, child_row, false));
                 }
             }
@@ -1076,18 +1189,18 @@ fn dependencies(
     let mut result = Vec::new();
     match kind {
         DiscreteNodeKind::False | DiscreteNodeKind::True | DiscreteNodeKind::Atom { .. } => {}
-        DiscreteNodeKind::Not { operand } => result.push((operand, row)),
+        DiscreteNodeKind::Not { operand } => push_dependency(&mut result, (operand, row))?,
         DiscreteNodeKind::StrongPrevious { operand } => {
             for candidate in candidates(rows, row, true, 1, Some(1), cycle, open_limit, distance)? {
-                result.push((operand, candidate));
+                push_dependency(&mut result, (operand, candidate))?;
             }
         }
         DiscreteNodeKind::And { left, right }
         | DiscreteNodeKind::Or { left, right }
         | DiscreteNodeKind::Implies { left, right }
         | DiscreteNodeKind::Equivalent { left, right } => {
-            result.push((left, row));
-            result.push((right, row));
+            push_dependency(&mut result, (left, row))?;
+            push_dependency(&mut result, (right, row))?;
         }
         DiscreteNodeKind::Future { interval, operand }
         | DiscreteNodeKind::Globally { interval, operand }
@@ -1107,7 +1220,7 @@ fn dependencies(
                 open_limit,
                 distance,
             )? {
-                result.push((operand, candidate));
+                push_dependency(&mut result, (operand, candidate))?;
             }
         }
         DiscreteNodeKind::Until {
@@ -1145,18 +1258,22 @@ fn dependencies(
                 distance,
             )?;
             for target in targets {
-                result.push((right, target));
-                result.extend(
-                    guard_path(rows, row, target, past, interval.start, distance)?
-                        .into_iter()
-                        .map(|index| (left, index)),
-                );
+                push_dependency(&mut result, (right, target))?;
+                let path = guard_path(rows, row, target, past, interval.start, distance)?;
+                result.try_reserve(path.len()).map_err(|_| ())?;
+                result.extend(path.into_iter().map(|index| (left, index)));
             }
         }
     }
     result.sort_unstable();
     result.dedup();
     Ok(result)
+}
+
+fn push_dependency(result: &mut Vec<(u64, usize)>, value: (u64, usize)) -> Result<(), ()> {
+    result.try_reserve(1).map_err(|_| ())?;
+    result.push(value);
+    Ok(())
 }
 
 fn candidates(
@@ -1201,6 +1318,7 @@ fn candidates(
             }
         }
         if offset >= start && end.is_none_or(|end| offset <= end) {
+            result.try_reserve(1).map_err(|_| ())?;
             result.push(row);
         }
         let next = if past {
@@ -1501,9 +1619,7 @@ fn evaluate_kind(
                 };
                 if guard && witness {
                     output.value = !dual;
-                    if !dual {
-                        output.decisive = right_value.decisive;
-                    }
+                    output.decisive = right_value.decisive;
                     merge(&mut output, right_value);
                     break;
                 }
