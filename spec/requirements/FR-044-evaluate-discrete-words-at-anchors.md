@@ -311,6 +311,18 @@ requesting positions or atoms. Before closure or after its rollback, this
 entry point SHALL return a typed still-open refusal before evaluating or
 applying finite false extension.
 
+An open InfiniteTrace origin binding MAY use the residual program for a
+zero-lower unbounded `Globally` over exactly one admitted atom. This
+instruction SHALL use the common unary reducer in the polarity of the
+counterexample search. An observed prefix SHALL remain pending until a
+known false candidate makes the verdict extension-stable. The residual
+SHALL preserve the earliest known false candidate separately from any
+decisive key in an unknown completion, and SHALL preserve the original
+origin and first unknown reason. A binding with no admitted origin SHALL
+refuse anchor settlement. The open instruction SHALL refuse finite close,
+cutoff and lasso closure. Optional ordered support SHALL be bounded by the
+declared retention limit and SHALL contain only admitted observation keys.
+
 ## Acceptance Criteria
 
 | ID | Criteria | Verification |
@@ -329,6 +341,7 @@ applying finite false extension.
 | FR-044-AC-12 | Evaluate the same originally open one-row state before closure, after an explicit close at that row, and after undoing the close. A formula requiring a true next-position atom remains pending in both open cases and is false in the closed case. Evaluation of the closed state preserves the original property and performs no observation read. | unit-testing |
 | FR-044-AC-13 | For origin-activated positional `Future[1,2] p` on an admitted finite-profile word, the original prepared property emits the versioned existential-position program with the original atom and bounds. A property outside the class emits no residual program. After the same inputs, closing a one-row residual and a sufficiently retained evaluator yields the same ordered support, first reason and decisive key at the evicted anchor. Closing the residual requires no observation callback. Verify stale cursor and open boundary behavior and that structural evidence or undo capacity refusals leave carry unchanged. Undo and retry reproduce the same carry and result. | unit-testing |
 | FR-044-AC-14 | On the FR-043 sparse recovery corpus, immutable settlement agrees with reversible close and retained-anchor evaluation. Recover a committed closed residual and reproduce settlement after origin eviction with no position or atom callback, carry mutation or undo data. Exercise residual search and output-size refusals against the caller's declared limits. Settlement on an open or rolled-back binding returns the typed still-open refusal before evaluating. | unit-testing |
+| FR-044-AC-15 | For a zero-lower InfiniteTrace `Globally` over one atom, compare open-prefix possibilities and reason with retained evaluation. Verify missing origin refusal, pending healthy prefixes, first concrete false after repeated eviction and an earlier unknown that cannot become the concrete witness. Later breaches, rollback and authenticated recovery preserve the original origin and first concrete witness. Ordered support contains exactly the observed keys within its declared cap. | unit-testing |
 
 ## Dependencies
 

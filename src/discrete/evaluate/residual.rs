@@ -33,6 +33,42 @@ pub enum ResidualInstruction {
         /// Inclusive upper visit offset.
         end: u64,
     },
+    /// Universal safety over the observed prefix of an infinite origin binding.
+    ForAllOpenPositions {
+        /// Original single slot in the prepared read order.
+        atom: AtomSlotIdentity,
+    },
+}
+
+impl ResidualInstruction {
+    const fn is_open_prefix(self) -> bool {
+        matches!(self, Self::ForAllOpenPositions { .. })
+    }
+
+    const fn atom(self) -> AtomSlotIdentity {
+        match self {
+            Self::ExistsOverPositions { atom, .. } | Self::ForAllOpenPositions { atom } => atom,
+        }
+    }
+
+    const fn window(self) -> (u64, Option<u64>) {
+        match self {
+            Self::ExistsOverPositions { start, end, .. } => (start, Some(end)),
+            Self::ForAllOpenPositions { .. } => (0, None),
+        }
+    }
+
+    fn admits_stream(self, stream: ExecutionStream) -> bool {
+        matches!(stream.extent, DiscreteExtent::Open { .. })
+            && (!self.is_open_prefix() || stream.cutoff.is_none())
+    }
+
+    fn reduction_cell(self, cell: AtomCell) -> (Option<bool>, Option<DiscreteEvaluationReason>) {
+        let (known, reason) = residual_cell(cell);
+        // A known false is an extension-stable existential witness in the
+        // complement. Carry and validate the same witness pair in that polarity.
+        (known.map(|value| value ^ self.is_open_prefix()), reason)
+    }
 }
 
 /// Executable residual program bound to the exact original prepared property.
@@ -43,16 +79,14 @@ pub struct ResidualProgram<'plan, 'graph> {
 }
 
 impl<'plan, 'graph> PreparedProperty<'plan, 'graph> {
-    /// Lowers the bounded positional future class to its executable program.
+    /// Lowers an admitted bounded future or open safety origin to its program.
     ///
     /// Returns no program for properties outside the supported residual class.
     ///
     /// Implements: FR-044-AC-13
     pub fn residual_program(self) -> Option<ResidualProgram<'plan, 'graph>> {
         let graph = self.plan.graph;
-        if !matches!(graph.extent(), DiscreteExtent::Open { .. })
-            || graph.profile() == DiscreteProfile::InfiniteTraceV1
-        {
+        if !matches!(graph.extent(), DiscreteExtent::Open { .. }) {
             return None;
         }
         let node = |index| {
@@ -60,8 +94,23 @@ impl<'plan, 'graph> PreparedProperty<'plan, 'graph> {
                 .ok()
                 .and_then(|index| graph.nodes().get(index))
         };
-        let DiscreteNodeKind::Future { interval, operand } = node(self.root())?.kind else {
-            return None;
+        let (operand, window) = match node(self.root())?.kind {
+            DiscreteNodeKind::Future { interval, operand }
+                if graph.profile() != DiscreteProfile::InfiniteTraceV1 =>
+            {
+                let end = interval.end?;
+                end.checked_sub(interval.start)?.checked_add(1)?;
+                (operand, Some((interval.start, end)))
+            }
+            DiscreteNodeKind::Globally { interval, operand }
+                if cfg!(feature = "infinite-trace")
+                    && graph.profile() == DiscreteProfile::InfiniteTraceV1
+                    && interval.start == 0
+                    && interval.end.is_none() =>
+            {
+                (operand, None)
+            }
+            _ => return None,
         };
         let DiscreteNodeKind::Atom { slot } = node(operand)?.kind else {
             return None;
@@ -69,18 +118,15 @@ impl<'plan, 'graph> PreparedProperty<'plan, 'graph> {
         if self.plan.read_order.as_slice() != [slot] {
             return None;
         }
-        let end = interval.end?;
-        end.checked_sub(interval.start)?.checked_add(1)?;
         let atom = graph
             .atom_slots()
             .get(usize::try_from(slot).ok()?)?
             .identity();
         Some(ResidualProgram {
             property: self,
-            instruction: ResidualInstruction::ExistsOverPositions {
-                atom,
-                start: interval.start,
-                end,
+            instruction: match window {
+                Some((start, end)) => ResidualInstruction::ExistsOverPositions { atom, start, end },
+                None => ResidualInstruction::ForAllOpenPositions { atom },
             },
         })
     }
@@ -152,6 +198,8 @@ pub struct ResidualSettlement<P> {
     pub evaluation: DiscreteEvaluationBatch<P>,
     /// Distinguishes omitted support from an explicitly requested empty list.
     pub detail: ResidualDetail,
+    /// First known-false observation that establishes an open safety breach.
+    pub concrete_breach: Option<AtomCellKey>,
 }
 
 impl<P> std::ops::Deref for ResidualSettlement<P> {
@@ -225,9 +273,7 @@ pub struct ResidualUndo {
 pub struct ResidualExecution<'plan, 'graph, Activation> {
     execution: ExecutionState<'plan, 'graph>,
     activation: Activation,
-    start: u64,
-    end: u64,
-    slot: AtomSlotIdentity,
+    instruction: ResidualInstruction,
     continuation: Continuation,
     evidence: Option<Vec<AtomCellKey>>,
     limits: ResidualLimits,
@@ -259,11 +305,10 @@ impl<'plan, 'graph, Activation> ResidualExecution<'plan, 'graph, Activation> {
         limits: ResidualLimits,
         host: &mut H,
     ) -> Result<Self, ResidualError<H::Payload>> {
-        if !matches!(stream.extent, DiscreteExtent::Open { .. }) {
+        if !program.instruction.admits_stream(stream) {
             return Err(ResidualError::UnsupportedProperty);
         }
-        let ResidualInstruction::ExistsOverPositions { atom, start, end } = program.instruction;
-        let storage = ResidualStorage::for_window(start, end, limits)?;
+        let storage = ResidualStorage::for_instruction(program.instruction, limits)?;
         let execution = ExecutionState::new_bounded(
             program.property,
             binding,
@@ -277,9 +322,7 @@ impl<'plan, 'graph, Activation> ResidualExecution<'plan, 'graph, Activation> {
         Ok(Self {
             execution,
             activation,
-            start,
-            end,
-            slot: atom,
+            instruction: program.instruction,
             continuation: Continuation {
                 anchor: None,
                 unknowns: 0,
@@ -312,7 +355,12 @@ impl<'plan, 'graph, Activation> ResidualExecution<'plan, 'graph, Activation> {
         host: &mut H,
     ) -> Result<(AdvanceResult, Option<ResidualUndo>), ResidualError<H::Payload>> {
         let ordinal = self.execution.usage().positions;
-        let in_window = (self.start..=self.end).contains(&ordinal);
+        #[cfg(feature = "infinite-trace")]
+        if self.instruction.is_open_prefix() && (input.closes_loop || input.loop_start.is_some()) {
+            return Err(ExecutionError::InvalidLoopClosure.into());
+        }
+        let (start, end) = self.instruction.window();
+        let in_window = ordinal >= start && end.is_none_or(|end| ordinal <= end);
         let evidence_len = self.evidence.as_ref().map_or(0, Vec::len);
         let prior = self.continuation;
         let origin = self.execution.stream.origin;
@@ -360,7 +408,7 @@ impl<'plan, 'graph, Activation> ResidualExecution<'plan, 'graph, Activation> {
         let Some((row, [Some(cell)])) = self.execution.carry_row(self.execution.len - 1) else {
             return Err(ResidualError::UnsupportedProperty);
         };
-        let (known, reason) = residual_cell(*cell);
+        let (known, reason) = self.instruction.reduction_cell(*cell);
         // Counts above 63 all have the identical completion refusal.
         self.continuation.unknowns =
             (self.continuation.unknowns + usize::from(known.is_none())).min(u64::BITS as usize);
@@ -368,7 +416,7 @@ impl<'plan, 'graph, Activation> ResidualExecution<'plan, 'graph, Activation> {
         if in_window {
             let key = AtomCellKey {
                 position: row.position,
-                slot: self.slot,
+                slot: self.instruction.atom(),
             };
             self.continuation
                 .lower
@@ -400,6 +448,9 @@ impl<'plan, 'graph, Activation> ResidualExecution<'plan, 'graph, Activation> {
         host: &mut H,
     ) -> Result<(ResidualSettlement<H::Payload>, Option<ResidualUndo>), ResidualError<H::Payload>>
     {
+        if self.instruction.is_open_prefix() {
+            return Err(ExecutionCloseError::NotFiniteOpen.into());
+        }
         let anchor = self
             .continuation
             .anchor
@@ -411,7 +462,7 @@ impl<'plan, 'graph, Activation> ResidualExecution<'plan, 'graph, Activation> {
             || check_residual_undo(retention, 0),
             host,
         )?;
-        let evaluation = self.evaluate_closed(anchor, limits, host);
+        let evaluation = self.evaluate(anchor, limits, host);
         if evaluation
             .as_ref()
             .is_ok_and(|batch| batch.stopped_at.is_none())
@@ -455,7 +506,26 @@ impl<'plan, 'graph, Activation> ResidualExecution<'plan, 'graph, Activation> {
             .continuation
             .anchor
             .ok_or(ResidualError::MissingAnchor)?;
-        self.evaluate_closed(anchor, limits, host)
+        self.evaluate(anchor, limits, host)
+            .map_err(ResidualError::Evaluation)
+    }
+
+    /// Settles an admitted open safety prefix without closing or advancing it.
+    ///
+    /// Implements: FR-044-AC-15
+    pub fn settle_open<H: ExecutionHost>(
+        &self,
+        limits: DiscreteEvaluationLimits,
+        host: &mut H,
+    ) -> Result<ResidualSettlement<H::Payload>, ResidualError<H::Payload>> {
+        if !self.instruction.is_open_prefix() {
+            return Err(ResidualError::UnsupportedProperty);
+        }
+        let anchor = self
+            .continuation
+            .anchor
+            .ok_or(ResidualError::MissingAnchor)?;
+        self.evaluate(anchor, limits, host)
             .map_err(ResidualError::Evaluation)
     }
 
@@ -469,20 +539,23 @@ impl<'plan, 'graph, Activation> ResidualExecution<'plan, 'graph, Activation> {
         Ok(())
     }
 
-    fn evaluate_closed<H: ExecutionHost>(
+    fn evaluate<H: ExecutionHost>(
         &self,
         anchor: CarriedPosition,
         limits: DiscreteEvaluationLimits,
         host: &mut H,
     ) -> Result<ResidualSettlement<H::Payload>, DiscreteEvaluationError> {
         let count_error = DiscreteEvaluationError::CountOverflow;
-        self.execution
-            .last_position
-            .and_then(|last| last.checked_add(self.end))
-            .ok_or(count_error)?;
+        if let Some(end) = self.instruction.window().1 {
+            self.execution
+                .last_position
+                .and_then(|last| last.checked_add(end))
+                .ok_or(count_error)?;
+        }
         let stop = |stop| {
             Ok(ResidualSettlement {
                 detail: self.limits.detail,
+                concrete_breach: None,
                 evaluation: DiscreteEvaluationBatch {
                     completed: Vec::new(),
                     stopped_at: Some((0, anchor.cursor, stop)),
@@ -518,20 +591,43 @@ impl<'plan, 'graph, Activation> ResidualExecution<'plan, 'graph, Activation> {
         }
         let lower = self.continuation.lower;
         let upper = self.continuation.upper;
-        let possibilities = possibilities(!lower.value, upper.value);
-        let decisive_atom = lower.decisive;
+        let (possibilities, reason, decisive_atom, concrete_breach) =
+            if self.instruction.is_open_prefix() {
+                let breach = lower.decisive;
+                let reason = lower
+                    .reason
+                    .or(Some(DiscreteEvaluationReason::OpenBoundary));
+                if lower.extension_stable(false, true, true) {
+                    (
+                        DiscreteEvaluationPossibilities::False,
+                        reason,
+                        upper.decisive,
+                        breach,
+                    )
+                } else {
+                    (DiscreteEvaluationPossibilities::Both, reason, None, None)
+                }
+            } else {
+                (
+                    possibilities(!lower.value, upper.value),
+                    lower.reason,
+                    lower.decisive,
+                    None,
+                )
+            };
         completed.push(DiscreteEvaluation {
             cursor: anchor.cursor,
             position: anchor.position,
             active: anchor.active,
             possibilities,
-            reason: lower.reason,
+            reason,
             support,
             decisive_atom,
             decisive_position: decisive_atom.map(|key| key.position),
         });
         Ok(ResidualSettlement {
             detail: self.limits.detail,
+            concrete_breach,
             evaluation: DiscreteEvaluationBatch {
                 completed,
                 stopped_at: None,
@@ -553,16 +649,22 @@ struct ResidualStorage {
 }
 
 impl ResidualStorage {
-    fn for_window<P>(
-        start: u64,
-        end: u64,
+    fn for_instruction<P>(
+        instruction: ResidualInstruction,
         limits: ResidualLimits,
     ) -> Result<Self, ResidualError<P>> {
-        let capacity = end
-            .checked_sub(start)
-            .and_then(|distance| distance.checked_add(1))
-            .ok_or(ResidualError::UnsupportedProperty)?
-            .min(limits.max_evidence_keys);
+        if limits.detail == ResidualDetail::OutcomeOnly {
+            return Ok(Self { capacity: 0 });
+        }
+        let (start, end) = instruction.window();
+        let capacity = match end {
+            Some(end) => end
+                .checked_sub(start)
+                .and_then(|distance| distance.checked_add(1))
+                .ok_or(ResidualError::UnsupportedProperty)?
+                .min(limits.max_evidence_keys),
+            None => limits.max_evidence_keys,
+        };
         let capacity = usize::try_from(capacity).map_err(|_| ResidualError::Allocation)?;
         Ok(Self { capacity })
     }

@@ -399,3 +399,218 @@ fn assert_still_open(residual: &Residual<'_, '_>, host: &mut TestHost) {
 fn atom_callbacks(host: &TestHost) -> (u64, u64) {
     (host.reads, host.availability_reads)
 }
+
+#[cfg(feature = "infinite-trace")]
+// Trace: TC-214, FR-044-AC-15
+#[test]
+fn open_global_keeps_first_concrete_breach_after_eviction() {
+    let nodes = [
+        one_atom_nodes()[0],
+        DiscreteNode {
+            occurrence_index: 1,
+            subformula: PreparedSubformulaIdentity::new(1002),
+            kind: DiscreteNodeKind::Globally {
+                interval: DiscreteInterval {
+                    start: 0,
+                    end: None,
+                },
+                operand: 0,
+            },
+        },
+    ];
+    let slots = one_slot();
+    let graph = atom_graph(
+        "mltl.infinite-trace/v1",
+        DiscreteExtent::Open { origin: 0 },
+        &nodes,
+        &slots,
+    );
+    let (plan, _) = prepare_plan(graph, ExecutionRegistryIdentity::new(19), limits());
+    let property = plan.property();
+    let program = property.residual_program().unwrap();
+    assert_eq!(
+        program.instruction(),
+        ResidualInstruction::ForAllOpenPositions {
+            atom: slots[0].identity()
+        }
+    );
+    let evaluate = DiscreteEvaluationLimits {
+        max_completions: 1_024,
+        max_work: 100_000,
+        ..EVALUATION_LIMITS
+    };
+    for detail in [ResidualDetail::OutcomeOnly, ResidualDetail::OrderedSupport] {
+        let owner = Owner {
+            property,
+            program,
+            binding: ExecutionBindingIdentity::new(7),
+            stream: execution_stream(property),
+            detail,
+        };
+        for before_breach in [
+            AtomCell::Known(true),
+            AtomCell::Missing(AtomCellIdentity::new(89)),
+            AtomCell::Conflicting(AtomCellIdentity::new(90)),
+        ] {
+            let mut host = TestHost::default();
+            let mut retained = ExecutionState::new(
+                property,
+                owner.binding,
+                owner.stream,
+                execution_limits(4),
+                &mut host,
+            )
+            .unwrap();
+            let mut residual = owner.start(&mut host);
+            assert_eq!(
+                residual.settle_open(evaluate, &mut host),
+                Err(ResidualError::MissingAnchor)
+            );
+            assert!(matches!(
+                tl_mltl::evaluate_at(
+                    property,
+                    &retained,
+                    0,
+                    DistanceMode::Position,
+                    evaluate,
+                    &mut host
+                ),
+                Err(DiscreteEvaluationError::AnchorNotRetained { .. })
+            ));
+            let mut breach_undo = None;
+            for (position, cell) in [
+                (0, AtomCell::Known(true)),
+                (2, before_breach),
+                (5, AtomCell::Known(false)),
+                (7, AtomCell::Known(false)),
+            ] {
+                let input = transition_input(position);
+                host.cell = Some(cell);
+                retained.advance(property, input, &mut host).unwrap();
+                let (advanced, undo) = residual.advance(input, &mut host).unwrap();
+                assert_eq!(advanced, AdvanceResult::Observed);
+                let settled = assert_open_matches_retained(
+                    property, &retained, &residual, evaluate, &mut host,
+                );
+                if position >= 5 {
+                    assert_eq!(settled, Some(5));
+                    assert_eq!(
+                        residual.execution().carried_position(0).unwrap().position,
+                        position
+                    );
+                    let (restored, mut restore_host) = owner.restore(&residual_data(&residual));
+                    assert_eq!(
+                        restored.settle_open(evaluate, &mut restore_host).unwrap(),
+                        residual.settle_open(evaluate, &mut host).unwrap()
+                    );
+                    assert_eq!(atom_callbacks(&restore_host), (0, 0));
+                    if position == 5 {
+                        breach_undo = undo;
+                    } else {
+                        residual.rollback(&mut undo.unwrap()).unwrap();
+                        assert_eq!(
+                            residual
+                                .settle_open(evaluate, &mut host)
+                                .unwrap()
+                                .concrete_breach
+                                .unwrap()
+                                .position,
+                            5
+                        );
+                    }
+                } else {
+                    assert_eq!(settled, None);
+                }
+            }
+            let loop_input = AdvanceInput {
+                closes_loop: true,
+                loop_start: Some(2),
+                ..transition_input(2)
+            };
+            assert!(matches!(
+                residual.advance(loop_input, &mut host),
+                Err(ResidualError::Execution(ExecutionError::InvalidLoopClosure))
+            ));
+            assert_eq!(
+                residual
+                    .close(closure_at(7), evaluate, &mut host)
+                    .unwrap_err(),
+                ResidualError::Close(ExecutionCloseError::NotFiniteOpen)
+            );
+            residual.rollback(&mut breach_undo.unwrap()).unwrap();
+            let pending = residual.settle_open(evaluate, &mut host).unwrap();
+            assert_eq!(
+                pending.completed[0].possibilities,
+                DiscreteEvaluationPossibilities::Both
+            );
+            assert_eq!(pending.concrete_breach, None);
+            host.cell = Some(AtomCell::Known(true));
+            for position in [5, 7, 9, 11, 13] {
+                drop(
+                    residual
+                        .advance(transition_input(position), &mut host)
+                        .unwrap()
+                        .1,
+                );
+            }
+            let before = residual_data(&residual);
+            let reads = host.reads;
+            let next = residual.advance(transition_input(15), &mut host);
+            if detail == ResidualDetail::OrderedSupport {
+                assert!(matches!(next, Err(ResidualError::EvidenceLimit)));
+                assert_eq!(residual_data(&residual), before);
+                assert_eq!(host.reads, reads);
+            } else {
+                assert_eq!(next.unwrap().0, AdvanceResult::Observed);
+                assert!(residual.checkpoint_evidence().is_empty());
+            }
+        }
+    }
+}
+
+#[cfg(feature = "infinite-trace")]
+fn assert_open_matches_retained(
+    property: PreparedProperty<'_, '_>,
+    retained: &ExecutionState<'_, '_>,
+    residual: &Residual<'_, '_>,
+    limits: DiscreteEvaluationLimits,
+    host: &mut TestHost,
+) -> Option<u64> {
+    let callbacks = atom_callbacks(host);
+    let oracle =
+        tl_mltl::evaluate_at(property, retained, 0, DistanceMode::Position, limits, host).unwrap();
+    let result = residual.settle_open(limits, host).unwrap();
+    let actual = &result.completed[0];
+    let expected = &oracle.completed[0];
+    assert_eq!(
+        (
+            actual.cursor,
+            actual.position,
+            actual.active,
+            actual.possibilities,
+            actual.reason,
+            actual.decisive_atom
+        ),
+        (
+            expected.cursor,
+            expected.position,
+            expected.active,
+            expected.possibilities,
+            expected.reason,
+            expected.decisive_atom
+        )
+    );
+    let last = residual.execution().carried_position(0).unwrap().position;
+    let support: Vec<_> = match result.detail {
+        ResidualDetail::OutcomeOnly => Vec::new(),
+        ResidualDetail::OrderedSupport => expected
+            .support
+            .iter()
+            .copied()
+            .filter(|key| key.position <= last)
+            .collect(),
+    };
+    assert_eq!(actual.support, support);
+    assert_eq!(atom_callbacks(host), callbacks);
+    result.concrete_breach.map(|key| key.position)
+}

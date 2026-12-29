@@ -23,11 +23,11 @@ pub struct ResidualCheckpointHeader {
     pub unknowns: u8,
     /// Earliest missing or conflicting cell reason in the candidate window.
     pub first_reason: Option<DiscreteEvaluationReason>,
-    /// First true candidate when all unknown cells are assigned false.
+    /// First witness when unknowns are false in the instruction's reducer polarity.
     pub lower_decisive: Option<AtomCellKey>,
     /// Original visit ordinal of the lower decisive candidate.
     pub lower_ordinal: Option<u64>,
-    /// First true candidate when all unknown cells are assigned true.
+    /// First witness when unknowns are true in the instruction's reducer polarity.
     pub upper_decisive: Option<AtomCellKey>,
     /// Original visit ordinal of the upper decisive candidate.
     pub upper_ordinal: Option<u64>,
@@ -111,11 +111,7 @@ impl<Activation> ResidualExecution<'_, '_, Activation> {
             version: RESIDUAL_CHECKPOINT_V2,
             program_version: RESIDUAL_PROGRAM_V1,
             detail: self.limits.detail,
-            instruction: ResidualInstruction::ExistsOverPositions {
-                atom: self.slot,
-                start: self.start,
-                end: self.end,
-            },
+            instruction: self.instruction,
             anchor: self.continuation.anchor,
             unknowns: self.continuation.unknowns as u8,
             first_reason: self.continuation.lower.reason,
@@ -164,6 +160,11 @@ impl<'plan, 'graph> ResidualProgram<'plan, 'graph> {
         if header.detail != limits.detail {
             return Err(ResidualRestoreError::DetailMismatch);
         }
+        if !self.instruction.admits_stream(stream) {
+            return Err(ResidualRestoreError::Execution(
+                ExecutionRestoreError::StreamMismatch,
+            ));
+        }
         ExecutionState::check_restore_header(
             self.property,
             stream,
@@ -176,9 +177,18 @@ impl<'plan, 'graph> ResidualProgram<'plan, 'graph> {
             .map_err(ResidualRestoreError::Host)?;
         ExecutionState::validate_restore_rows(self.property, &checkpoint.execution)
             .map_err(ResidualRestoreError::Execution)?;
+        #[cfg(feature = "infinite-trace")]
+        if self.instruction.is_open_prefix()
+            && checkpoint
+                .execution
+                .rows
+                .last()
+                .is_some_and(|row| row.closes_loop)
+        {
+            return Err(ResidualRestoreError::InvalidContinuation);
+        }
 
-        let ResidualInstruction::ExistsOverPositions { atom, start, end } = self.instruction;
-        let storage = ResidualStorage::for_window(start, end, limits)
+        let storage = ResidualStorage::for_instruction(self.instruction, limits)
             .map_err(ResidualRestoreError::Retention)?;
         if limits.detail == ResidualDetail::OrderedSupport
             && checkpoint.evidence.len() > storage.capacity
@@ -187,7 +197,7 @@ impl<'plan, 'graph> ResidualProgram<'plan, 'graph> {
                 ResidualError::EvidenceLimit,
             ));
         }
-        let continuation = restore_continuation(&checkpoint, atom, start, end)?;
+        let continuation = restore_continuation(&checkpoint)?;
         let execution = ExecutionState::install_restore_rows(
             self.property,
             binding,
@@ -206,9 +216,7 @@ impl<'plan, 'graph> ResidualProgram<'plan, 'graph> {
         Ok(ResidualExecution {
             execution,
             activation,
-            start,
-            end,
-            slot: atom,
+            instruction: self.instruction,
             continuation,
             evidence,
             limits,
@@ -218,18 +226,18 @@ impl<'plan, 'graph> ResidualProgram<'plan, 'graph> {
 
 fn restore_continuation<P>(
     checkpoint: &ResidualCheckpointInput<'_>,
-    atom: AtomSlotIdentity,
-    start: u64,
-    end: u64,
 ) -> Result<Continuation, ResidualRestoreError<P>> {
     let invalid = ResidualRestoreError::InvalidContinuation;
     let header = checkpoint.header;
+    let (start, end) = header.instruction.window();
+    let atom = header.instruction.atom();
     let positions = checkpoint.execution.header.usage.positions;
     let retained = checkpoint.execution.rows;
     let evicted = positions - retained.len() as u64;
     let evidence_len = u64::try_from(checkpoint.evidence.len())
         .map_err(|_| ResidualRestoreError::InvalidContinuation)?;
-    let expected = end.min(positions.saturating_sub(1));
+    let last = positions.saturating_sub(1);
+    let expected = end.map_or(last, |end| end.min(last));
     let expected_len = if positions > start {
         expected - start + 1
     } else {
@@ -418,8 +426,9 @@ fn check_compact(
     for ordinal in start.max(evicted)..end {
         let index = (ordinal - evicted) as usize;
         let row = checkpoint.execution.rows.get(index)?;
-        let (known, reason) =
-            residual_cell(checkpoint.execution.cells.get(index).copied().flatten()?);
+        let (known, reason) = header
+            .instruction
+            .reduction_cell(checkpoint.execution.cells.get(index).copied().flatten()?);
         let key = AtomCellKey {
             position: row.position,
             slot: atom,
@@ -476,7 +485,7 @@ fn check_support(
             None
         };
         if let Some(cell) = retained {
-            let (known, reason) = residual_cell(cell);
+            let (known, reason) = header.instruction.reduction_cell(cell);
             unknowns.first_retained = unknowns.first_retained.or(reason);
             if !agrees_with_retained_candidate(key, known == Some(true), header.lower_decisive)
                 || !agrees_with_retained_candidate(key, known != Some(false), header.upper_decisive)
