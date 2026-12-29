@@ -57,7 +57,10 @@ pub use differential::{
     ExternalStatus, ExternalVerdict, ToolIdentity,
 };
 pub use discrete::{
-    AdvanceInput, AdvanceResult, AtomCell, AtomCellIdentity, AtomCellKey, CarriedPosition,
+    evaluate_all, evaluate_at, AdvanceInput, AdvanceResult, AtomCell, AtomCellIdentity,
+    AtomCellKey, CarriedPosition, DiscreteEvaluation, DiscreteEvaluationBatch,
+    DiscreteEvaluationError, DiscreteEvaluationLimits, DiscreteEvaluationPossibilities,
+    DiscreteEvaluationReason, DiscreteEvaluationStop, DiscreteEvaluationStopLimit, DistanceMode,
     ExecutionBindingIdentity, ExecutionError, ExecutionHost, ExecutionLimits,
     ExecutionRegistryIdentity, ExecutionState, ExecutionStream, ExecutionUsage,
     ExecutionUsageDelta, HostStop, PlanPreparationError, PreparationError, PreparationLimits,

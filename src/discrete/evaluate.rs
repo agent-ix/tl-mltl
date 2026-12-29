@@ -1,0 +1,1230 @@
+//! Anchor evaluation over one already admitted execution state's carried word.
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    mem::size_of,
+};
+
+use tl_syntax::formula::discrete::{DiscreteNodeKind, DiscreteProfile};
+
+use super::{
+    AtomCell, AtomCellKey, CarriedPosition, ExecutionHost, ExecutionState, HostStop,
+    PreparedProperty, TemporalReach,
+};
+
+/// Distance used by temporal intervals while traversing a word.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DistanceMode {
+    /// Every adjacent stored position contributes one.
+    Position,
+    /// Each traversed edge contributes its admitted count bit.
+    Counted,
+}
+
+/// Exact truth possibilities across common completions of missing cells.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DiscreteEvaluationPossibilities {
+    /// Every admitted completion evaluates false.
+    False,
+    /// Every admitted completion evaluates true.
+    True,
+    /// Admitted completions disagree, or an open continuation is unresolved.
+    Both,
+}
+
+/// Why an otherwise valid result remains incomplete.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DiscreteEvaluationReason {
+    /// A keyed cell is missing.
+    MissingCell,
+    /// A keyed cell is conflicting.
+    ConflictingCell,
+    /// The selected open word has an unavailable future continuation.
+    OpenBoundary,
+}
+
+/// Route-owned evaluator limits, separate from model and automaton budgets.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DiscreteEvaluationLimits {
+    /// Diagnostic cancellation polls available to this request.
+    pub max_diagnostic_polls: u64,
+    /// Direct word-evaluation work units available across the whole batch.
+    pub max_work: u64,
+    /// Common Boolean completions available across each anchor evaluation.
+    pub max_completions: u64,
+    /// Maximum scratch and retained output bytes for this request.
+    pub max_scratch_bytes: u64,
+}
+
+/// One completed anchor evaluation.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DiscreteEvaluation {
+    /// Monotone visit identity selected by the caller.
+    pub cursor: u64,
+    /// Owner position represented by that visit.
+    pub position: u64,
+    /// Whether the owner marked this anchor active.
+    pub active: bool,
+    /// Exact truth possibilities over shared keyed completions.
+    pub possibilities: DiscreteEvaluationPossibilities,
+    /// First semantic incompleteness observed in support.
+    pub reason: Option<DiscreteEvaluationReason>,
+    /// Distinct keyed atom cells used by the evaluated root.
+    pub support: Vec<AtomCellKey>,
+    /// First support key in deterministic graph/word order, when present.
+    pub decisive_atom: Option<AtomCellKey>,
+    /// Position associated with the selected decisive atom, when present.
+    pub decisive_position: Option<u64>,
+}
+
+/// Typed reason a batch stopped before its next anchor completed.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum DiscreteEvaluationStop<P> {
+    /// The owner stopped work or cancellation with its original payload.
+    Host(HostStop<P>),
+    /// A distinct route-owned allowance was exhausted.
+    Limit(DiscreteEvaluationStopLimit),
+}
+
+/// Route-owned stop limit identity.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DiscreteEvaluationStopLimit {
+    /// Diagnostic cancellation poll allowance.
+    DiagnosticPolls,
+    /// Direct evaluator work allowance.
+    Work,
+    /// Completion enumeration allowance.
+    Completions,
+    /// Scratch or output byte allowance.
+    ScratchBytes,
+    /// Checked size arithmetic or allocation failed.
+    Allocation,
+    /// A requested temporal reach cannot be materialized under this profile.
+    Reach,
+}
+
+/// Ordered results through the first stopped anchor.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DiscreteEvaluationBatch<P> {
+    /// Completed results in the caller's exact anchor order.
+    pub completed: Vec<DiscreteEvaluation>,
+    /// Stop and anchor attribution, if evaluation did not reach the end.
+    pub stopped_at: Option<(usize, u64, DiscreteEvaluationStop<P>)>,
+}
+
+/// Input refusal found while validating an anchor sequence.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DiscreteEvaluationError {
+    /// The prepared property does not own the supplied execution state.
+    PropertyMismatch,
+    /// The first anchor that is not retained by this execution state.
+    AnchorNotRetained { index: usize, cursor: u64 },
+    /// A closed finite word has not reached its declared end yet.
+    ClosedWordIncomplete,
+    /// The admitted profile needs unbounded past carry unavailable here.
+    UnboundedPastReach,
+    /// A checked size or table index overflowed.
+    CountOverflow,
+    /// A route-owned allocation could not be reserved.
+    Allocation,
+}
+
+#[derive(Clone, Copy)]
+enum RowSource {
+    State { storage_index: usize },
+    False,
+    Open { position: u64 },
+}
+
+#[derive(Clone, Copy)]
+struct EvaluationRow {
+    source: RowSource,
+    metadata: Option<CarriedPosition>,
+    counted_edge: bool,
+}
+
+#[derive(Clone, Copy)]
+struct UnknownCell {
+    reason: DiscreteEvaluationReason,
+}
+
+#[derive(Clone)]
+struct MemoValue {
+    value: bool,
+    support: Vec<AtomCellKey>,
+    reason: Option<DiscreteEvaluationReason>,
+    decisive: Option<AtomCellKey>,
+}
+
+/// Evaluates one cursor by using the same one-anchor engine as [`evaluate_all`].
+pub fn evaluate_at<H: ExecutionHost>(
+    property: PreparedProperty<'_, '_>,
+    state: &ExecutionState<'_, '_>,
+    cursor: u64,
+    distance: DistanceMode,
+    limits: DiscreteEvaluationLimits,
+    host: &mut H,
+) -> Result<DiscreteEvaluationBatch<H::Payload>, DiscreteEvaluationError> {
+    evaluate_all(property, state, &[cursor], distance, limits, host)
+}
+
+/// Evaluates anchors in order, sharing completion memo state and one allowance.
+pub fn evaluate_all<H: ExecutionHost>(
+    property: PreparedProperty<'_, '_>,
+    state: &ExecutionState<'_, '_>,
+    cursors: &[u64],
+    distance: DistanceMode,
+    limits: DiscreteEvaluationLimits,
+    host: &mut H,
+) -> Result<DiscreteEvaluationBatch<H::Payload>, DiscreteEvaluationError> {
+    if property.key != state.property.key || !std::ptr::eq(property.plan, state.property.plan) {
+        return Err(DiscreteEvaluationError::PropertyMismatch);
+    }
+    if cursors.is_empty() {
+        return Ok(DiscreteEvaluationBatch {
+            completed: Vec::new(),
+            stopped_at: None,
+        });
+    }
+    let state_rows = state_rows(state)?;
+    let mut anchors = Vec::new();
+    anchors
+        .try_reserve_exact(cursors.len())
+        .map_err(|_| DiscreteEvaluationError::Allocation)?;
+    for (index, cursor) in cursors.iter().copied().enumerate() {
+        let Some(row) = state_rows
+            .iter()
+            .position(|(_, metadata)| metadata.cursor == cursor)
+        else {
+            return Err(DiscreteEvaluationError::AnchorNotRetained { index, cursor });
+        };
+        anchors.push(row);
+    }
+    let rows = evaluation_rows(
+        property,
+        state,
+        &state_rows,
+        distance,
+        limits.max_scratch_bytes,
+    )?;
+    let prefix =
+        usize::try_from(rows.prepend).map_err(|_| DiscreteEvaluationError::CountOverflow)?;
+    for anchor in &mut anchors {
+        *anchor = anchor
+            .checked_add(prefix)
+            .ok_or(DiscreteEvaluationError::CountOverflow)?;
+    }
+    let nodes = property.plan.graph.nodes();
+    let slots = property.plan.graph.atom_slots();
+    let used_slots = reachable_slots(property)?;
+    let mut unknowns = Vec::new();
+    let mut unknown_indices = BTreeMap::new();
+    for row in &rows.rows {
+        let RowSource::State { storage_index } = row.source else {
+            if let RowSource::Open { position } = row.source {
+                for slot_index in used_slots.iter().copied() {
+                    let slot = slots
+                        .get(slot_index)
+                        .ok_or(DiscreteEvaluationError::CountOverflow)?
+                        .identity();
+                    add_unknown(
+                        AtomCellKey { position, slot },
+                        DiscreteEvaluationReason::MissingCell,
+                        &mut unknowns,
+                        &mut unknown_indices,
+                    );
+                }
+            }
+            continue;
+        };
+        for slot_order in 0..state.slot_count {
+            let slot_index = usize::try_from(
+                *property
+                    .plan
+                    .read_order
+                    .get(slot_order)
+                    .ok_or(DiscreteEvaluationError::CountOverflow)?,
+            )
+            .map_err(|_| DiscreteEvaluationError::CountOverflow)?;
+            if !used_slots.contains(&slot_index) {
+                continue;
+            }
+            let cell_index = storage_index
+                .checked_mul(state.slot_count)
+                .and_then(|base| base.checked_add(slot_order))
+                .ok_or(DiscreteEvaluationError::CountOverflow)?;
+            let Some(cell) = state.cells.get(cell_index).copied().flatten() else {
+                continue;
+            };
+            let reason = match cell {
+                AtomCell::Known(_) => continue,
+                AtomCell::Missing(_) => DiscreteEvaluationReason::MissingCell,
+                AtomCell::Conflicting(_) => DiscreteEvaluationReason::ConflictingCell,
+            };
+            let slot = slots
+                .get(slot_index)
+                .ok_or(DiscreteEvaluationError::CountOverflow)?
+                .identity();
+            let position = row
+                .metadata
+                .ok_or(DiscreteEvaluationError::CountOverflow)?
+                .position;
+            add_unknown(
+                AtomCellKey { position, slot },
+                reason,
+                &mut unknowns,
+                &mut unknown_indices,
+            );
+        }
+    }
+    let mut completed = Vec::new();
+    completed
+        .try_reserve_exact(cursors.len())
+        .map_err(|_| DiscreteEvaluationError::Allocation)?;
+    let mut stop = None;
+    let Some(completion_count) = completion_count(unknowns.len()) else {
+        return Ok(DiscreteEvaluationBatch {
+            completed,
+            stopped_at: Some((
+                0,
+                cursors[0],
+                DiscreteEvaluationStop::Limit(DiscreteEvaluationStopLimit::Completions),
+            )),
+        });
+    };
+    if completion_count > limits.max_completions {
+        return Ok(DiscreteEvaluationBatch {
+            completed,
+            stopped_at: Some((
+                0,
+                cursors[0],
+                DiscreteEvaluationStop::Limit(DiscreteEvaluationStopLimit::Completions),
+            )),
+        });
+    }
+    let table_entries = nodes
+        .len()
+        .checked_mul(rows.rows.len())
+        .and_then(|count| count.checked_mul(usize::try_from(completion_count).ok()?))
+        .ok_or(DiscreteEvaluationError::CountOverflow)?;
+    let table_bytes = table_entries
+        .checked_mul(size_of::<Option<MemoValue>>())
+        .and_then(|bytes| {
+            rows.rows
+                .len()
+                .checked_mul(size_of::<EvaluationRow>())
+                .and_then(|row_bytes| bytes.checked_add(row_bytes))
+        })
+        .and_then(|bytes| {
+            unknowns
+                .len()
+                .checked_mul(size_of::<UnknownCell>())
+                .and_then(|unknown_bytes| bytes.checked_add(unknown_bytes))
+        })
+        .and_then(|bytes| {
+            cursors
+                .len()
+                .checked_mul(size_of::<DiscreteEvaluation>())
+                .and_then(|result_bytes| bytes.checked_add(result_bytes))
+        })
+        .ok_or(DiscreteEvaluationError::CountOverflow)?;
+    let table_bytes_u64 =
+        u64::try_from(table_bytes).map_err(|_| DiscreteEvaluationError::CountOverflow)?;
+    if table_bytes_u64 > limits.max_scratch_bytes {
+        return Ok(DiscreteEvaluationBatch {
+            completed,
+            stopped_at: Some((
+                0,
+                cursors[0],
+                DiscreteEvaluationStop::Limit(DiscreteEvaluationStopLimit::ScratchBytes),
+            )),
+        });
+    }
+    let reservation = match host.reserve_storage(table_bytes_u64) {
+        Ok(reservation) if reservation.bytes() >= table_bytes_u64 => reservation,
+        Ok(_) => {
+            return Ok(DiscreteEvaluationBatch {
+                completed,
+                stopped_at: Some((
+                    0,
+                    cursors[0],
+                    DiscreteEvaluationStop::Limit(DiscreteEvaluationStopLimit::ScratchBytes),
+                )),
+            });
+        }
+        Err(stop) => {
+            return Ok(DiscreteEvaluationBatch {
+                completed,
+                stopped_at: Some((0, cursors[0], DiscreteEvaluationStop::Host(stop))),
+            });
+        }
+    };
+    let _reservation = reservation;
+    let mut memos = Vec::new();
+    memos
+        .try_reserve_exact(
+            usize::try_from(completion_count)
+                .map_err(|_| DiscreteEvaluationError::CountOverflow)?,
+        )
+        .map_err(|_| DiscreteEvaluationError::Allocation)?;
+    for _ in 0..completion_count {
+        let mut values = Vec::new();
+        values
+            .try_reserve_exact(
+                nodes
+                    .len()
+                    .checked_mul(rows.rows.len())
+                    .ok_or(DiscreteEvaluationError::CountOverflow)?,
+            )
+            .map_err(|_| DiscreteEvaluationError::Allocation)?;
+        values.resize_with(nodes.len() * rows.rows.len(), || None);
+        memos.push(values);
+    }
+    let mut work = 0_u64;
+    let mut completion_work = 0_u64;
+    for (anchor_index, (&cursor, &anchor_row)) in cursors.iter().zip(&anchors).enumerate() {
+        if u64::try_from(anchor_index).unwrap_or(u64::MAX) >= limits.max_diagnostic_polls {
+            stop = Some((
+                anchor_index,
+                cursor,
+                DiscreteEvaluationStop::Limit(DiscreteEvaluationStopLimit::DiagnosticPolls),
+            ));
+            break;
+        }
+        if let Err(host_stop) = host.poll_cancel() {
+            stop = Some((
+                anchor_index,
+                cursor,
+                DiscreteEvaluationStop::Host(host_stop),
+            ));
+            break;
+        }
+        let next_completion_work = completion_work
+            .checked_add(completion_count)
+            .ok_or(DiscreteEvaluationError::CountOverflow)?;
+        if next_completion_work > limits.max_completions {
+            stop = Some((
+                anchor_index,
+                cursor,
+                DiscreteEvaluationStop::Limit(DiscreteEvaluationStopLimit::Completions),
+            ));
+            break;
+        }
+        completion_work = next_completion_work;
+        let mut can_be_false = false;
+        let mut can_be_true = false;
+        let mut support = BTreeSet::new();
+        let mut reason = None;
+        let mut decisive = None;
+        for (completion, memo) in memos.iter_mut().enumerate() {
+            match evaluate_node(
+                property,
+                state,
+                &rows.rows,
+                anchor_row,
+                distance,
+                completion as u64,
+                &unknown_indices,
+                &unknowns,
+                memo,
+                &mut work,
+                limits.max_work,
+                host,
+            ) {
+                Ok(value) => {
+                    can_be_true |= value.value;
+                    can_be_false |= !value.value;
+                    decisive = decisive.or(value.decisive);
+                    support.extend(value.support);
+                    reason = reason.or(value.reason);
+                }
+                Err(EvalStop::Host(host_stop)) => {
+                    stop = Some((
+                        anchor_index,
+                        cursor,
+                        DiscreteEvaluationStop::Host(host_stop),
+                    ));
+                    break;
+                }
+                Err(EvalStop::Work) => {
+                    stop = Some((
+                        anchor_index,
+                        cursor,
+                        DiscreteEvaluationStop::Limit(DiscreteEvaluationStopLimit::Work),
+                    ));
+                    break;
+                }
+                Err(EvalStop::Allocation) => {
+                    stop = Some((
+                        anchor_index,
+                        cursor,
+                        DiscreteEvaluationStop::Limit(DiscreteEvaluationStopLimit::Allocation),
+                    ));
+                    break;
+                }
+            }
+        }
+        if stop.is_some() {
+            break;
+        }
+        let (_, anchor) = state_rows
+            .get(anchor_row.saturating_sub(prefix))
+            .copied()
+            .ok_or(DiscreteEvaluationError::CountOverflow)?;
+        let support: Vec<_> = support.into_iter().collect();
+        let possibilities = match (can_be_false, can_be_true) {
+            (true, false) => DiscreteEvaluationPossibilities::False,
+            (false, true) => DiscreteEvaluationPossibilities::True,
+            _ => DiscreteEvaluationPossibilities::Both,
+        };
+        completed.push(DiscreteEvaluation {
+            cursor,
+            position: anchor.position,
+            active: anchor.active,
+            possibilities,
+            reason,
+            decisive_atom: decisive,
+            decisive_position: decisive.map(|key: AtomCellKey| key.position),
+            support,
+        });
+    }
+    Ok(DiscreteEvaluationBatch {
+        completed,
+        stopped_at: stop,
+    })
+}
+
+fn reachable_slots(
+    property: PreparedProperty<'_, '_>,
+) -> Result<BTreeSet<usize>, DiscreteEvaluationError> {
+    let nodes = property.plan.graph.nodes();
+    let mut pending = Vec::new();
+    pending
+        .try_reserve_exact(nodes.len())
+        .map_err(|_| DiscreteEvaluationError::Allocation)?;
+    pending.push(property.root());
+    let mut visited = BTreeSet::new();
+    let mut slots = BTreeSet::new();
+    while let Some(node_index) = pending.pop() {
+        if !visited.insert(node_index) {
+            continue;
+        }
+        let index =
+            usize::try_from(node_index).map_err(|_| DiscreteEvaluationError::CountOverflow)?;
+        let node = nodes
+            .get(index)
+            .ok_or(DiscreteEvaluationError::CountOverflow)?;
+        match node.kind {
+            DiscreteNodeKind::False | DiscreteNodeKind::True => {}
+            DiscreteNodeKind::Atom { slot } => {
+                slots.insert(
+                    usize::try_from(slot).map_err(|_| DiscreteEvaluationError::CountOverflow)?,
+                );
+            }
+            DiscreteNodeKind::Not { operand }
+            | DiscreteNodeKind::StrongPrevious { operand }
+            | DiscreteNodeKind::Future { operand, .. }
+            | DiscreteNodeKind::Globally { operand, .. }
+            | DiscreteNodeKind::Once { operand, .. }
+            | DiscreteNodeKind::Historically { operand, .. } => pending.push(operand),
+            DiscreteNodeKind::And { left, right }
+            | DiscreteNodeKind::Or { left, right }
+            | DiscreteNodeKind::Implies { left, right }
+            | DiscreteNodeKind::Equivalent { left, right }
+            | DiscreteNodeKind::Until { left, right, .. }
+            | DiscreteNodeKind::Release { left, right, .. }
+            | DiscreteNodeKind::Since { left, right, .. }
+            | DiscreteNodeKind::Triggered { left, right, .. } => {
+                pending.push(left);
+                pending.push(right);
+            }
+        }
+    }
+    Ok(slots)
+}
+
+struct EvaluationRows {
+    rows: Vec<EvaluationRow>,
+    prepend: u64,
+}
+
+fn state_rows(
+    state: &ExecutionState<'_, '_>,
+) -> Result<Vec<(usize, CarriedPosition)>, DiscreteEvaluationError> {
+    let mut rows = Vec::new();
+    rows.try_reserve_exact(state.len)
+        .map_err(|_| DiscreteEvaluationError::Allocation)?;
+    for offset in 0..state.len {
+        let storage_index = (state.start + offset) % state.positions.len();
+        if let Some(row) = state.positions[storage_index] {
+            rows.push((storage_index, row));
+        }
+    }
+    Ok(rows)
+}
+
+fn evaluation_rows(
+    property: PreparedProperty<'_, '_>,
+    state: &ExecutionState<'_, '_>,
+    state_rows: &[(usize, CarriedPosition)],
+    distance: DistanceMode,
+    max_scratch_bytes: u64,
+) -> Result<EvaluationRows, DiscreteEvaluationError> {
+    let first = state_rows.first().map(|(_, row)| *row).ok_or(
+        DiscreteEvaluationError::AnchorNotRetained {
+            index: 0,
+            cursor: 0,
+        },
+    )?;
+    let last = state_rows.last().map(|(_, row)| *row).ok_or(
+        DiscreteEvaluationError::AnchorNotRetained {
+            index: 0,
+            cursor: 0,
+        },
+    )?;
+    let past = match property.plan.summary.past_reach {
+        TemporalReach::Finite(value) if first.position == state.stream.origin => value,
+        TemporalReach::Finite(_) => 0,
+        TemporalReach::Unbounded
+            if property.plan.graph.profile() == DiscreteProfile::InfiniteTraceV1 =>
+        {
+            0
+        }
+        TemporalReach::Unbounded => return Err(DiscreteEvaluationError::UnboundedPastReach),
+    };
+    let is_open = matches!(
+        state.stream.extent,
+        tl_syntax::formula::discrete::DiscreteExtent::Open { .. }
+    );
+    let future = match property.plan.summary.lookahead {
+        TemporalReach::Finite(value) => value,
+        TemporalReach::Unbounded => 1,
+    };
+    if !is_open {
+        if let tl_syntax::formula::discrete::DiscreteExtent::Closed { last: end } =
+            state.stream.extent
+        {
+            if last.position < end {
+                return Err(DiscreteEvaluationError::ClosedWordIncomplete);
+            }
+        }
+    }
+    #[allow(unused_mut)]
+    let mut future = if is_open {
+        state.stream.cutoff.map_or(future, |cutoff| {
+            if cutoff <= last.position {
+                u64::from(future > 0)
+            } else {
+                future.min(cutoff.saturating_sub(last.position)).max(1)
+            }
+        })
+    } else {
+        future
+    };
+    #[cfg(feature = "infinite-trace")]
+    let mut loop_rows = Vec::new();
+    #[cfg(not(feature = "infinite-trace"))]
+    let loop_rows = Vec::new();
+    #[cfg(not(feature = "infinite-trace"))]
+    let _ = distance;
+    #[cfg(feature = "infinite-trace")]
+    if state.loop_closed {
+        let closure_index = state_rows
+            .iter()
+            .position(|(_, row)| row.closes_loop)
+            .ok_or(DiscreteEvaluationError::CountOverflow)?;
+        let closure = state_rows[closure_index].1;
+        let loop_start = closure
+            .loop_start
+            .ok_or(DiscreteEvaluationError::CountOverflow)?;
+        let loop_start_index = state_rows
+            .iter()
+            .position(|(_, row)| !row.closes_loop && row.position == loop_start)
+            .ok_or(DiscreteEvaluationError::CountOverflow)?;
+        let cycle_start = loop_start_index
+            .checked_add(1)
+            .ok_or(DiscreteEvaluationError::CountOverflow)?;
+        if cycle_start > closure_index {
+            return Err(DiscreteEvaluationError::CountOverflow);
+        }
+        loop_rows
+            .try_reserve_exact(closure_index - cycle_start + 1)
+            .map_err(|_| DiscreteEvaluationError::Allocation)?;
+        loop_rows.extend((cycle_start..=closure_index).map(|index| state_rows[index]));
+        let past_margin = match property.plan.summary.past_reach {
+            TemporalReach::Finite(value) => value,
+            TemporalReach::Unbounded => u64::try_from(property.plan.graph.nodes().len())
+                .map_err(|_| DiscreteEvaluationError::CountOverflow)?,
+        };
+        let loop_length =
+            u64::try_from(loop_rows.len()).map_err(|_| DiscreteEvaluationError::CountOverflow)?;
+        let extra = match distance {
+            DistanceMode::Position => future,
+            DistanceMode::Counted => future
+                .checked_mul(loop_length.max(1))
+                .ok_or(DiscreteEvaluationError::CountOverflow)?,
+        }
+        .checked_add(past_margin)
+        .and_then(|value| value.checked_add(loop_length))
+        .ok_or(DiscreteEvaluationError::CountOverflow)?;
+        future = extra;
+    }
+    let past_usize = usize::try_from(past).map_err(|_| DiscreteEvaluationError::CountOverflow)?;
+    let state_len = state_rows.len();
+    let future_usize =
+        usize::try_from(future).map_err(|_| DiscreteEvaluationError::CountOverflow)?;
+    let row_count = past_usize
+        .checked_add(state_len)
+        .and_then(|count| count.checked_add(future_usize))
+        .ok_or(DiscreteEvaluationError::CountOverflow)?;
+    let estimated = row_count
+        .checked_mul(size_of::<EvaluationRow>())
+        .and_then(|bytes| {
+            bytes.checked_add(
+                state_len
+                    .checked_mul(state.slot_count)?
+                    .checked_mul(size_of::<Option<AtomCell>>())?,
+            )
+        })
+        .and_then(|bytes| u64::try_from(bytes).ok())
+        .ok_or(DiscreteEvaluationError::CountOverflow)?;
+    if estimated > max_scratch_bytes {
+        return Err(DiscreteEvaluationError::CountOverflow);
+    }
+    let mut rows = Vec::new();
+    rows.try_reserve_exact(row_count)
+        .map_err(|_| DiscreteEvaluationError::Allocation)?;
+    for _ in 0..past_usize {
+        rows.push(EvaluationRow {
+            source: RowSource::False,
+            metadata: None,
+            counted_edge: true,
+        });
+    }
+    for (storage_index, metadata) in state_rows.iter().copied() {
+        rows.push(EvaluationRow {
+            source: if metadata.synthetic_false {
+                RowSource::False
+            } else {
+                RowSource::State { storage_index }
+            },
+            metadata: Some(metadata),
+            counted_edge: metadata.counted_edge,
+        });
+    }
+    let mut position = last.position;
+    if !loop_rows.is_empty() {
+        for offset in 0..future_usize {
+            let (storage_index, metadata) = loop_rows[offset % loop_rows.len()];
+            rows.push(EvaluationRow {
+                source: RowSource::State { storage_index },
+                metadata: Some(metadata),
+                counted_edge: metadata.counted_edge,
+            });
+        }
+    } else {
+        for _ in 0..future_usize {
+            position = position
+                .checked_add(1)
+                .ok_or(DiscreteEvaluationError::CountOverflow)?;
+            rows.push(EvaluationRow {
+                source: if is_open {
+                    RowSource::Open { position }
+                } else {
+                    RowSource::False
+                },
+                metadata: None,
+                counted_edge: true,
+            });
+        }
+    }
+    Ok(EvaluationRows {
+        rows,
+        prepend: past,
+    })
+}
+
+fn add_unknown(
+    key: AtomCellKey,
+    reason: DiscreteEvaluationReason,
+    unknowns: &mut Vec<UnknownCell>,
+    indices: &mut BTreeMap<AtomCellKey, usize>,
+) {
+    if let Some(index) = indices.get(&key).copied() {
+        if reason == DiscreteEvaluationReason::ConflictingCell {
+            if let Some(unknown) = unknowns.get_mut(index) {
+                unknown.reason = reason;
+            }
+        }
+        return;
+    }
+    let index = unknowns.len();
+    unknowns.push(UnknownCell { reason });
+    indices.insert(key, index);
+}
+
+fn completion_count(unknowns: usize) -> Option<u64> {
+    if unknowns >= u64::BITS as usize {
+        return None;
+    }
+    1_u64.checked_shl(u32::try_from(unknowns).ok()?)
+}
+
+enum EvalStop<P> {
+    Host(HostStop<P>),
+    Work,
+    Allocation,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn evaluate_node<H: ExecutionHost>(
+    property: PreparedProperty<'_, '_>,
+    state: &ExecutionState<'_, '_>,
+    rows: &[EvaluationRow],
+    anchor: usize,
+    distance: DistanceMode,
+    completion: u64,
+    unknown_indices: &BTreeMap<AtomCellKey, usize>,
+    unknowns: &[UnknownCell],
+    memo: &mut [Option<MemoValue>],
+    work: &mut u64,
+    max_work: u64,
+    host: &mut H,
+) -> Result<MemoValue, EvalStop<H::Payload>> {
+    let node_count = property.plan.graph.nodes().len();
+    let row_count = rows.len();
+    let root = usize::try_from(property.root()).map_err(|_| EvalStop::Allocation)?;
+    let mut stack = vec![(root, anchor, false)];
+    while let Some((node_index, row_index, leaving)) = stack.pop() {
+        let key = node_index
+            .checked_mul(row_count)
+            .and_then(|base| base.checked_add(row_index))
+            .ok_or(EvalStop::Allocation)?;
+        *work = work.checked_add(1).ok_or(EvalStop::Work)?;
+        if *work > max_work {
+            return Err(EvalStop::Work);
+        }
+        host.charge_work(1).map_err(EvalStop::Host)?;
+        if memo.get(key).is_some_and(Option::is_some) {
+            continue;
+        }
+        let node = property
+            .plan
+            .graph
+            .nodes()
+            .get(node_index)
+            .ok_or(EvalStop::Allocation)?;
+        if !leaving {
+            stack.push((node_index, row_index, true));
+            let dependencies = dependencies(node.kind, row_index, rows, distance)
+                .map_err(|_| EvalStop::Allocation)?;
+            for (child, child_row) in dependencies.into_iter().rev() {
+                let child = usize::try_from(child).map_err(|_| EvalStop::Allocation)?;
+                if child >= node_count || child_row >= row_count {
+                    return Err(EvalStop::Allocation);
+                }
+                let child_key = child
+                    .checked_mul(row_count)
+                    .and_then(|base| base.checked_add(child_row))
+                    .ok_or(EvalStop::Allocation)?;
+                if memo.get(child_key).is_none_or(Option::is_none) {
+                    stack.push((child, child_row, false));
+                }
+            }
+            continue;
+        }
+        let result = evaluate_kind(
+            node.kind,
+            row_index,
+            rows,
+            distance,
+            row_count,
+            memo,
+            node_count,
+            property,
+            state,
+            completion,
+            unknown_indices,
+            unknowns,
+        )
+        .map_err(|_| EvalStop::Allocation)?;
+        let destination = memo.get_mut(key).ok_or(EvalStop::Allocation)?;
+        *destination = Some(result);
+    }
+    let key = root
+        .checked_mul(row_count)
+        .and_then(|base| base.checked_add(anchor))
+        .ok_or(EvalStop::Allocation)?;
+    memo.get(key)
+        .and_then(Option::as_ref)
+        .cloned()
+        .ok_or(EvalStop::Allocation)
+}
+
+fn dependencies(
+    kind: DiscreteNodeKind,
+    row: usize,
+    rows: &[EvaluationRow],
+    distance: DistanceMode,
+) -> Result<Vec<(u64, usize)>, ()> {
+    let mut result = Vec::new();
+    match kind {
+        DiscreteNodeKind::False | DiscreteNodeKind::True | DiscreteNodeKind::Atom { .. } => {}
+        DiscreteNodeKind::Not { operand } | DiscreteNodeKind::StrongPrevious { operand } => {
+            if matches!(kind, DiscreteNodeKind::Not { .. }) {
+                result.push((operand, row));
+            } else if row > 0 {
+                result.push((operand, row - 1));
+            }
+        }
+        DiscreteNodeKind::And { left, right }
+        | DiscreteNodeKind::Or { left, right }
+        | DiscreteNodeKind::Implies { left, right }
+        | DiscreteNodeKind::Equivalent { left, right } => {
+            result.push((left, row));
+            result.push((right, row));
+        }
+        DiscreteNodeKind::Future { interval, operand }
+        | DiscreteNodeKind::Globally { interval, operand }
+        | DiscreteNodeKind::Once { interval, operand }
+        | DiscreteNodeKind::Historically { interval, operand } => {
+            let past = matches!(
+                kind,
+                DiscreteNodeKind::Once { .. } | DiscreteNodeKind::Historically { .. }
+            );
+            for candidate in candidates(rows, row, past, interval.start, interval.end, distance)? {
+                result.push((operand, candidate));
+            }
+        }
+        DiscreteNodeKind::Until {
+            interval,
+            left,
+            right,
+        }
+        | DiscreteNodeKind::Release {
+            interval,
+            left,
+            right,
+        }
+        | DiscreteNodeKind::Since {
+            interval,
+            left,
+            right,
+        }
+        | DiscreteNodeKind::Triggered {
+            interval,
+            left,
+            right,
+        } => {
+            let past = matches!(
+                kind,
+                DiscreteNodeKind::Since { .. } | DiscreteNodeKind::Triggered { .. }
+            );
+            let targets = candidates(rows, row, past, interval.start, interval.end, distance)?;
+            for target in targets {
+                result.push((right, target));
+                result.extend(
+                    guard_path(rows, row, target, past, interval.start, distance)?
+                        .into_iter()
+                        .map(|index| (left, index)),
+                );
+            }
+        }
+    }
+    result.sort_unstable();
+    result.dedup();
+    Ok(result)
+}
+
+fn candidates(
+    rows: &[EvaluationRow],
+    anchor: usize,
+    past: bool,
+    start: u64,
+    end: Option<u64>,
+    distance_mode: DistanceMode,
+) -> Result<Vec<usize>, ()> {
+    let mut result = Vec::new();
+    let mut offset = 0_u64;
+    let mut row = anchor;
+    loop {
+        if offset >= start && end.is_none_or(|end| offset <= end) {
+            result.push(row);
+        }
+        let next = if past {
+            row.checked_sub(1)
+        } else {
+            row.checked_add(1).filter(|next| *next < rows.len())
+        };
+        let Some(next) = next else { break };
+        let edge = match distance_mode {
+            DistanceMode::Position => 1,
+            DistanceMode::Counted => u64::from(if past {
+                rows[row].counted_edge
+            } else {
+                rows[next].counted_edge
+            }),
+        };
+        offset = offset.checked_add(edge).ok_or(())?;
+        row = next;
+    }
+    Ok(result)
+}
+
+fn guard_path(
+    rows: &[EvaluationRow],
+    anchor: usize,
+    target: usize,
+    past: bool,
+    lower_bound: u64,
+    distance_mode: DistanceMode,
+) -> Result<Vec<usize>, ()> {
+    let mut path = Vec::new();
+    let mut offset = 0_u64;
+    let mut row = anchor;
+    while row != target {
+        let next = if past {
+            row.checked_sub(1)
+        } else {
+            row.checked_add(1).filter(|next| *next < rows.len())
+        }
+        .ok_or(())?;
+        let edge = match distance_mode {
+            DistanceMode::Position => 1,
+            DistanceMode::Counted => u64::from(if past {
+                rows[row].counted_edge
+            } else {
+                rows[next].counted_edge
+            }),
+        };
+        offset = offset.checked_add(edge).ok_or(())?;
+        row = next;
+        if row != target && offset >= lower_bound {
+            path.try_reserve(1).map_err(|_| ())?;
+            path.push(row);
+        }
+    }
+    Ok(path)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn evaluate_kind(
+    kind: DiscreteNodeKind,
+    row: usize,
+    rows: &[EvaluationRow],
+    distance: DistanceMode,
+    row_count: usize,
+    memo: &[Option<MemoValue>],
+    node_count: usize,
+    property: PreparedProperty<'_, '_>,
+    state: &ExecutionState<'_, '_>,
+    completion: u64,
+    unknown_indices: &BTreeMap<AtomCellKey, usize>,
+    unknowns: &[UnknownCell],
+) -> Result<MemoValue, ()> {
+    let mut output = MemoValue {
+        value: false,
+        support: Vec::new(),
+        reason: None,
+        decisive: None,
+    };
+    let value = |node: u64, at: usize| -> Result<&MemoValue, ()> {
+        let node = usize::try_from(node).map_err(|_| ())?;
+        if node >= node_count || at >= row_count {
+            return Err(());
+        }
+        memo.get(
+            node.checked_mul(row_count)
+                .and_then(|base| base.checked_add(at))
+                .ok_or(())?,
+        )
+        .and_then(Option::as_ref)
+        .ok_or(())
+    };
+    match kind {
+        DiscreteNodeKind::False => output.value = false,
+        DiscreteNodeKind::True => output.value = true,
+        DiscreteNodeKind::Atom { slot } => match rows[row].source {
+            RowSource::False => output.value = false,
+            RowSource::Open { position } => {
+                let slot_index = usize::try_from(slot).map_err(|_| ())?;
+                let slot = property
+                    .plan
+                    .graph
+                    .atom_slots()
+                    .get(slot_index)
+                    .ok_or(())?
+                    .identity();
+                let key = AtomCellKey { position, slot };
+                let unknown = *unknown_indices.get(&key).ok_or(())?;
+                output.value = (completion & (1_u64 << unknown)) != 0;
+                output.reason = Some(DiscreteEvaluationReason::OpenBoundary);
+                output.support.push(key);
+            }
+            RowSource::State { storage_index } => {
+                let slot_index = usize::try_from(slot).map_err(|_| ())?;
+                let read_order = property
+                    .plan
+                    .read_order
+                    .iter()
+                    .position(|candidate| usize::try_from(*candidate).ok() == Some(slot_index))
+                    .ok_or(())?;
+                let cell_index = storage_index
+                    .checked_mul(state.slot_count)
+                    .and_then(|base| base.checked_add(read_order))
+                    .ok_or(())?;
+                let cell = state.cells.get(cell_index).copied().flatten().ok_or(())?;
+                let position = rows[row].metadata.ok_or(())?.position;
+                let key = AtomCellKey {
+                    position,
+                    slot: property
+                        .plan
+                        .graph
+                        .atom_slots()
+                        .get(slot_index)
+                        .ok_or(())?
+                        .identity(),
+                };
+                output.support.push(key);
+                output.decisive = Some(key);
+                match cell {
+                    AtomCell::Known(value) => output.value = value,
+                    AtomCell::Missing(_) | AtomCell::Conflicting(_) => {
+                        let unknown = *unknown_indices.get(&key).ok_or(())?;
+                        output.value = (completion & (1_u64 << unknown)) != 0;
+                        output.reason = Some(unknowns.get(unknown).ok_or(())?.reason);
+                    }
+                }
+            }
+        },
+        DiscreteNodeKind::Not { operand } => {
+            let child = value(operand, row)?;
+            output.value = !child.value;
+            merge(&mut output, child);
+            output.decisive = child.decisive;
+        }
+        DiscreteNodeKind::And { left, right }
+        | DiscreteNodeKind::Or { left, right }
+        | DiscreteNodeKind::Implies { left, right }
+        | DiscreteNodeKind::Equivalent { left, right } => {
+            let left = value(left, row)?;
+            let right = value(right, row)?;
+            output.value = match kind {
+                DiscreteNodeKind::And { .. } => left.value && right.value,
+                DiscreteNodeKind::Or { .. } => left.value || right.value,
+                DiscreteNodeKind::Implies { .. } => !left.value || right.value,
+                _ => left.value == right.value,
+            };
+            merge(&mut output, left);
+            merge(&mut output, right);
+            output.decisive = match kind {
+                DiscreteNodeKind::And { .. } if !left.value => left.decisive,
+                DiscreteNodeKind::And { .. } if !right.value => right.decisive,
+                DiscreteNodeKind::Or { .. } if left.value => left.decisive,
+                DiscreteNodeKind::Or { .. } if right.value => right.decisive,
+                DiscreteNodeKind::Implies { .. } if !left.value => left.decisive,
+                DiscreteNodeKind::Implies { .. } if right.value => right.decisive,
+                _ => None,
+            };
+        }
+        DiscreteNodeKind::StrongPrevious { operand } => {
+            if row > 0 {
+                let child = value(operand, row - 1)?;
+                output.value = child.value;
+                merge(&mut output, child);
+                output.decisive = child.decisive;
+            }
+        }
+        DiscreteNodeKind::Future { interval, operand }
+        | DiscreteNodeKind::Globally { interval, operand }
+        | DiscreteNodeKind::Once { interval, operand }
+        | DiscreteNodeKind::Historically { interval, operand } => {
+            let past = matches!(
+                kind,
+                DiscreteNodeKind::Once { .. } | DiscreteNodeKind::Historically { .. }
+            );
+            let existential = matches!(
+                kind,
+                DiscreteNodeKind::Future { .. } | DiscreteNodeKind::Once { .. }
+            );
+            let candidates = candidates(rows, row, past, interval.start, interval.end, distance)?;
+            output.value = !existential;
+            for candidate in candidates {
+                let child = value(operand, candidate)?;
+                output.value = if existential {
+                    output.value || child.value
+                } else {
+                    output.value && child.value
+                };
+                if (existential && child.value) || (!existential && !child.value) {
+                    output.decisive = output.decisive.or(child.decisive);
+                }
+                merge(&mut output, child);
+            }
+        }
+        DiscreteNodeKind::Until {
+            interval,
+            left,
+            right,
+        }
+        | DiscreteNodeKind::Release {
+            interval,
+            left,
+            right,
+        }
+        | DiscreteNodeKind::Since {
+            interval,
+            left,
+            right,
+        }
+        | DiscreteNodeKind::Triggered {
+            interval,
+            left,
+            right,
+        } => {
+            let past = matches!(
+                kind,
+                DiscreteNodeKind::Since { .. } | DiscreteNodeKind::Triggered { .. }
+            );
+            let dual = matches!(
+                kind,
+                DiscreteNodeKind::Release { .. } | DiscreteNodeKind::Triggered { .. }
+            );
+            let candidates = candidates(rows, row, past, interval.start, interval.end, distance)?;
+            output.value = dual;
+            for target in candidates {
+                let right_value = value(right, target)?;
+                let mut guard = true;
+                for at in guard_path(rows, row, target, past, interval.start, distance)? {
+                    let left_value = value(left, at)?;
+                    guard &= if dual {
+                        !left_value.value
+                    } else {
+                        left_value.value
+                    };
+                    merge(&mut output, left_value);
+                }
+                let witness = if dual {
+                    !right_value.value
+                } else {
+                    right_value.value
+                };
+                if guard && witness {
+                    output.value = !dual;
+                    if !dual {
+                        output.decisive = right_value.decisive;
+                    }
+                    merge(&mut output, right_value);
+                    break;
+                }
+                merge(&mut output, right_value);
+            }
+        }
+    }
+    Ok(output)
+}
+
+fn merge(output: &mut MemoValue, child: &MemoValue) {
+    output.support.extend(child.support.iter().copied());
+    output.reason = output.reason.or(child.reason);
+}

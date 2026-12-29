@@ -4,10 +4,11 @@ use std::sync::{
 };
 
 use tl_mltl::{
-    AdvanceInput, AdvanceResult, AtomCell, AtomCellIdentity, ExecutionBindingIdentity,
-    ExecutionError, ExecutionHost, ExecutionLimits, ExecutionRegistryIdentity, ExecutionState,
-    ExecutionStream, HostStop, PlanPreparationError, PreparationError, PreparationLimits,
-    PreparedPlan, StorageReservation,
+    AdvanceInput, AdvanceResult, AtomCell, AtomCellIdentity, DiscreteEvaluationLimits,
+    DiscreteEvaluationPossibilities, DiscreteEvaluationReason, DistanceMode,
+    ExecutionBindingIdentity, ExecutionError, ExecutionHost, ExecutionLimits,
+    ExecutionRegistryIdentity, ExecutionState, ExecutionStream, HostStop, PlanPreparationError,
+    PreparationError, PreparationLimits, PreparedPlan, StorageReservation,
 };
 use tl_syntax::formula::discrete::{
     AtomSlotIdentity, DiscreteAtomSlot, DiscreteExtent, DiscreteGraphInput, DiscreteGraphLimits,
@@ -1478,4 +1479,562 @@ fn open_boundary_is_not_committed_even_without_atom_slots() {
     );
     assert_eq!(state.carried_len(), 0);
     assert_eq!(state.usage().positions, 0);
+}
+
+// Trace: FR-044-AC-1, FR-044-AC-2, FR-044-AC-9
+#[test]
+fn discrete_evaluation_orders_anchors_and_reuses_the_prepared_word() {
+    let nodes = [
+        DiscreteNode {
+            occurrence_index: 0,
+            subformula: PreparedSubformulaIdentity::new(801),
+            kind: DiscreteNodeKind::Atom { slot: 0 },
+        },
+        DiscreteNode {
+            occurrence_index: 1,
+            subformula: PreparedSubformulaIdentity::new(802),
+            kind: DiscreteNodeKind::Atom { slot: 1 },
+        },
+        DiscreteNode {
+            occurrence_index: 2,
+            subformula: PreparedSubformulaIdentity::new(803),
+            kind: DiscreteNodeKind::Future {
+                interval: DiscreteInterval {
+                    start: 1,
+                    end: Some(2),
+                },
+                operand: 1,
+            },
+        },
+        DiscreteNode {
+            occurrence_index: 3,
+            subformula: PreparedSubformulaIdentity::new(804),
+            kind: DiscreteNodeKind::And { left: 0, right: 2 },
+        },
+    ];
+    let slots = [
+        DiscreteAtomSlot::new(AtomSlotIdentity::new(801)),
+        DiscreteAtomSlot::new(AtomSlotIdentity::new(802)),
+    ];
+    let graph = atom_graph(
+        "mltl.closed-trace/v1",
+        DiscreteExtent::Closed { last: 2 },
+        &nodes,
+        &slots,
+    );
+    let (plan, mut host) = prepare_plan(graph, ExecutionRegistryIdentity::new(81), limits());
+    let property = plan.property();
+    let mut state = ExecutionState::new(
+        property,
+        ExecutionBindingIdentity::new(81),
+        execution_stream(property),
+        execution_limits(4),
+        &mut host,
+    )
+    .expect("word state allocates");
+    for (cursor, (p, q, counted_edge)) in [
+        (true, false, true),
+        (true, true, false),
+        (false, false, true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        host.cells = vec![
+            (slots[0].identity(), AtomCell::Known(p)),
+            (slots[1].identity(), AtomCell::Known(q)),
+        ];
+        state
+            .advance(
+                property,
+                AdvanceInput {
+                    cursor: u64::try_from(cursor).expect("small cursor"),
+                    position: u64::try_from(cursor).expect("small position"),
+                    progressed: true,
+                    counted_edge,
+                    active: true,
+                    #[cfg(feature = "infinite-trace")]
+                    closes_loop: false,
+                    #[cfg(feature = "infinite-trace")]
+                    loop_start: None,
+                },
+                &mut host,
+            )
+            .expect("word row advances");
+    }
+    let eval_limits = DiscreteEvaluationLimits {
+        max_diagnostic_polls: 8,
+        max_work: 10_000,
+        max_completions: 16,
+        max_scratch_bytes: 1_000_000,
+    };
+    let before_eval_reads = host.reads;
+    let first = tl_mltl::evaluate_at(
+        property,
+        &state,
+        0,
+        DistanceMode::Position,
+        eval_limits,
+        &mut host,
+    )
+    .expect("anchor is retained");
+    assert_eq!(first.completed.len(), 1);
+    assert_eq!(
+        first.completed[0].possibilities,
+        DiscreteEvaluationPossibilities::True
+    );
+    assert_eq!(host.reads, before_eval_reads);
+
+    let counted = tl_mltl::evaluate_at(
+        property,
+        &state,
+        0,
+        DistanceMode::Counted,
+        eval_limits,
+        &mut host,
+    )
+    .expect("counted anchor is retained");
+    assert_eq!(
+        counted.completed[0].possibilities,
+        DiscreteEvaluationPossibilities::False
+    );
+
+    let ordered = tl_mltl::evaluate_all(
+        property,
+        &state,
+        &[2, 0, 0],
+        DistanceMode::Position,
+        eval_limits,
+        &mut host,
+    )
+    .expect("every anchor is retained");
+    assert_eq!(
+        ordered
+            .completed
+            .iter()
+            .map(|result| result.cursor)
+            .collect::<Vec<_>>(),
+        vec![2, 0, 0]
+    );
+    assert_eq!(ordered.completed.len(), 3);
+
+    let completion_limited = tl_mltl::evaluate_all(
+        property,
+        &state,
+        &[0, 2, 0],
+        DistanceMode::Position,
+        DiscreteEvaluationLimits {
+            max_completions: 2,
+            ..eval_limits
+        },
+        &mut host,
+    )
+    .expect("anchors are retained");
+    assert_eq!(completion_limited.completed.len(), 2);
+    assert!(matches!(
+        completion_limited.stopped_at,
+        Some((
+            2,
+            0,
+            tl_mltl::DiscreteEvaluationStop::Limit(
+                tl_mltl::DiscreteEvaluationStopLimit::Completions
+            )
+        ))
+    ));
+
+    let one_poll = tl_mltl::evaluate_all(
+        property,
+        &state,
+        &[0, 2],
+        DistanceMode::Position,
+        DiscreteEvaluationLimits {
+            max_diagnostic_polls: 1,
+            ..eval_limits
+        },
+        &mut host,
+    )
+    .expect("anchors are retained");
+    assert_eq!(one_poll.completed.len(), 1);
+    assert!(matches!(one_poll.stopped_at, Some((1, 2, _))));
+
+    let invalid = tl_mltl::evaluate_all(
+        property,
+        &state,
+        &[0, 99],
+        DistanceMode::Position,
+        eval_limits,
+        &mut host,
+    );
+    assert_eq!(
+        invalid,
+        Err(tl_mltl::DiscreteEvaluationError::AnchorNotRetained {
+            index: 1,
+            cursor: 99,
+        })
+    );
+    assert_eq!(host.reads, before_eval_reads);
+}
+
+// Trace: FR-044-AC-5
+#[test]
+fn shared_missing_cell_completions_preserve_correlated_boolean_results() {
+    let nodes = [
+        DiscreteNode {
+            occurrence_index: 0,
+            subformula: PreparedSubformulaIdentity::new(901),
+            kind: DiscreteNodeKind::Atom { slot: 0 },
+        },
+        DiscreteNode {
+            occurrence_index: 1,
+            subformula: PreparedSubformulaIdentity::new(902),
+            kind: DiscreteNodeKind::Not { operand: 0 },
+        },
+        DiscreteNode {
+            occurrence_index: 2,
+            subformula: PreparedSubformulaIdentity::new(903),
+            kind: DiscreteNodeKind::Or { left: 0, right: 1 },
+        },
+    ];
+    let slots = one_slot();
+    let graph = atom_graph(
+        "mltl.closed-trace/v1",
+        DiscreteExtent::Closed { last: 0 },
+        &nodes,
+        &slots,
+    );
+    let (plan, mut host) = prepare_plan(graph, ExecutionRegistryIdentity::new(90), limits());
+    host.cell = Some(AtomCell::Missing(AtomCellIdentity::new(901)));
+    let property = plan.property();
+    let mut state = ExecutionState::new(
+        property,
+        ExecutionBindingIdentity::new(90),
+        execution_stream(property),
+        execution_limits(1),
+        &mut host,
+    )
+    .expect("word state allocates");
+    state
+        .advance(
+            property,
+            AdvanceInput {
+                cursor: 0,
+                position: 0,
+                progressed: true,
+                counted_edge: true,
+                active: true,
+                #[cfg(feature = "infinite-trace")]
+                closes_loop: false,
+                #[cfg(feature = "infinite-trace")]
+                loop_start: None,
+            },
+            &mut host,
+        )
+        .expect("missing keyed cell is retained");
+    let outcome = tl_mltl::evaluate_at(
+        property,
+        &state,
+        0,
+        DistanceMode::Position,
+        DiscreteEvaluationLimits {
+            max_diagnostic_polls: 1,
+            max_work: 100,
+            max_completions: 2,
+            max_scratch_bytes: 10_000,
+        },
+        &mut host,
+    )
+    .expect("anchor is retained");
+    assert_eq!(
+        outcome.completed[0].possibilities,
+        DiscreteEvaluationPossibilities::True
+    );
+    assert_eq!(
+        outcome.completed[0].reason,
+        Some(DiscreteEvaluationReason::MissingCell)
+    );
+    assert_eq!(outcome.completed[0].support.len(), 1);
+}
+
+#[cfg(feature = "infinite-trace")]
+// Trace: FR-044-AC-3
+#[test]
+fn next_position_distinguishes_closed_open_and_admitted_lasso_ends() {
+    let atom = one_atom_nodes();
+    let nodes = [
+        atom[0],
+        DiscreteNode {
+            occurrence_index: 1,
+            subformula: PreparedSubformulaIdentity::new(1002),
+            kind: DiscreteNodeKind::Globally {
+                interval: DiscreteInterval {
+                    start: 1,
+                    end: Some(1),
+                },
+                operand: 0,
+            },
+        },
+    ];
+    let slots = one_slot();
+    let eval_limits = DiscreteEvaluationLimits {
+        max_diagnostic_polls: 2,
+        max_work: 1_000,
+        max_completions: 16,
+        max_scratch_bytes: 100_000,
+    };
+
+    let closed_graph = atom_graph(
+        "mltl.closed-trace/v1",
+        DiscreteExtent::Closed { last: 0 },
+        &nodes,
+        &slots,
+    );
+    let (closed_plan, mut closed_host) =
+        prepare_plan(closed_graph, ExecutionRegistryIdentity::new(100), limits());
+    closed_host.cell = Some(AtomCell::Known(true));
+    let closed_property = closed_plan.property();
+    let mut closed_state = ExecutionState::new(
+        closed_property,
+        ExecutionBindingIdentity::new(100),
+        execution_stream(closed_property),
+        execution_limits(4),
+        &mut closed_host,
+    )
+    .expect("closed word allocates");
+    closed_state
+        .advance(
+            closed_property,
+            AdvanceInput {
+                cursor: 0,
+                position: 0,
+                progressed: true,
+                counted_edge: true,
+                active: true,
+                closes_loop: false,
+                loop_start: None,
+            },
+            &mut closed_host,
+        )
+        .expect("closed row advances");
+    let closed = tl_mltl::evaluate_at(
+        closed_property,
+        &closed_state,
+        0,
+        DistanceMode::Position,
+        eval_limits,
+        &mut closed_host,
+    )
+    .expect("closed anchor is retained");
+    assert_eq!(
+        closed.completed[0].possibilities,
+        DiscreteEvaluationPossibilities::False
+    );
+
+    let open_graph = atom_graph(
+        "mltl.online-prefix/v1",
+        DiscreteExtent::Open { origin: 0 },
+        &nodes,
+        &slots,
+    );
+    let (open_plan, mut open_host) =
+        prepare_plan(open_graph, ExecutionRegistryIdentity::new(101), limits());
+    open_host.cell = Some(AtomCell::Known(true));
+    let open_property = open_plan.property();
+    let mut open_state = ExecutionState::new(
+        open_property,
+        ExecutionBindingIdentity::new(101),
+        execution_stream(open_property),
+        execution_limits(4),
+        &mut open_host,
+    )
+    .expect("open word allocates");
+    open_state
+        .advance(
+            open_property,
+            AdvanceInput {
+                cursor: 0,
+                position: 0,
+                progressed: true,
+                counted_edge: true,
+                active: true,
+                closes_loop: false,
+                loop_start: None,
+            },
+            &mut open_host,
+        )
+        .expect("open row advances");
+    let open = tl_mltl::evaluate_at(
+        open_property,
+        &open_state,
+        0,
+        DistanceMode::Position,
+        eval_limits,
+        &mut open_host,
+    )
+    .expect("open anchor is retained");
+    assert_eq!(
+        open.completed[0].possibilities,
+        DiscreteEvaluationPossibilities::Both
+    );
+    assert_eq!(
+        open.completed[0].reason,
+        Some(DiscreteEvaluationReason::OpenBoundary)
+    );
+
+    let lasso_graph = atom_graph(
+        "mltl.infinite-trace/v1",
+        DiscreteExtent::Open { origin: 0 },
+        &nodes,
+        &slots,
+    );
+    let (lasso_plan, mut lasso_host) =
+        prepare_plan(lasso_graph, ExecutionRegistryIdentity::new(102), limits());
+    lasso_host.cell = Some(AtomCell::Known(true));
+    let lasso_property = lasso_plan.property();
+    let mut lasso_state = ExecutionState::new(
+        lasso_property,
+        ExecutionBindingIdentity::new(102),
+        execution_stream(lasso_property),
+        execution_limits(4),
+        &mut lasso_host,
+    )
+    .expect("lasso word allocates");
+    lasso_state
+        .advance(
+            lasso_property,
+            AdvanceInput {
+                cursor: 0,
+                position: 0,
+                progressed: true,
+                counted_edge: true,
+                active: true,
+                closes_loop: false,
+                loop_start: None,
+            },
+            &mut lasso_host,
+        )
+        .expect("lasso stem advances");
+    lasso_state
+        .advance(
+            lasso_property,
+            AdvanceInput {
+                cursor: 1,
+                position: 0,
+                progressed: true,
+                counted_edge: true,
+                active: true,
+                closes_loop: true,
+                loop_start: Some(0),
+            },
+            &mut lasso_host,
+        )
+        .expect("lasso closes at its admitted row");
+    let lasso = tl_mltl::evaluate_at(
+        lasso_property,
+        &lasso_state,
+        0,
+        DistanceMode::Position,
+        eval_limits,
+        &mut lasso_host,
+    )
+    .expect("lasso anchor is retained");
+    assert_eq!(
+        lasso.completed[0].possibilities,
+        DiscreteEvaluationPossibilities::True
+    );
+}
+
+// Trace: FR-044-AC-2
+#[test]
+fn until_lower_bound_excludes_earlier_guard_positions_and_selects_witness() {
+    let nodes = [
+        DiscreteNode {
+            occurrence_index: 0,
+            subformula: PreparedSubformulaIdentity::new(1101),
+            kind: DiscreteNodeKind::Atom { slot: 0 },
+        },
+        DiscreteNode {
+            occurrence_index: 1,
+            subformula: PreparedSubformulaIdentity::new(1102),
+            kind: DiscreteNodeKind::Atom { slot: 1 },
+        },
+        DiscreteNode {
+            occurrence_index: 2,
+            subformula: PreparedSubformulaIdentity::new(1103),
+            kind: DiscreteNodeKind::Until {
+                interval: DiscreteInterval {
+                    start: 1,
+                    end: Some(1),
+                },
+                left: 0,
+                right: 1,
+            },
+        },
+    ];
+    let slots = [
+        DiscreteAtomSlot::new(AtomSlotIdentity::new(1101)),
+        DiscreteAtomSlot::new(AtomSlotIdentity::new(1102)),
+    ];
+    let graph = atom_graph(
+        "mltl.closed-trace/v1",
+        DiscreteExtent::Closed { last: 1 },
+        &nodes,
+        &slots,
+    );
+    let (plan, mut host) = prepare_plan(graph, ExecutionRegistryIdentity::new(110), limits());
+    let property = plan.property();
+    let mut state = ExecutionState::new(
+        property,
+        ExecutionBindingIdentity::new(110),
+        execution_stream(property),
+        execution_limits(4),
+        &mut host,
+    )
+    .expect("word state allocates");
+    for (position, left, right) in [(0, false, false), (1, true, true)] {
+        host.cells = vec![
+            (slots[0].identity(), AtomCell::Known(left)),
+            (slots[1].identity(), AtomCell::Known(right)),
+        ];
+        state
+            .advance(
+                property,
+                AdvanceInput {
+                    cursor: position,
+                    position,
+                    progressed: true,
+                    counted_edge: true,
+                    active: true,
+                    #[cfg(feature = "infinite-trace")]
+                    closes_loop: false,
+                    #[cfg(feature = "infinite-trace")]
+                    loop_start: None,
+                },
+                &mut host,
+            )
+            .expect("word row advances");
+    }
+    let outcome = tl_mltl::evaluate_at(
+        property,
+        &state,
+        0,
+        DistanceMode::Position,
+        DiscreteEvaluationLimits {
+            max_diagnostic_polls: 2,
+            max_work: 1_000,
+            max_completions: 16,
+            max_scratch_bytes: 100_000,
+        },
+        &mut host,
+    )
+    .expect("anchor is retained");
+    let result = &outcome.completed[0];
+    assert_eq!(result.possibilities, DiscreteEvaluationPossibilities::True);
+    assert_eq!(
+        result.decisive_atom,
+        Some(tl_mltl::AtomCellKey {
+            position: 1,
+            slot: slots[1].identity(),
+        })
+    );
+    assert_eq!(result.decisive_position, Some(1));
 }

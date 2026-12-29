@@ -1412,3 +1412,11 @@ pub struct AdvanceInput {
     #[cfg(feature = "infinite-trace")]
     pub loop_start: Option<u64>,
 }
+
+#[path = "discrete/evaluate.rs"]
+mod evaluate;
+pub use evaluate::{
+    evaluate_all, evaluate_at, DiscreteEvaluation, DiscreteEvaluationBatch,
+    DiscreteEvaluationError, DiscreteEvaluationLimits, DiscreteEvaluationPossibilities,
+    DiscreteEvaluationReason, DiscreteEvaluationStop, DiscreteEvaluationStopLimit, DistanceMode,
+};
