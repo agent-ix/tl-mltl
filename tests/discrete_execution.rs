@@ -4314,6 +4314,83 @@ fn open_suffix_keeps_alternating_gf_obligations_live() {
     );
 }
 
+#[test]
+fn release_keeps_the_first_resolved_counterwitness() {
+    let slots = one_slot();
+    let nodes = [
+        DiscreteNode {
+            occurrence_index: 0,
+            subformula: PreparedSubformulaIdentity::new(1341),
+            kind: DiscreteNodeKind::Atom { slot: 0 },
+        },
+        DiscreteNode {
+            occurrence_index: 1,
+            subformula: PreparedSubformulaIdentity::new(1342),
+            kind: DiscreteNodeKind::Release {
+                interval: DiscreteInterval {
+                    start: 0,
+                    end: Some(1),
+                },
+                left: 0,
+                right: 0,
+            },
+        },
+    ];
+    let graph = DiscreteGraphInput {
+        edition: DISCRETE_GRAPH_V1,
+        profile: "mltl.closed/v1",
+        extent: DiscreteExtent::Closed { last: 1 },
+        root: 1,
+        prepared_formula: PreparedFormulaIdentity::new(1341),
+        nodes: &nodes,
+        atom_slots: &slots,
+    };
+    let (plan, mut host) = prepare_plan(graph, ExecutionRegistryIdentity::new(134), limits());
+    host.cell = Some(AtomCell::Known(false));
+    let property = plan.property();
+    let mut state = ExecutionState::new(
+        property,
+        ExecutionBindingIdentity::new(134),
+        execution_stream(property),
+        execution_limits(2),
+        &mut host,
+    )
+    .expect("closed word allocates");
+    for cursor in 0..=1 {
+        state
+            .advance(
+                property,
+                AdvanceInput {
+                    cursor,
+                    position: cursor,
+                    progressed: true,
+                    counted_edge: cursor != 0,
+                    active: true,
+                    closes_loop: false,
+                    loop_start: None,
+                },
+                &mut host,
+            )
+            .expect("closed word advances");
+    }
+    let result = tl_mltl::evaluate_at(
+        property,
+        &state,
+        0,
+        DistanceMode::Position,
+        DiscreteEvaluationLimits {
+            max_diagnostic_polls: 2,
+            max_work: 100,
+            max_completions: 8,
+            max_scratch_bytes: 100_000,
+        },
+        &mut host,
+    )
+    .expect("release evaluates");
+    assert_eq!(result.completed[0].possibilities, DiscreteEvaluationPossibilities::False);
+    assert_eq!(result.completed[0].decisive_position, Some(0));
+}
+
 #[cfg(feature = "infinite-trace")]
 // Trace: FR-044-AC-3
 #[test]
