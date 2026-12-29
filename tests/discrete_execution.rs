@@ -1,5 +1,6 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
+    mem::size_of,
     sync::{
         atomic::{AtomicU64, Ordering},
         Arc,
@@ -17,7 +18,7 @@ use tl_mltl::{
     DiscreteEvaluationStopLimit, DistanceMode, ExecutionBindingIdentity, ExecutionError,
     ExecutionHost, ExecutionLimits, ExecutionRegistryIdentity, ExecutionState, ExecutionStream,
     HostStop, PlanPreparationError, PreparationError, PreparationLimits, PreparedPlan,
-    StorageReservation,
+    PreparedProperty, StorageReservation,
 };
 use tl_syntax::formula::discrete::{
     AtomSlotIdentity, DiscreteAtomSlot, DiscreteExtent, DiscreteGraphInput, DiscreteGraphLimits,
@@ -1263,6 +1264,7 @@ struct TestHost {
     stop_cancel: Option<HostStop<u32>>,
     stop_charge: Option<HostStop<u32>>,
     stop_reserve: Option<HostStop<u32>>,
+    stop_reserve_at: Option<(usize, HostStop<u32>)>,
     reserve_short: Option<u64>,
     restore_binding: Option<(PreparedPropertyKey, ExecutionBindingIdentity)>,
     saved_carry: Option<FixtureCarry>,
@@ -1289,6 +1291,7 @@ impl Default for TestHost {
             stop_cancel: None,
             stop_charge: None,
             stop_reserve: None,
+            stop_reserve_at: None,
             reserve_short: None,
             restore_binding: None,
             saved_carry: None,
@@ -1319,6 +1322,14 @@ impl ExecutionHost for TestHost {
         bytes: u64,
     ) -> Result<StorageReservation, HostStop<Self::Payload>> {
         self.reserve_requests.push(bytes);
+        if let Some((_, stop)) = self
+            .stop_reserve_at
+            .clone()
+            .filter(|(ordinal, _)| *ordinal == self.reserve_requests.len())
+        {
+            self.stop_reserve_at = None;
+            return Err(stop);
+        }
         if let Some(stop) = self.stop_reserve.take() {
             return Err(stop);
         }
@@ -2325,6 +2336,16 @@ fn bounded_future_residual_preserves_evicted_origin_and_first_stop() {
     assert_eq!(result.decisive_atom, None);
     assert_eq!(host.reads, reads);
 
+    assert_residual_retention_refusals(property, stream, residual_limits, eval_limits);
+}
+
+fn assert_residual_retention_refusals(
+    property: PreparedProperty<'_, '_>,
+    stream: ExecutionStream,
+    residual_limits: ResidualLimits,
+    eval_limits: DiscreteEvaluationLimits,
+) {
+    let binding = ExecutionBindingIdentity::new(1);
     let mut host = TestHost::default();
     let mut short = ResidualExecution::new(
         property,
@@ -2351,12 +2372,84 @@ fn bounded_future_residual_preserves_evicted_origin_and_first_stop() {
     let needed_for_empty_undo = host.reserve_requests[0];
     let before = carry_data(short.execution());
     let reads = host.reads;
+    let live_bytes = host.reserved.load(Ordering::Relaxed);
+    host.reserve_requests.clear();
+    assert!(matches!(
+        short.advance(transition_input(1), &mut host),
+        Err(ResidualError::Execution(ExecutionError::PositionOrder))
+    ));
+    host.stop_cancel = Some(HostStop::Cancelled(41));
+    assert!(matches!(
+        short.advance(transition_input(2), &mut host),
+        Err(ResidualError::Execution(ExecutionError::Host(
+            HostStop::Cancelled(41)
+        )))
+    ));
+    host.stop_charge = Some(HostStop::Storage(42));
+    assert!(matches!(
+        short.advance(transition_input(2), &mut host),
+        Err(ResidualError::Execution(ExecutionError::Host(
+            HostStop::Storage(42)
+        )))
+    ));
+    host.available = false;
+    let (boundary, undo) = short.advance(transition_input(2), &mut host).unwrap();
+    assert_eq!(boundary, AdvanceResult::OpenBoundary);
+    assert!(undo.is_none());
+    assert!(host.reserve_requests.is_empty());
+    host.available = true;
     assert!(matches!(
         short.advance(transition_input(2), &mut host),
         Err(ResidualError::EvidenceLimit)
     ));
     assert_eq!(host.reads, reads);
     assert_eq!(carry_data(short.execution()), before);
+    assert_eq!(host.reserved.load(Ordering::Relaxed), live_bytes);
+
+    // Position 3 lies outside the evidence window and overwrites the one row.
+    // Allow the displaced row and deny only the subsequent metadata lease.
+    host.reserve_requests.clear();
+    host.stop_reserve_at = Some((2, HostStop::Storage(43)));
+    assert!(matches!(
+        short.advance(transition_input(3), &mut host),
+        Err(ResidualError::Host(HostStop::Storage(43)))
+    ));
+    assert_eq!(
+        host.reserve_requests,
+        [size_of::<Option<AtomCell>>() as u64, needed_for_empty_undo]
+    );
+    assert_eq!(host.reads, reads);
+    assert_eq!(carry_data(short.execution()), before);
+    assert_eq!(host.reserved.load(Ordering::Relaxed), live_bytes);
+
+    let end = transition_input(1);
+    let closure = ExecutionClosure {
+        last: Some(ExecutionEnd {
+            cursor: end.cursor,
+            position: end.position,
+        }),
+    };
+    host.reserve_requests.clear();
+    host.stop_reserve_at = Some((1, HostStop::Storage(44)));
+    assert!(matches!(
+        short.close(closure, eval_limits, &mut host),
+        Err(ResidualError::Host(HostStop::Storage(44)))
+    ));
+    assert_eq!(host.reserve_requests, [needed_for_empty_undo]);
+    assert_eq!(host.reads, reads);
+    assert_eq!(short.execution().closure(), None);
+    assert_eq!(carry_data(short.execution()), before);
+    assert_eq!(host.reserved.load(Ordering::Relaxed), live_bytes);
+
+    // The refused close left the existing transition stamp and undo ordering
+    // intact, so an authorized close can be committed and reversed.
+    let (batch, undo) = short.close(closure, eval_limits, &mut host).unwrap();
+    assert_eq!(batch.completed.len(), 1);
+    short.rollback(&mut undo.unwrap()).unwrap();
+    assert_eq!(short.execution().closure(), None);
+    assert_eq!(carry_data(short.execution()), before);
+    assert_eq!(host.reads, reads);
+
     let mut short = ResidualExecution::new(
         property,
         binding,

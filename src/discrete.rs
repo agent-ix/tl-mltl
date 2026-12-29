@@ -1209,7 +1209,7 @@ impl<'plan, 'graph> ExecutionState<'plan, 'graph> {
         input: AdvanceInput,
         host: &mut H,
     ) -> Result<AdvanceResult, ExecutionError<H::Payload>> {
-        self.advance_inner(property, input, false, host)
+        self.advance_inner(property, input, false, |_, _| Ok(()), host)
             .map(|(result, _)| result)
     }
 
@@ -1224,31 +1224,39 @@ impl<'plan, 'graph> ExecutionState<'plan, 'graph> {
         input: AdvanceInput,
         host: &mut H,
     ) -> Result<(AdvanceResult, Option<ExecutionUndo>), ExecutionError<H::Payload>> {
-        self.advance_inner(property, input, true, host)
+        self.advance_inner(property, input, true, |_, _| Ok(()), host)
+            .map(|(result, undo)| (result, undo.map(|(undo, ())| undo)))
     }
 
-    fn advance_inner<H: ExecutionHost>(
+    // Reserve caller-owned undo after binding admission and before reading atoms.
+    // A refusal drops both reservations without publishing a transition.
+    fn advance_inner<H, T, E>(
         &mut self,
         property: PreparedProperty<'plan, 'graph>,
         input: AdvanceInput,
         reversible: bool,
+        reserve_undo: impl FnOnce(usize, &mut H) -> Result<T, E>,
         host: &mut H,
-    ) -> Result<(AdvanceResult, Option<ExecutionUndo>), ExecutionError<H::Payload>> {
+    ) -> Result<(AdvanceResult, Option<(ExecutionUndo, T)>), E>
+    where
+        H: ExecutionHost,
+        E: From<ExecutionError<H::Payload>>,
+    {
         if property.key != self.property.key || !std::ptr::eq(property.plan, self.property.plan) {
-            return Err(ExecutionError::PropertyMismatch);
+            return Err(ExecutionError::PropertyMismatch.into());
         }
         if self.closure.is_some() {
-            return Err(ExecutionError::StreamFinished);
+            return Err(ExecutionError::StreamFinished.into());
         }
         if self
             .last_cursor
             .is_some_and(|previous| input.cursor <= previous)
         {
-            return Err(ExecutionError::PositionOrder);
+            return Err(ExecutionError::PositionOrder.into());
         }
         #[cfg(feature = "infinite-trace")]
         if self.loop_closed {
-            return Err(ExecutionError::InvalidLoopClosure);
+            return Err(ExecutionError::InvalidLoopClosure.into());
         }
         #[cfg(feature = "infinite-trace")]
         let closes_loop = input.closes_loop;
@@ -1260,23 +1268,23 @@ impl<'plan, 'graph> ExecutionState<'plan, 'graph> {
                 || input.loop_start != Some(input.position)))
             || (!closes_loop && input.loop_start.is_some())
         {
-            return Err(ExecutionError::InvalidLoopClosure);
+            return Err(ExecutionError::InvalidLoopClosure.into());
         }
         if !closes_loop
             && self
                 .last_position
                 .is_some_and(|previous| input.position <= previous)
         {
-            return Err(ExecutionError::PositionOrder);
+            return Err(ExecutionError::PositionOrder.into());
         }
         let extent = property.plan.graph.extent();
         if let DiscreteExtent::Open { origin } = extent {
             if input.position < origin || input.position < self.stream.origin {
-                return Err(ExecutionError::PositionOrder);
+                return Err(ExecutionError::PositionOrder.into());
             }
         }
         if input.position < self.stream.origin {
-            return Err(ExecutionError::PositionOrder);
+            return Err(ExecutionError::PositionOrder.into());
         }
         if matches!(extent, DiscreteExtent::Open { .. })
             && self
@@ -1291,7 +1299,7 @@ impl<'plan, 'graph> ExecutionState<'plan, 'graph> {
             && input.position == self.stream.origin
             && input.active != self.stream.active
         {
-            return Err(ExecutionError::ActivationMismatch);
+            return Err(ExecutionError::ActivationMismatch.into());
         }
         host.poll_cancel().map_err(ExecutionError::Host)?;
         let synthetic_false = !closes_loop
@@ -1380,7 +1388,7 @@ impl<'plan, 'graph> ExecutionState<'plan, 'graph> {
             if self.positions[source]
                 .is_none_or(|row| row.synthetic_false || row.active != input.active)
             {
-                return Err(ExecutionError::InvalidLoopClosure);
+                return Err(ExecutionError::InvalidLoopClosure.into());
             }
             Some(source)
         } else {
@@ -1396,9 +1404,17 @@ impl<'plan, 'graph> ExecutionState<'plan, 'graph> {
         {
             return Ok((AdvanceResult::OpenBoundary, None));
         }
-        let undo = reversible
-            .then(|| self.append_undo(index, next_transition, host))
-            .transpose()?;
+        let undo = if reversible {
+            let undo = self.append_undo(index, next_transition, host)?;
+            let displaced_cells = if self.positions[index].is_some() {
+                self.slot_count
+            } else {
+                0
+            };
+            Some((undo, reserve_undo(displaced_cells, host)?))
+        } else {
+            None
+        };
         if closes_loop {
             let source = loop_source_index.ok_or(ExecutionError::InvalidLoopClosure)?;
             let start = source
@@ -1430,7 +1446,7 @@ impl<'plan, 'graph> ExecutionState<'plan, 'graph> {
                     .read_atom(input.position, slot_identity)
                     .map_err(ExecutionError::Host)?;
                 if offset != self.scratch.len() {
-                    return Err(ExecutionError::CountOverflow);
+                    return Err(ExecutionError::CountOverflow.into());
                 }
                 self.scratch.push(cell);
             }

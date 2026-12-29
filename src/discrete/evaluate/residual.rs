@@ -46,6 +46,18 @@ pub enum ResidualError<P> {
     Rollback(ExecutionRollbackError),
 }
 
+impl<P> From<ExecutionError<P>> for ResidualError<P> {
+    fn from(error: ExecutionError<P>) -> Self {
+        Self::Execution(error)
+    }
+}
+
+impl<P> From<ExecutionCloseError<P>> for ResidualError<P> {
+    fn from(error: ExecutionCloseError<P>) -> Self {
+        Self::Close(error)
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 struct Continuation {
     anchor: Option<CarriedPosition>,
@@ -163,36 +175,45 @@ impl<'plan, 'graph, Activation> ResidualExecution<'plan, 'graph, Activation> {
     }
 
     /// Stages one ordered original visit and retains only the continuation facts.
+    ///
+    /// Implements: FR-044-AC-13
     pub fn advance<H: ExecutionHost>(
         &mut self,
         input: AdvanceInput,
         host: &mut H,
     ) -> Result<(AdvanceResult, Option<ResidualUndo>), ResidualError<H::Payload>> {
-        if self.continuation.anchor.is_none() && input.position != self.execution.stream.origin {
-            return Err(ResidualError::OriginMismatch);
-        }
         let ordinal = self.execution.usage().positions;
         let in_window = (self.start..=self.end).contains(&ordinal);
-        if in_window && self.evidence.len() as u64 >= self.limits.max_evidence_keys {
-            return Err(ResidualError::EvidenceLimit);
-        }
-        let full = self.execution.len == self.execution.positions.len();
-        let displaced_cells = if full { self.execution.slot_count } else { 0 };
-        let undo_bytes = self.undo_bytes(displaced_cells)?;
-        let (result, undo) = self
-            .execution
-            .advance_reversible(self.execution.property, input, host)
-            .map_err(ResidualError::Execution)?;
-        let Some(mut undo) = undo else {
+        let evidence_len = self.evidence.len();
+        let prior = self.continuation;
+        let origin = self.execution.stream.origin;
+        let limits = self.limits;
+        let (result, undo) = self.execution.advance_inner(
+            self.execution.property,
+            input,
+            true,
+            |displaced_cells, host| {
+                if prior.anchor.is_none() && input.position != origin {
+                    return Err(ResidualError::OriginMismatch);
+                }
+                if in_window && evidence_len as u64 >= limits.max_evidence_keys {
+                    return Err(ResidualError::EvidenceLimit);
+                }
+                reserve_residual_undo(limits, displaced_cells, host)
+            },
+            host,
+        )?;
+        let Some((mut undo, storage)) = undo else {
             return Ok((result, None));
         };
-        let prior = self.continuation;
-        let evidence_len = self.evidence.len();
-        let retained = retention_storage(host, undo_bytes).and_then(|storage| {
-            self.observe(in_window)?;
-            Ok(storage)
-        });
-        let storage = self.revert_if_refused(retained, &mut undo)?;
+        // The admitted class supplies one observed cell. Keep fail-closed
+        // rollback if that invariant is broken by an execution change.
+        if let Err(error) = self.observe(in_window) {
+            self.execution
+                .rollback(&mut undo)
+                .map_err(ResidualError::Rollback)?;
+            return Err(error);
+        }
         Ok((
             result,
             Some(ResidualUndo {
@@ -235,6 +256,8 @@ impl<'plan, 'graph, Activation> ResidualExecution<'plan, 'graph, Activation> {
 
     /// Explicitly closes and settles one origin. A stopped evaluation reverses
     /// the staged closure and returns no handle.
+    ///
+    /// Implements: FR-044-AC-13
     pub fn close<H: ExecutionHost>(
         &mut self,
         closure: ExecutionClosure,
@@ -248,12 +271,13 @@ impl<'plan, 'graph, Activation> ResidualExecution<'plan, 'graph, Activation> {
             .continuation
             .anchor
             .ok_or(ResidualError::MissingAnchor)?;
-        let undo_bytes = self.undo_bytes(0)?;
-        let mut undo = self
-            .execution
-            .close(self.execution.property, closure, host)
-            .map_err(ResidualError::Close)?;
-        let storage = self.revert_if_refused(retention_storage(host, undo_bytes), &mut undo)?;
+        let retention = self.limits;
+        let (mut undo, storage) = self.execution.close_with_undo(
+            self.execution.property,
+            closure,
+            |host| reserve_residual_undo(retention, 0, host),
+            host,
+        )?;
         let evaluation = self.evaluate_closed(anchor, limits, host);
         if evaluation
             .as_ref()
@@ -288,30 +312,6 @@ impl<'plan, 'graph, Activation> ResidualExecution<'plan, 'graph, Activation> {
         self.evidence.truncate(undo.evidence_len);
         undo.storage.take();
         Ok(())
-    }
-
-    fn revert_if_refused<T, P>(
-        &mut self,
-        result: Result<T, ResidualError<P>>,
-        undo: &mut ExecutionUndo,
-    ) -> Result<T, ResidualError<P>> {
-        if result.is_err() {
-            self.execution
-                .rollback(undo)
-                .map_err(ResidualError::Rollback)?;
-        }
-        result
-    }
-
-    fn undo_bytes<P>(&self, displaced_cells: usize) -> Result<u64, ResidualError<P>> {
-        let handle = bytes_for::<ResidualUndo>(1).ok_or(ResidualError::Allocation)?;
-        let total = bytes_for::<Option<AtomCell>>(displaced_cells)
-            .and_then(|bytes| bytes.checked_add(handle))
-            .ok_or(ResidualError::Allocation)?;
-        if total > self.limits.max_undo_bytes {
-            return Err(ResidualError::UndoLimit);
-        }
-        Ok(handle)
     }
 
     fn evaluate_closed<H: ExecutionHost>(
@@ -443,6 +443,21 @@ impl<'plan, 'graph, Activation> ResidualExecution<'plan, 'graph, Activation> {
             stopped_at: None,
         })
     }
+}
+
+fn reserve_residual_undo<H: ExecutionHost>(
+    limits: ResidualLimits,
+    displaced_cells: usize,
+    host: &mut H,
+) -> Result<StorageReservation, ResidualError<H::Payload>> {
+    let handle = bytes_for::<ResidualUndo>(1).ok_or(ResidualError::Allocation)?;
+    let total = bytes_for::<Option<AtomCell>>(displaced_cells)
+        .and_then(|bytes| bytes.checked_add(handle))
+        .ok_or(ResidualError::Allocation)?;
+    if total > limits.max_undo_bytes {
+        return Err(ResidualError::UndoLimit);
+    }
+    retention_storage(host, handle)
 }
 
 fn bytes_for<T>(count: usize) -> Option<u64> {

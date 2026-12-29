@@ -155,23 +155,38 @@ impl ExecutionState<'_, '_> {
         closure: ExecutionClosure,
         host: &mut H,
     ) -> Result<ExecutionUndo, ExecutionCloseError<H::Payload>> {
+        self.close_with_undo(property, closure, |_| Ok(()), host)
+            .map(|(undo, ())| undo)
+    }
+
+    pub(super) fn close_with_undo<H, T, E>(
+        &mut self,
+        property: PreparedProperty<'_, '_>,
+        closure: ExecutionClosure,
+        reserve_undo: impl FnOnce(&mut H) -> Result<T, E>,
+        host: &mut H,
+    ) -> Result<(ExecutionUndo, T), E>
+    where
+        H: ExecutionHost,
+        E: From<ExecutionCloseError<H::Payload>>,
+    {
         if property.key != self.property.key || !std::ptr::eq(property.plan, self.property.plan) {
-            return Err(ExecutionCloseError::PropertyMismatch);
+            return Err(ExecutionCloseError::PropertyMismatch.into());
         }
         if self.closure.is_some() {
-            return Err(ExecutionCloseError::AlreadyClosed);
+            return Err(ExecutionCloseError::AlreadyClosed.into());
         }
         if !matches!(self.stream.extent, DiscreteExtent::Open { .. })
             || property.key.profile == DiscreteProfile::InfiniteTraceV1
         {
-            return Err(ExecutionCloseError::NotFiniteOpen);
+            return Err(ExecutionCloseError::NotFiniteOpen.into());
         }
         let last = self
             .last_cursor
             .zip(self.last_position)
             .map(|(cursor, position)| ExecutionEnd { cursor, position });
         if closure.last != last {
-            return Err(ExecutionCloseError::EndMismatch);
+            return Err(ExecutionCloseError::EndMismatch.into());
         }
         let next = self
             .transition
@@ -179,10 +194,11 @@ impl ExecutionState<'_, '_> {
             .ok_or(ExecutionCloseError::CountOverflow)?;
         host.poll_cancel().map_err(ExecutionCloseError::Host)?;
         host.charge_work(1).map_err(ExecutionCloseError::Host)?;
+        let storage = reserve_undo(host)?;
         let undo = self.transition.undo(next, UndoChange::Close);
         self.closure = Some(closure);
         self.transition.commit(next);
-        Ok(undo)
+        Ok((undo, storage))
     }
 
     /// Adds host-reported usage with an undo for the same host transaction.
