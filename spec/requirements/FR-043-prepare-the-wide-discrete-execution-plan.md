@@ -207,8 +207,23 @@ An opt-in [FR-044](FR-044-evaluate-discrete-words-at-anchors.md) continuation
 SHALL compose its bounded undo with that same live execution handle. The
 host SHALL keep the composed handle in the original transaction. Installing
 the continuation SHALL keep the original observation path and its debits.
-The current row carry does not serialize continuation facts or authorize
-reconstructing them from discarded rows.
+
+The checkpoint for the bounded positional future continuation SHALL include
+the base carry, the TL program version and instruction, the original anchor,
+the capped completion count input, the first missing or conflicting reason,
+both completion extremes' first decisive keys, and the ordered support keys.
+The host SHALL encode the checkpoint and authenticate the entire payload in
+one operation against the current prepared owner, binding, admitted stream
+and clock, and opaque activation. TL SHALL refuse a legacy row-only
+checkpoint or an unsupported checkpoint version with a typed version
+refusal. TL SHALL reject incompatible instructions and, before allocation,
+validate the base carry, anchor and support ordering against the retained
+rows and current limits. It SHALL precharge one unit for the continuation
+plus one per support key for validation and one per support key for
+installation, separately from host authentication and base restore work.
+TL SHALL reserve restored storage under the current owner and install a
+fresh undo identity. Restoration SHALL preserve the exact continuation
+facts and SHALL perform no historical observation read or evaluation.
 
 ## Acceptance Criteria
 
@@ -226,6 +241,7 @@ reconstructing them from discarded rows.
 | FR-043-AC-10 | Export and restore a wrapped ring with known, missing and conflicting cells, then compare logical carry, usage and next-input results with uninterrupted execution. An unsupported version, foreign owner or binding, changed cell or header with the same shape, malformed row, impossible usage, cancellation or one-short restore storage or work bound refuses before any observation read or state publication. Restore a sparse closed carry with only synthetic rows retained and reject totals above its possible observed range or its committed nonsynthetic row bound. At exact work, restore the finite carry and a feature-enabled lasso whose closing row refers to a retained position. | Test |
 | FR-043-AC-11 | In a full ring, accept an ordinary or synthetic append under a reversible handle at its exact work bound. A one-short bound refuses before host position/atom reads and reservation. Reverse two successful overwrites and a usage update to recover identical retained rows, cursor and usage without more work, reads or allocation. A foreign, out-of-order or stale handle leaves state unchanged. A refused operation publishes no handle or state. | Test |
 | FR-043-AC-12 | An explicitly closed finite open state retains the original prepared identity and shared graph extent. Closure adds no position, valuation or atom read. Invalid boundary, cancellation, repeated closure and a later append return typed refusals. Reversing closure restores the original open state. | Test |
+| FR-043-AC-13 | Restore the bounded positional future continuation with an evicted origin and first decisive row. Compare subsequent ordered evidence, first reason, closure outcome and usage with uninterrupted execution, including empty, false and unknown windows. A legacy version, foreign owner or activation, altered historical evidence, malformed continuation, cancellation and one-short restore work or storage refuse before any historical read or state publication. The successful restore authenticates once and accepts undo handles only from the new live state. | Test |
 
 ## Dependencies
 
