@@ -273,7 +273,7 @@ fn evaluate_all_internal<H: ExecutionHost>(
     }
     let nodes = property.plan.graph.nodes();
     let slots = property.plan.graph.atom_slots();
-    let (used_slots, has_past_operator, unbounded_future_nodes) =
+    let (used_slots, has_past_operator, unbounded_future_nodes, future_nodes) =
         reachable_slots(property, fairness_roots)?;
     if !fairness_roots.is_empty()
         && used_slots.iter().any(|slot| {
@@ -292,6 +292,7 @@ fn evaluate_all_internal<H: ExecutionHost>(
         &state_rows,
         fairness_roots,
         unbounded_future_nodes,
+        future_nodes,
         distance,
         limits.max_scratch_bytes,
     )?;
@@ -887,7 +888,7 @@ fn evaluate_all_internal<H: ExecutionHost>(
 fn reachable_slots(
     property: PreparedProperty<'_, '_>,
     extra_roots: &[u64],
-) -> Result<(BTreeSet<usize>, bool, usize), DiscreteEvaluationError> {
+) -> Result<(BTreeSet<usize>, bool, usize, usize), DiscreteEvaluationError> {
     let nodes = property.plan.graph.nodes();
     let mut pending = Vec::new();
     pending
@@ -903,7 +904,6 @@ fn reachable_slots(
     let mut visited = BTreeSet::new();
     let mut slots = BTreeSet::new();
     let mut has_past_operator = false;
-    let mut unbounded_future_nodes = 0_usize;
     while let Some(node_index) = pending.pop() {
         if !visited.insert(node_index) {
             continue;
@@ -921,26 +921,6 @@ fn reachable_slots(
                 | DiscreteNodeKind::Since { .. }
                 | DiscreteNodeKind::Triggered { .. }
         );
-        if matches!(
-            node.kind,
-            DiscreteNodeKind::Future {
-                interval: tl_syntax::formula::discrete::DiscreteInterval { end: None, .. },
-                ..
-            } | DiscreteNodeKind::Globally {
-                interval: tl_syntax::formula::discrete::DiscreteInterval { end: None, .. },
-                ..
-            } | DiscreteNodeKind::Until {
-                interval: tl_syntax::formula::discrete::DiscreteInterval { end: None, .. },
-                ..
-            } | DiscreteNodeKind::Release {
-                interval: tl_syntax::formula::discrete::DiscreteInterval { end: None, .. },
-                ..
-            }
-        ) {
-            unbounded_future_nodes = unbounded_future_nodes
-                .checked_add(1)
-                .ok_or(DiscreteEvaluationError::CountOverflow)?;
-        }
         match node.kind {
             DiscreteNodeKind::False | DiscreteNodeKind::True => {}
             DiscreteNodeKind::Atom { slot } => {
@@ -962,12 +942,108 @@ fn reachable_slots(
             | DiscreteNodeKind::Release { left, right, .. }
             | DiscreteNodeKind::Since { left, right, .. }
             | DiscreteNodeKind::Triggered { left, right, .. } => {
+                pending
+                    .try_reserve(2)
+                    .map_err(|_| DiscreteEvaluationError::Allocation)?;
                 pending.push(left);
                 pending.push(right);
             }
         }
     }
-    Ok((slots, has_past_operator, unbounded_future_nodes))
+    let mut values = Vec::new();
+    values
+        .try_reserve_exact(nodes.len())
+        .map_err(|_| DiscreteEvaluationError::Allocation)?;
+    values.resize(nodes.len(), None::<(usize, usize)>);
+    let mut roots = Vec::new();
+    roots
+        .try_reserve_exact(extra_roots.len().saturating_add(1))
+        .map_err(|_| DiscreteEvaluationError::Allocation)?;
+    roots.push(property.root());
+    roots.extend(extra_roots.iter().copied());
+    for root in roots.iter().copied() {
+        let mut pending = Vec::new();
+        pending
+            .try_reserve_exact(nodes.len())
+            .map_err(|_| DiscreteEvaluationError::Allocation)?;
+        let root_index =
+            usize::try_from(root).map_err(|_| DiscreteEvaluationError::CountOverflow)?;
+        pending.push((root_index, false));
+        while let Some((index, leaving)) = pending.pop() {
+            if values.get(index).is_some_and(Option::is_some) {
+                continue;
+            }
+            let node = nodes
+                .get(index)
+                .ok_or(DiscreteEvaluationError::CountOverflow)?;
+            if !leaving {
+                pending
+                    .try_reserve(1)
+                    .map_err(|_| DiscreteEvaluationError::Allocation)?;
+                pending.push((index, true));
+                for child in node_children(node.kind).into_iter().flatten() {
+                    let child = usize::try_from(child)
+                        .map_err(|_| DiscreteEvaluationError::CountOverflow)?;
+                    if values.get(child).is_none_or(Option::is_none) {
+                        pending
+                            .try_reserve(1)
+                            .map_err(|_| DiscreteEvaluationError::Allocation)?;
+                        pending.push((child, false));
+                    }
+                }
+                continue;
+            }
+            let mut unbounded_child = 0_usize;
+            let mut future_child = 0_usize;
+            for child in node_children(node.kind).into_iter().flatten() {
+                let child =
+                    usize::try_from(child).map_err(|_| DiscreteEvaluationError::CountOverflow)?;
+                let (unbounded, future) = values
+                    .get(child)
+                    .and_then(|value| *value)
+                    .ok_or(DiscreteEvaluationError::CountOverflow)?;
+                unbounded_child = unbounded_child.max(unbounded);
+                future_child = future_child.max(future);
+            }
+            let is_future = matches!(
+                node.kind,
+                DiscreteNodeKind::Future { .. }
+                    | DiscreteNodeKind::Globally { .. }
+                    | DiscreteNodeKind::Until { .. }
+                    | DiscreteNodeKind::Release { .. }
+            );
+            let is_unbounded = matches!(
+                node.kind,
+                DiscreteNodeKind::Future { interval, .. }
+                    | DiscreteNodeKind::Globally { interval, .. }
+                    | DiscreteNodeKind::Until { interval, .. }
+                    | DiscreteNodeKind::Release { interval, .. }
+                    if interval.end.is_none()
+            );
+            *values
+                .get_mut(index)
+                .ok_or(DiscreteEvaluationError::CountOverflow)? = Some((
+                unbounded_child
+                    .checked_add(usize::from(is_unbounded))
+                    .ok_or(DiscreteEvaluationError::CountOverflow)?,
+                future_child
+                    .checked_add(usize::from(is_future))
+                    .ok_or(DiscreteEvaluationError::CountOverflow)?,
+            ));
+        }
+    }
+    let mut unbounded_depth = 0_usize;
+    let mut future_depth = 0_usize;
+    for root in roots {
+        let index = usize::try_from(root).map_err(|_| DiscreteEvaluationError::CountOverflow)?;
+        let (unbounded, future) = values
+            .get(index)
+            .and_then(|value| *value)
+            .ok_or(DiscreteEvaluationError::CountOverflow)?;
+        unbounded_depth = unbounded_depth.max(unbounded);
+        future_depth = future_depth.max(future);
+    }
+    Ok((slots, has_past_operator, unbounded_depth, future_depth))
 }
 
 struct EvaluationRows {
@@ -982,6 +1058,7 @@ struct CycleRange {
     start: usize,
     length: usize,
     settle_rows: usize,
+    zero_count: bool,
 }
 
 fn state_rows(
@@ -1172,6 +1249,7 @@ fn evaluation_rows(
     state_rows: &[(usize, CarriedPosition)],
     fairness_roots: &[u64],
     unbounded_future_nodes: usize,
+    future_nodes: usize,
     distance: DistanceMode,
     max_scratch_bytes: u64,
 ) -> Result<EvaluationRows, DiscreteEvaluationError> {
@@ -1239,6 +1317,8 @@ fn evaluation_rows(
     let _ = distance;
     #[cfg(not(feature = "infinite-trace"))]
     let _ = unbounded_future_nodes;
+    #[cfg(not(feature = "infinite-trace"))]
+    let _ = future_nodes;
     #[cfg(feature = "infinite-trace")]
     let mut cycle_start_state_index = None;
     #[cfg(feature = "infinite-trace")]
@@ -1361,8 +1441,13 @@ fn evaluation_rows(
         let candidate_span = settle_rows
             .checked_add(loop_length)
             .ok_or(DiscreteEvaluationError::CountOverflow)?;
-        let nested_windows = u64::try_from(unbounded_future_nodes)
-            .map_err(|_| DiscreteEvaluationError::CountOverflow)?;
+        let nested_depth = if distance == DistanceMode::Counted && counted_progress == 0 {
+            future_nodes
+        } else {
+            unbounded_future_nodes
+        };
+        let nested_windows =
+            u64::try_from(nested_depth).map_err(|_| DiscreteEvaluationError::CountOverflow)?;
         let extra = candidate_span
             .checked_mul(nested_windows)
             .and_then(|value| value.checked_add(settle_rows))
@@ -1376,6 +1461,8 @@ fn evaluation_rows(
         start: past_usize + index,
         length: loop_rows.len(),
         settle_rows: cycle_settle_rows.unwrap_or(property.plan.graph.nodes().len()),
+        zero_count: distance == DistanceMode::Counted
+            && loop_rows.iter().all(|(_, row)| !row.counted_edge),
     });
     #[cfg(not(feature = "infinite-trace"))]
     let cycle = None;
@@ -1719,7 +1806,9 @@ fn candidates(
         if row > row_limit {
             break;
         }
-        if end.is_none() && !past {
+        let recurrence_bound =
+            cycle.is_some_and(|cycle| cycle.zero_count && distance_mode == DistanceMode::Counted);
+        if (end.is_none() && !past) || recurrence_bound {
             if let Some(cycle) = cycle {
                 let cycle_start = cycle.start;
                 let cycle_len = cycle.length;

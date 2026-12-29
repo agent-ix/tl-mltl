@@ -814,6 +814,109 @@ fn boolean_only_lasso_does_not_pay_for_unbounded_future_windows() {
     );
 }
 
+#[cfg(feature = "infinite-trace")]
+// Trace: FR-044-AC-4, TC-191
+#[test]
+fn zero_count_bounded_future_scans_the_recurrent_tied_positions() {
+    let nodes = [
+        DiscreteNode {
+            occurrence_index: 0,
+            subformula: PreparedSubformulaIdentity::new(1311),
+            kind: DiscreteNodeKind::Atom { slot: 0 },
+        },
+        DiscreteNode {
+            occurrence_index: 1,
+            subformula: PreparedSubformulaIdentity::new(1312),
+            kind: DiscreteNodeKind::Globally {
+                interval: DiscreteInterval {
+                    start: 0,
+                    end: Some(0),
+                },
+                operand: 0,
+            },
+        },
+        DiscreteNode {
+            occurrence_index: 2,
+            subformula: PreparedSubformulaIdentity::new(1313),
+            kind: DiscreteNodeKind::Future {
+                interval: DiscreteInterval {
+                    start: 0,
+                    end: Some(0),
+                },
+                operand: 1,
+            },
+        },
+    ];
+    let slots = one_slot();
+    let graph = atom_graph(
+        "mltl.infinite-trace/v1",
+        DiscreteExtent::Open { origin: 0 },
+        &nodes,
+        &slots,
+    );
+    let (plan, mut host) = prepare_plan(graph, ExecutionRegistryIdentity::new(131), limits());
+    host.position_cells = vec![(3, slots[0].identity(), AtomCell::Known(true))];
+    let property = plan.property();
+    let mut state = ExecutionState::new(
+        property,
+        ExecutionBindingIdentity::new(131),
+        execution_stream(property),
+        execution_limits(8),
+        &mut host,
+    )
+    .expect("zero-count lasso allocates");
+    for position in 0..5 {
+        state
+            .advance(
+                property,
+                AdvanceInput {
+                    cursor: position,
+                    position,
+                    progressed: true,
+                    counted_edge: false,
+                    active: true,
+                    closes_loop: false,
+                    loop_start: None,
+                },
+                &mut host,
+            )
+            .expect("loop row advances");
+    }
+    state
+        .advance(
+            property,
+            AdvanceInput {
+                cursor: 5,
+                position: 0,
+                progressed: true,
+                counted_edge: false,
+                active: true,
+                closes_loop: true,
+                loop_start: Some(0),
+            },
+            &mut host,
+        )
+        .expect("zero-count loop closes");
+    let outcome = tl_mltl::evaluate_at(
+        property,
+        &state,
+        0,
+        DistanceMode::Counted,
+        DiscreteEvaluationLimits {
+            max_diagnostic_polls: 1,
+            max_work: 100_000,
+            max_completions: 8,
+            max_scratch_bytes: 1_000_000,
+        },
+        &mut host,
+    )
+    .expect("all tied loop positions are considered");
+    assert_eq!(
+        outcome.completed[0].possibilities,
+        DiscreteEvaluationPossibilities::False
+    );
+}
+
 fn prepare_plan<'a>(
     graph: DiscreteGraphInput<'a>,
     registry: ExecutionRegistryIdentity,
