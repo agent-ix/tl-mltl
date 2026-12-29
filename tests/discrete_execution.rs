@@ -4387,7 +4387,10 @@ fn release_keeps_the_first_resolved_counterwitness() {
         &mut host,
     )
     .expect("release evaluates");
-    assert_eq!(result.completed[0].possibilities, DiscreteEvaluationPossibilities::False);
+    assert_eq!(
+        result.completed[0].possibilities,
+        DiscreteEvaluationPossibilities::False
+    );
     assert_eq!(result.completed[0].decisive_position, Some(0));
 }
 
