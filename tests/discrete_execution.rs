@@ -1250,9 +1250,11 @@ struct TestHost {
     cells: Vec<(AtomSlotIdentity, AtomCell)>,
     position_cells: Vec<(u64, AtomSlotIdentity, AtomCell)>,
     available: bool,
+    availability_reads: u64,
     reads: u64,
     polls: u64,
     charged: u64,
+    work_remaining: Option<u64>,
     charge_events: Vec<u64>,
     reserve_requests: Vec<u64>,
     reserved: Arc<AtomicU64>,
@@ -1262,6 +1264,7 @@ struct TestHost {
     stop_reserve: Option<HostStop<u32>>,
     reserve_short: Option<u64>,
     restore_binding: Option<(PreparedPropertyKey, ExecutionBindingIdentity)>,
+    saved_carry: Option<FixtureCarry>,
     authentications: usize,
 }
 
@@ -1273,9 +1276,11 @@ impl Default for TestHost {
             cells: Vec::new(),
             position_cells: Vec::new(),
             available: true,
+            availability_reads: 0,
             reads: 0,
             polls: 0,
             charged: 0,
+            work_remaining: None,
             charge_events: Vec::new(),
             reserve_requests: Vec::new(),
             reserved: Arc::new(AtomicU64::new(0)),
@@ -1285,6 +1290,7 @@ impl Default for TestHost {
             stop_reserve: None,
             reserve_short: None,
             restore_binding: None,
+            saved_carry: None,
             authentications: 0,
         }
     }
@@ -1299,6 +1305,9 @@ impl ExecutionHost for TestHost {
     }
 
     fn charge_work(&mut self, units: u64) -> Result<(), HostStop<Self::Payload>> {
+        if let Some(remaining) = &mut self.work_remaining {
+            *remaining = remaining.checked_sub(units).ok_or(HostStop::Storage(90))?;
+        }
         self.charged += units;
         self.charge_events.push(units);
         self.stop_charge.take().map_or(Ok(()), Err)
@@ -1321,6 +1330,7 @@ impl ExecutionHost for TestHost {
     }
 
     fn position_available(&mut self, _position: u64) -> Result<bool, HostStop<Self::Payload>> {
+        self.availability_reads += 1;
         Ok(self.available)
     }
 
@@ -1354,13 +1364,26 @@ impl ExecutionRestoreHost for TestHost {
         &mut self,
         property: tl_mltl::PreparedProperty<'_, '_>,
         binding: ExecutionBindingIdentity,
-        _carry: &ExecutionCarryInput<'_>,
+        carry: &ExecutionCarryInput<'_>,
     ) -> Result<(), HostStop<Self::Payload>> {
         self.authentications += 1;
         if self.restore_binding != Some((property.key(), binding)) {
             return Err(HostStop::HostSpecific(91));
         }
+        self.charge_work(1 + carry.rows.len() as u64 + carry.cells.len() as u64)?;
+        let Some((header, rows, cells)) = &self.saved_carry else {
+            return Err(HostStop::HostSpecific(92));
+        };
+        if *header != carry.header || rows != carry.rows || cells != carry.cells {
+            return Err(HostStop::HostSpecific(92));
+        }
         Ok(())
+    }
+}
+
+impl TestHost {
+    fn expect_carry(&mut self, carry: ExecutionCarryInput<'_>) {
+        self.saved_carry = Some((carry.header, carry.rows.to_vec(), carry.cells.to_vec()));
     }
 }
 
@@ -1385,13 +1408,13 @@ fn execution_stream(property: tl_mltl::PreparedProperty<'_, '_>) -> ExecutionStr
     }
 }
 
-fn carry_data(
-    state: &ExecutionState<'_, '_>,
-) -> (
+type FixtureCarry = (
     ExecutionCarryHeader,
     Vec<tl_mltl::CarriedPosition>,
     Vec<Option<AtomCell>>,
-) {
+);
+
+fn carry_data(state: &ExecutionState<'_, '_>) -> FixtureCarry {
     let mut rows = Vec::new();
     let mut cells = Vec::new();
     for offset in 0..state.carried_len() {
@@ -1473,6 +1496,7 @@ fn handoff_restores_wrapped_carry_and_checks_owner_limits_before_replay() {
         restore_binding: Some((property.key(), binding)),
         ..TestHost::default()
     };
+    restored_host.expect_carry(input);
     let (foreign_plan, _) = prepare_plan(graph, ExecutionRegistryIdentity::new(3), self::limits());
     let foreign = foreign_plan.property();
     for (property, binding) in [
@@ -1486,6 +1510,25 @@ fn handoff_restores_wrapped_carry_and_checks_owner_limits_before_replay() {
         );
     }
     let auth_count = restored_host.authentications;
+    let bad_version = ExecutionCarryInput {
+        header: ExecutionCarryHeader {
+            version: u16::MAX,
+            ..header
+        },
+        ..input
+    };
+    assert_eq!(
+        ExecutionState::restore(
+            property,
+            binding,
+            stream,
+            limits,
+            bad_version,
+            &mut restored_host
+        )
+        .unwrap_err(),
+        ExecutionRestoreError::UnsupportedVersion { version: u16::MAX }
+    );
     restored_host.stop_cancel = Some(HostStop::Cancelled(11));
     assert_eq!(
         ExecutionState::restore(property, binding, stream, limits, input, &mut restored_host)
@@ -1493,23 +1536,72 @@ fn handoff_restores_wrapped_carry_and_checks_owner_limits_before_replay() {
         ExecutionRestoreError::Execution(ExecutionError::Host(HostStop::Cancelled(11)))
     );
     assert_eq!(restored_host.authentications, auth_count);
+    let mut different_cells = cells.clone();
+    different_cells[0] = Some(AtomCell::Known(false));
+    let mut different_header = header;
+    different_header.usage.captures += 1;
+    for mutated in [
+        ExecutionCarryInput {
+            cells: &different_cells,
+            ..input
+        },
+        ExecutionCarryInput {
+            header: different_header,
+            ..input
+        },
+    ] {
+        assert_eq!(
+            ExecutionState::restore(
+                property,
+                binding,
+                stream,
+                limits,
+                mutated,
+                &mut restored_host
+            )
+            .unwrap_err(),
+            ExecutionRestoreError::Execution(ExecutionError::Host(HostStop::HostSpecific(92)))
+        );
+    }
     let mut malformed = rows.clone();
     malformed[1].cursor = malformed[0].cursor;
+    let malformed = ExecutionCarryInput {
+        rows: &malformed,
+        ..input
+    };
+    restored_host.expect_carry(malformed);
     assert_eq!(
         ExecutionState::restore(
             property,
             binding,
             stream,
             limits,
-            ExecutionCarryInput {
-                rows: &malformed,
-                ..input
-            },
+            malformed,
             &mut restored_host
         )
         .unwrap_err(),
         ExecutionRestoreError::InvalidRow { index: 1 }
     );
+    let mut impossible_usage = header;
+    impossible_usage.usage.valuations = 3;
+    let impossible = ExecutionCarryInput {
+        header: impossible_usage,
+        ..input
+    };
+    restored_host.expect_carry(impossible);
+    assert_eq!(
+        ExecutionState::restore(
+            property,
+            binding,
+            stream,
+            limits,
+            impossible,
+            &mut restored_host
+        )
+        .unwrap_err(),
+        ExecutionRestoreError::InvalidUsage
+    );
+    restored_host.expect_carry(input);
     assert_eq!(
         ExecutionState::restore(
             property,
@@ -1530,6 +1622,19 @@ fn handoff_restores_wrapped_carry_and_checks_owner_limits_before_replay() {
     );
     assert!(restored_host.reserve_requests.is_empty());
     assert_eq!(restored_host.reads, 0);
+    assert_eq!(restored_host.availability_reads, 0);
+    // Three logical rows with one cell each: host auth covers header + rows +
+    // cells, TL covers two row/cell passes and initializes ring plus scratch.
+    let exact_work = (1 + 3 + 3) + 2 * (3 + 3) + (3 + 3 + 1);
+    restored_host.work_remaining = Some(exact_work - 1);
+    assert_eq!(
+        ExecutionState::restore(property, binding, stream, limits, input, &mut restored_host)
+            .unwrap_err(),
+        ExecutionRestoreError::Execution(ExecutionError::Host(HostStop::Storage(90)))
+    );
+    assert!(restored_host.reserve_requests.is_empty());
+    assert_eq!(restored_host.reads, 0);
+    restored_host.work_remaining = Some(exact_work);
     let mut restored = ExecutionState::restore(
         property,
         binding,
@@ -1542,6 +1647,8 @@ fn handoff_restores_wrapped_carry_and_checks_owner_limits_before_replay() {
         &mut restored_host,
     )
     .unwrap();
+    assert_eq!(restored_host.work_remaining, Some(0));
+    restored_host.work_remaining = None;
     assert_eq!(restored_host.reads, 0, "restoring never reruns atom reads");
     assert_eq!(carry_data(&restored), (header, rows, cells));
     assert_eq!(
@@ -1596,6 +1703,29 @@ fn handoff_undo_restores_overwritten_rows_and_requires_original_lifo_state() {
     }
     let prior = carry_data(&state);
     let held_before = host.reserved.load(Ordering::Relaxed);
+    let exact_work = 2 + (1 + 1) * 2;
+    host.work_remaining = Some(exact_work - 1);
+    let prior_checks = (
+        host.availability_reads,
+        host.reads,
+        host.reserve_requests.len(),
+    );
+    assert_eq!(
+        state
+            .advance_reversible(property, transition_input(2), &mut host)
+            .unwrap_err(),
+        ExecutionError::Host(HostStop::Storage(90))
+    );
+    assert_eq!(
+        (
+            host.availability_reads,
+            host.reads,
+            host.reserve_requests.len()
+        ),
+        prior_checks
+    );
+    assert_eq!(carry_data(&state), prior);
+    host.work_remaining = None;
     host.stop_reserve = Some(HostStop::Storage(20));
     let reads = host.reads;
     assert_eq!(
@@ -1614,12 +1744,15 @@ fn handoff_undo_restores_overwritten_rows_and_requires_original_lifo_state() {
         ExecutionError::Host(HostStop::ReadFailure(21))
     );
     assert_eq!(host.reserved.load(Ordering::Relaxed), held_before);
+    host.work_remaining = Some(exact_work);
     let (_, Some(mut first)) = state
         .advance_reversible(property, transition_input(2), &mut host)
         .unwrap()
     else {
         panic!("first mutation requires undo")
     };
+    assert_eq!(host.work_remaining, Some(0));
+    host.work_remaining = None;
     let (_, Some(mut second)) = state
         .advance_reversible(property, transition_input(3), &mut host)
         .unwrap()
@@ -1646,10 +1779,14 @@ fn handoff_undo_restores_overwritten_rows_and_requires_original_lifo_state() {
         Err(ExecutionRollbackError::OutOfOrder)
     );
     let reads = host.reads;
+    let work = host.charged;
+    host.work_remaining = Some(0);
     state.rollback(&mut usage).unwrap();
     state.rollback(&mut second).unwrap();
     state.rollback(&mut first).unwrap();
     assert_eq!(host.reads, reads);
+    assert_eq!(host.charged, work);
+    host.work_remaining = None;
     assert_eq!(host.reserved.load(Ordering::Relaxed), held_before);
     assert_eq!(carry_data(&state), prior);
     state
@@ -1659,6 +1796,161 @@ fn handoff_undo_restores_overwritten_rows_and_requires_original_lifo_state() {
         state.rollback(&mut first),
         Err(ExecutionRollbackError::Consumed)
     );
+}
+
+// Trace: TC-207, TC-208, FR-043-AC-10, FR-043-AC-11
+#[test]
+fn handoff_closed_synthetic_overwrite_precharges_both_copies_and_restores_usage() {
+    let nodes = one_atom_nodes();
+    let slots = one_slot();
+    let graph = atom_graph(
+        "mltl.closed-trace/v1",
+        DiscreteExtent::Closed { last: 0 },
+        &nodes,
+        &slots,
+    );
+    let (plan, mut host) = prepare_plan(graph, ExecutionRegistryIdentity::new(1), limits());
+    let property = plan.property();
+    let binding = ExecutionBindingIdentity::new(1);
+    let stream = execution_stream(property);
+    let limits = execution_limits(1);
+    let mut state = ExecutionState::new(property, binding, stream, limits, &mut host).unwrap();
+    state
+        .advance(property, transition_input(0), &mut host)
+        .unwrap();
+    let prior = carry_data(&state);
+    let exact_work = 1 + 2 * (1 + 1);
+    host.work_remaining = Some(exact_work - 1);
+    let prior_checks = (
+        host.availability_reads,
+        host.reads,
+        host.reserve_requests.len(),
+    );
+    assert_eq!(
+        state
+            .advance_reversible(property, transition_input(1), &mut host)
+            .unwrap_err(),
+        ExecutionError::Host(HostStop::Storage(90))
+    );
+    assert_eq!(
+        (
+            host.availability_reads,
+            host.reads,
+            host.reserve_requests.len()
+        ),
+        prior_checks
+    );
+    assert_eq!(carry_data(&state), prior);
+    host.work_remaining = Some(exact_work);
+    let (result, undo) = state
+        .advance_reversible(property, transition_input(1), &mut host)
+        .unwrap();
+    assert_eq!(result, AdvanceResult::SyntheticFalse);
+    assert_eq!(host.work_remaining, Some(0));
+    assert_eq!(
+        (host.availability_reads, host.reads),
+        (prior_checks.0, prior_checks.1)
+    );
+    let (header, rows, cells) = carry_data(&state);
+    assert_eq!(cells, [None]);
+    assert_eq!((header.usage.positions, header.usage.valuations), (2, 1));
+    let input = ExecutionCarryInput {
+        header,
+        rows: &rows,
+        cells: &cells,
+    };
+    let mut restored_host = TestHost {
+        restore_binding: Some((property.key(), binding)),
+        ..TestHost::default()
+    };
+    restored_host.expect_carry(input);
+    let restored =
+        ExecutionState::restore(property, binding, stream, limits, input, &mut restored_host)
+            .unwrap();
+    assert_eq!(carry_data(&restored), (header, rows, cells));
+    assert_eq!(restored_host.reads, 0);
+    state.rollback(&mut undo.unwrap()).unwrap();
+    assert_eq!(carry_data(&state), prior);
+}
+
+#[cfg(feature = "infinite-trace")]
+// Trace: TC-207, FR-043-AC-10
+#[test]
+fn handoff_restored_lasso_charges_retained_lookup_and_comparison() {
+    let nodes = one_atom_nodes();
+    let slots = one_slot();
+    let graph = atom_graph(
+        "mltl.infinite-trace/v1",
+        DiscreteExtent::Open { origin: 0 },
+        &nodes,
+        &slots,
+    );
+    let (plan, mut host) = prepare_plan(graph, ExecutionRegistryIdentity::new(1), limits());
+    let property = plan.property();
+    let binding = ExecutionBindingIdentity::new(1);
+    let stream = execution_stream(property);
+    let limits = execution_limits(3);
+    let mut state = ExecutionState::new(property, binding, stream, limits, &mut host).unwrap();
+    state
+        .advance(property, transition_input(0), &mut host)
+        .unwrap();
+    host.value = true;
+    state
+        .advance(property, transition_input(1), &mut host)
+        .unwrap();
+    let closing = AdvanceInput {
+        cursor: 4,
+        closes_loop: true,
+        loop_start: Some(0),
+        ..transition_input(0)
+    };
+    state.advance(property, closing, &mut host).unwrap();
+    let (header, rows, cells) = carry_data(&state);
+    assert_eq!((header.usage.positions, header.usage.valuations), (3, 2));
+    assert_eq!(
+        cells,
+        [
+            Some(AtomCell::Known(false)),
+            Some(AtomCell::Known(true)),
+            Some(AtomCell::Known(false))
+        ]
+    );
+    let input = ExecutionCarryInput {
+        header,
+        rows: &rows,
+        cells: &cells,
+    };
+    let mut restored_host = TestHost {
+        restore_binding: Some((property.key(), binding)),
+        ..TestHost::default()
+    };
+    restored_host.expect_carry(input);
+    let base = (1 + 3 + 3) + 2 * (3 + 3);
+    let scan = 2;
+    let compare = 1;
+    let init = 3 + 3 + 1;
+    for (allowance, charged) in [
+        (base + scan - 1, base),
+        (base + scan + compare - 1, base + scan),
+        (base + scan + compare + init - 1, base + scan + compare),
+    ] {
+        let previous_charge = restored_host.charged;
+        restored_host.work_remaining = Some(allowance);
+        assert_eq!(
+            ExecutionState::restore(property, binding, stream, limits, input, &mut restored_host)
+                .unwrap_err(),
+            ExecutionRestoreError::Execution(ExecutionError::Host(HostStop::Storage(90)))
+        );
+        assert_eq!(restored_host.charged - previous_charge, charged);
+        assert!(restored_host.reserve_requests.is_empty());
+    }
+    restored_host.work_remaining = Some(base + scan + compare + init);
+    let restored =
+        ExecutionState::restore(property, binding, stream, limits, input, &mut restored_host)
+            .unwrap();
+    assert_eq!(restored_host.work_remaining, Some(0));
+    assert_eq!(restored_host.reads, 0);
+    assert_eq!(carry_data(&restored), (header, rows, cells));
 }
 
 // Trace: TC-209, FR-043-AC-12, FR-044-AC-12
@@ -1752,16 +2044,18 @@ fn handoff_explicit_close_uses_same_evaluator_without_fabricating_a_sample() {
     );
     let (header, rows, cells) = carry_data(&state);
     host.restore_binding = Some((property.key(), binding));
+    let input = ExecutionCarryInput {
+        header,
+        rows: &rows,
+        cells: &cells,
+    };
+    host.expect_carry(input);
     let restored = ExecutionState::restore(
         property,
         binding,
         execution_stream(property),
         execution_limits(4),
-        ExecutionCarryInput {
-            header,
-            rows: &rows,
-            cells: &cells,
-        },
+        input,
         &mut host,
     )
     .unwrap();

@@ -1296,6 +1296,11 @@ impl<'plan, 'graph> ExecutionState<'plan, 'graph> {
         host.poll_cancel().map_err(ExecutionError::Host)?;
         let synthetic_false = !closes_loop
             && matches!(extent, DiscreteExtent::Closed { last } if input.position > self.stream.cutoff.map_or(last, |cutoff| cutoff.min(last)));
+        let index = if self.len < self.positions.len() {
+            (self.start + self.len) % self.positions.len()
+        } else {
+            self.start
+        };
         let charge = if synthetic_false {
             1
         } else {
@@ -1312,6 +1317,23 @@ impl<'plan, 'graph> ExecutionState<'plan, 'graph> {
                     }
                 })
                 .ok_or(ExecutionError::CountOverflow)?
+        };
+        let charge = if reversible {
+            let transfers = if self.positions[index].is_some() {
+                2
+            } else {
+                1
+            };
+            let undo_work = u64::try_from(self.slot_count)
+                .ok()
+                .and_then(|slots| slots.checked_add(1))
+                .and_then(|row| row.checked_mul(transfers))
+                .ok_or(ExecutionError::CountOverflow)?;
+            charge
+                .checked_add(undo_work)
+                .ok_or(ExecutionError::CountOverflow)?
+        } else {
+            charge
         };
         let positions = self
             .usage
@@ -1374,11 +1396,6 @@ impl<'plan, 'graph> ExecutionState<'plan, 'graph> {
         {
             return Ok((AdvanceResult::OpenBoundary, None));
         }
-        let index = if self.len < self.positions.len() {
-            (self.start + self.len) % self.positions.len()
-        } else {
-            self.start
-        };
         let undo = reversible
             .then(|| self.append_undo(index, next_transition, host))
             .transpose()?;
@@ -1492,6 +1509,7 @@ pub struct AdvanceInput {
 mod carry;
 pub use carry::{
     ExecutionCarryHeader, ExecutionCarryInput, ExecutionRestoreError, ExecutionRestoreHost,
+    EXECUTION_CARRY_V1,
 };
 #[path = "discrete/transaction.rs"]
 mod transaction;

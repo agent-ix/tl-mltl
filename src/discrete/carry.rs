@@ -2,9 +2,14 @@
 
 use super::*;
 
+/// First version of the logical TL carry shape, independent of any host codec.
+pub const EXECUTION_CARRY_V1: u16 = 1;
+
 /// The logical metadata of one execution binding's carry.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ExecutionCarryHeader {
+    /// Version of the logical carry shape.
+    pub version: u16,
     /// Caller-owned prepared formula identity.
     pub formula: PreparedFormulaIdentity,
     /// Profile under which the property was prepared.
@@ -37,7 +42,9 @@ pub struct ExecutionCarryInput<'a> {
 pub trait ExecutionRestoreHost: ExecutionHost {
     /// Checks the original saved data against the current registry, property
     /// and binding. The host must verify the complete carry and its origin.
-    /// TL validates the execution invariants separately.
+    /// The host must check its cancellation and charge its authentication
+    /// work under the caller's policy before traversing the payload.
+    /// TL separately charges its own structural validation and installation.
     fn authenticate_carry(
         &mut self,
         property: PreparedProperty<'_, '_>,
@@ -49,6 +56,11 @@ pub trait ExecutionRestoreHost: ExecutionHost {
 /// Typed refusal to resume a saved execution.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ExecutionRestoreError<P> {
+    /// The saved logical carry uses a version this implementation cannot read.
+    UnsupportedVersion {
+        /// Version in the supplied header.
+        version: u16,
+    },
     /// The saved formula identity or profile differs from the prepared property.
     PropertyMismatch,
     /// The original stream or declared capacity differs from the saved stream.
@@ -72,6 +84,7 @@ impl<'plan, 'graph> ExecutionState<'plan, 'graph> {
     /// Lends the logical header of the carried execution.
     pub fn carry_header(&self) -> ExecutionCarryHeader {
         ExecutionCarryHeader {
+            version: EXECUTION_CARRY_V1,
             formula: self.property.key.formula,
             profile: self.property.key.profile,
             stream: self.stream,
@@ -105,6 +118,11 @@ impl<'plan, 'graph> ExecutionState<'plan, 'graph> {
         host: &mut H,
     ) -> Result<Self, ExecutionRestoreError<H::Payload>> {
         let header = carry.header;
+        if header.version != EXECUTION_CARRY_V1 {
+            return Err(ExecutionRestoreError::UnsupportedVersion {
+                version: header.version,
+            });
+        }
         if header.formula != property.key.formula || header.profile != property.key.profile {
             return Err(ExecutionRestoreError::PropertyMismatch);
         }
@@ -127,11 +145,12 @@ impl<'plan, 'graph> ExecutionState<'plan, 'graph> {
         let work = u64::try_from(carry.rows.len())
             .ok()
             .and_then(|rows| u64::try_from(carry.cells.len()).ok()?.checked_add(rows))
+            .and_then(|pass| pass.checked_mul(2))
             .ok_or(ExecutionRestoreError::Execution(
                 ExecutionError::CountOverflow,
             ))?;
-        host.charge_work(work).map_err(host_error)?;
-        validate_carry(property, slots, &carry)?;
+        charge_restore(host, work)?;
+        validate_carry(property, slots, &carry, host)?;
         let mut restored = Self::new(property, binding, stream, limits, host)
             .map_err(ExecutionRestoreError::Execution)?;
         for (row, saved) in restored.positions.iter_mut().zip(carry.rows) {
@@ -153,11 +172,21 @@ impl<'plan, 'graph> ExecutionState<'plan, 'graph> {
     }
 }
 
-fn validate_carry<P>(
+fn charge_restore<H: ExecutionHost>(
+    host: &mut H,
+    work: u64,
+) -> Result<(), ExecutionRestoreError<H::Payload>> {
+    let host_error = |error| ExecutionRestoreError::Execution(ExecutionError::Host(error));
+    host.poll_cancel().map_err(host_error)?;
+    host.charge_work(work).map_err(host_error)
+}
+
+fn validate_carry<H: ExecutionHost>(
     property: PreparedProperty<'_, '_>,
     slots: usize,
     carry: &ExecutionCarryInput<'_>,
-) -> Result<(), ExecutionRestoreError<P>> {
+    _host: &mut H,
+) -> Result<(), ExecutionRestoreError<H::Payload>> {
     let header = carry.header;
     let usage = header.usage;
     if usage.positions.min(header.capacity) != carry.rows.len() as u64 {
@@ -165,6 +194,7 @@ fn validate_carry<P>(
     }
     let mut recent_valuations = 0u64;
     let mut previous = None;
+    let mut loop_closed = false;
     let total_retained = usage.positions == carry.rows.len() as u64;
     for (index, row) in carry.rows.iter().copied().enumerate() {
         let bad = ExecutionRestoreError::InvalidRow { index };
@@ -202,7 +232,7 @@ fn validate_carry<P>(
             return Err(bad);
         }
         #[cfg(feature = "infinite-trace")]
-        if !valid_loop_row(property, carry, slots, index, row, cells) {
+        if !valid_loop_row(property, carry, slots, index, row, cells, _host)? {
             return Err(bad);
         }
         if !closes_loop && !row.synthetic_false {
@@ -211,6 +241,7 @@ fn validate_carry<P>(
                 .ok_or(ExecutionRestoreError::InvalidUsage)?;
         }
         previous = Some(row);
+        loop_closed = closes_loop;
     }
     if let Some(closure) = header.closure {
         let last = previous.map(|row| ExecutionEnd {
@@ -224,9 +255,22 @@ fn validate_carry<P>(
             return Err(ExecutionRestoreError::InvalidClosure);
         }
     }
-    if (total_retained && recent_valuations != usage.valuations)
-        || usage.valuations < recent_valuations
-        || usage.valuations > usage.positions.saturating_mul(slots as u64)
+    let real_position_bound = usage.positions - u64::from(loop_closed);
+    let valuations_bound = real_position_bound.checked_mul(slots as u64);
+    let all_observed = matches!(header.stream.extent, DiscreteExtent::Open { .. })
+        || carry
+            .rows
+            .first()
+            .is_some_and(|row| !row.synthetic_false && (carry.rows.len() > 1 || !loop_closed));
+    let wrong_valuations = if total_retained {
+        recent_valuations != usage.valuations
+    } else if all_observed {
+        valuations_bound != Some(usage.valuations)
+    } else {
+        usage.valuations < recent_valuations
+            || valuations_bound.is_some_and(|bound| usage.valuations > bound)
+    };
+    if wrong_valuations
         || !usage.valuations.is_multiple_of(slots as u64)
         || usage.visited_states < usage.positions
         || usage.peak_history != carry.rows.len() as u64
@@ -240,36 +284,40 @@ fn validate_carry<P>(
 }
 
 #[cfg(feature = "infinite-trace")]
-fn valid_loop_row(
+fn valid_loop_row<H: ExecutionHost>(
     property: PreparedProperty<'_, '_>,
     carry: &ExecutionCarryInput<'_>,
     slots: usize,
     index: usize,
     row: CarriedPosition,
     cells: &[Option<AtomCell>],
-) -> bool {
+    host: &mut H,
+) -> Result<bool, ExecutionRestoreError<H::Payload>> {
     if !row.closes_loop {
-        return row.loop_start.is_none();
+        return Ok(row.loop_start.is_none());
     }
     if property.key.profile != DiscreteProfile::InfiniteTraceV1
         || row.loop_start != Some(row.position)
         || index + 1 != carry.rows.len()
     {
-        return false;
+        return Ok(false);
     }
+    charge_restore(host, index as u64)?;
     let source = carry.rows[..index]
         .iter()
         .position(|earlier| earlier.position == row.position);
     if let Some(source) = source {
         let original = carry.rows[source];
-        return !original.synthetic_false
-            && original.active == row.active
-            && carry.cells[source * slots..(source + 1) * slots] == *cells;
+        if original.synthetic_false || original.active != row.active {
+            return Ok(false);
+        }
+        charge_restore(host, slots as u64)?;
+        return Ok(carry.cells[source * slots..(source + 1) * slots] == *cells);
     }
     // The closing append may have displaced its source in a full ring.
-    carry.header.usage.positions > carry.header.capacity
+    Ok(carry.header.usage.positions > carry.header.capacity
         && carry
             .rows
             .first()
-            .is_some_and(|earliest| earliest.position >= row.position)
+            .is_some_and(|earliest| earliest.position >= row.position))
 }

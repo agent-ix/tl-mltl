@@ -1316,6 +1316,7 @@ fn node_children(kind: DiscreteNodeKind) -> [Option<u64>; 2] {
     }
 }
 
+/// Implements: FR-044-AC-12
 fn evaluation_rows(
     property: PreparedProperty<'_, '_>,
     state: &ExecutionState<'_, '_>,
