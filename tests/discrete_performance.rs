@@ -223,15 +223,8 @@ fn measure(
     let anchors = (0..anchor_count)
         .map(|index| u64::try_from((index * word_len) / anchor_count).expect("small anchor"))
         .collect::<Vec<_>>();
-    let first_anchor = anchors[0];
-    let last_anchor = *anchors.last().expect("anchors are nonempty");
-    let unknown_cells = (first_anchor..=last_anchor)
-        .filter(|position| {
-            usize::try_from(*position).is_ok_and(|position| position < ambiguous_cells)
-        })
-        .count();
     let completion_sets = 1_u64
-        .checked_shl(u32::try_from(unknown_cells).expect("small ambiguity count"))
+        .checked_shl(u32::try_from(ambiguous_cells).expect("small ambiguity count"))
         .expect("small ambiguity count fits");
     let completion_evaluations = completion_sets
         .checked_mul(u64::try_from(anchors.len()).expect("small anchor count"))

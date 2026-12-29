@@ -401,9 +401,6 @@ fn evaluate_all_internal<H: ExecutionHost>(
         }
     }
     let mut completed = Vec::new();
-    completed
-        .try_reserve_exact(cursors.len())
-        .map_err(|_| DiscreteEvaluationError::Allocation)?;
     let mut stop = None;
     let Some(completion_count) = completion_count(unknowns.len()) else {
         return Ok(DiscreteEvaluationBatch {
@@ -443,14 +440,6 @@ fn evaluate_all_internal<H: ExecutionHost>(
                 .len()
                 .checked_mul(size_of::<UnknownCell>())
                 .and_then(|unknown_bytes| bytes.checked_add(unknown_bytes))
-        })
-        .and_then(|bytes| {
-            cursors
-                .len()
-                .checked_mul(
-                    size_of::<DiscreteEvaluation>().checked_add(size_of::<StorageReservation>())?,
-                )
-                .and_then(|result_bytes| bytes.checked_add(result_bytes))
         })
         .and_then(|bytes| {
             if distance == DistanceMode::Counted {
@@ -527,9 +516,6 @@ fn evaluate_all_internal<H: ExecutionHost>(
         None
     };
     let mut output_reservations = Vec::new();
-    output_reservations
-        .try_reserve_exact(cursors.len())
-        .map_err(|_| DiscreteEvaluationError::Allocation)?;
     let mut memos = Vec::new();
     memos
         .try_reserve_exact(
@@ -554,11 +540,46 @@ fn evaluate_all_internal<H: ExecutionHost>(
     let mut completion_work = 0_u64;
     let mut retained_support_bytes = 0_u64;
     for (anchor_index, (&cursor, &anchor_row)) in cursors.iter().zip(&anchors).enumerate() {
-        if anchor_index > 0 {
-            for memo in &mut memos {
-                memo.fill(None);
-            }
+        let result_bytes = u64::try_from(
+            size_of::<DiscreteEvaluation>()
+                .checked_add(size_of::<StorageReservation>())
+                .ok_or(DiscreteEvaluationError::CountOverflow)?,
+        )
+        .map_err(|_| DiscreteEvaluationError::CountOverflow)?;
+        let next_result_scratch = table_bytes_u64
+            .checked_add(retained_support_bytes)
+            .and_then(|value| value.checked_add(result_bytes))
+            .ok_or(DiscreteEvaluationError::CountOverflow)?;
+        if next_result_scratch > limits.max_scratch_bytes {
+            stop = Some((
+                anchor_index,
+                cursor,
+                DiscreteEvaluationStop::Limit(DiscreteEvaluationStopLimit::ScratchBytes),
+            ));
+            break;
         }
+        let result_reservation = match host.reserve_storage(result_bytes) {
+            Ok(reservation) if reservation.bytes() >= result_bytes => reservation,
+            Ok(_) => {
+                stop = Some((
+                    anchor_index,
+                    cursor,
+                    DiscreteEvaluationStop::Limit(DiscreteEvaluationStopLimit::ScratchBytes),
+                ));
+                break;
+            }
+            Err(host_stop) => {
+                stop = Some((
+                    anchor_index,
+                    cursor,
+                    DiscreteEvaluationStop::Host(host_stop),
+                ));
+                break;
+            }
+        };
+        completed
+            .try_reserve(1)
+            .map_err(|_| DiscreteEvaluationError::Allocation)?;
         let next_setup_work = work
             .checked_add(setup_work)
             .ok_or(DiscreteEvaluationError::CountOverflow)?;
@@ -830,6 +851,7 @@ fn evaluate_all_internal<H: ExecutionHost>(
             u64::try_from(support_bytes).map_err(|_| DiscreteEvaluationError::CountOverflow)?;
         let total_scratch = table_bytes_u64
             .checked_add(retained_support_bytes)
+            .and_then(|value| value.checked_add(result_bytes))
             .and_then(|value| value.checked_add(support_bytes_u64))
             .ok_or(DiscreteEvaluationError::CountOverflow)?;
         if total_scratch > limits.max_scratch_bytes {
@@ -840,7 +862,7 @@ fn evaluate_all_internal<H: ExecutionHost>(
             ));
             break;
         }
-        let output_reservation = match host.reserve_storage(support_bytes_u64) {
+        let support_reservation = match host.reserve_storage(support_bytes_u64) {
             Ok(reservation) if reservation.bytes() >= support_bytes_u64 => reservation,
             Ok(_) => {
                 stop = Some((
@@ -879,10 +901,15 @@ fn evaluate_all_internal<H: ExecutionHost>(
         work = next_work;
         let has_open_support = rows.open_limit.is_some() && !support.is_empty();
         support_keys.extend(support);
+        output_reservations
+            .try_reserve(2)
+            .map_err(|_| DiscreteEvaluationError::Allocation)?;
         retained_support_bytes = retained_support_bytes
-            .checked_add(output_reservation.bytes())
+            .checked_add(result_reservation.bytes())
+            .and_then(|value| value.checked_add(support_reservation.bytes()))
             .ok_or(DiscreteEvaluationError::CountOverflow)?;
-        output_reservations.push(output_reservation);
+        output_reservations.push(result_reservation);
+        output_reservations.push(support_reservation);
         let possibilities = match (can_be_false, can_be_true) {
             (true, false) => DiscreteEvaluationPossibilities::False,
             (false, true) => DiscreteEvaluationPossibilities::True,
@@ -2180,7 +2207,7 @@ fn evaluate_kind(
             output.value = dual;
             let mut extension_witness = false;
             let mut extension_blocker = false;
-            let mut all_stable = true;
+            let mut all_candidates_resolved = true;
             let mut has_open_candidate = false;
             for target in candidates {
                 let right_value = value(right, target)?;
@@ -2210,18 +2237,19 @@ fn evaluate_kind(
                         break;
                     }
                 } else {
-                    all_stable &= guard_stable && right_value.extension_stable;
+                    all_candidates_resolved &=
+                        guard_stable && (!guard || right_value.extension_stable);
                     extension_blocker |= !guard && guard_stable;
                 }
                 has_open_candidate |= matches!(rows[target].source, RowSource::Open { .. });
                 merge(&mut output, right_value);
             }
             output.extension_stable = if past {
-                all_stable || extension_witness
+                all_candidates_resolved || extension_witness
             } else if open_limit.is_some() && (interval.end.is_none() || has_open_candidate) {
-                extension_witness || extension_blocker
+                extension_witness || (all_candidates_resolved && extension_blocker)
             } else {
-                all_stable || extension_witness || extension_blocker
+                all_candidates_resolved || extension_witness
             };
         }
     }

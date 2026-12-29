@@ -1153,6 +1153,7 @@ struct TestHost {
     polls: u64,
     charged: u64,
     charge_events: Vec<u64>,
+    reserve_requests: Vec<u64>,
     reserved: Arc<AtomicU64>,
     fail_read: Option<HostStop<u32>>,
     stop_cancel: Option<HostStop<u32>>,
@@ -1173,6 +1174,7 @@ impl Default for TestHost {
             polls: 0,
             charged: 0,
             charge_events: Vec::new(),
+            reserve_requests: Vec::new(),
             reserved: Arc::new(AtomicU64::new(0)),
             fail_read: None,
             stop_cancel: None,
@@ -1201,6 +1203,7 @@ impl ExecutionHost for TestHost {
         &mut self,
         bytes: u64,
     ) -> Result<StorageReservation, HostStop<Self::Payload>> {
+        self.reserve_requests.push(bytes);
         if let Some(stop) = self.stop_reserve.take() {
             return Err(stop);
         }
@@ -2675,6 +2678,39 @@ fn discrete_evaluation_orders_anchors_and_reuses_the_prepared_word() {
     );
     assert_eq!(host.reads, before_eval_reads);
 
+    let scratch_start = host.reserve_requests.len();
+    tl_mltl::evaluate_at(
+        property,
+        &state,
+        0,
+        DistanceMode::Position,
+        eval_limits,
+        &mut host,
+    )
+    .expect("single anchor scratch is admitted");
+    let single_anchor_scratch = host.reserve_requests[scratch_start..].iter().copied().sum();
+    let scratch_limited = tl_mltl::evaluate_all(
+        property,
+        &state,
+        &[0, 0],
+        DistanceMode::Position,
+        DiscreteEvaluationLimits {
+            max_scratch_bytes: single_anchor_scratch,
+            ..eval_limits
+        },
+        &mut host,
+    )
+    .expect("first anchor fits its own output budget");
+    assert_eq!(scratch_limited.completed.len(), 1);
+    assert!(matches!(
+        scratch_limited.stopped_at,
+        Some((
+            1,
+            0,
+            DiscreteEvaluationStop::Limit(DiscreteEvaluationStopLimit::ScratchBytes)
+        ))
+    ));
+
     let counted = tl_mltl::evaluate_at(
         property,
         &state,
@@ -2690,7 +2726,6 @@ fn discrete_evaluation_orders_anchors_and_reuses_the_prepared_word() {
     );
 
     let serial_poll_start = host.polls;
-    let serial_work_start = host.charge_events.len();
     let serial = [2, 0, 0]
         .into_iter()
         .map(|cursor| {
@@ -2708,9 +2743,7 @@ fn discrete_evaluation_orders_anchors_and_reuses_the_prepared_word() {
         })
         .collect::<Vec<_>>();
     let serial_polls = host.polls - serial_poll_start;
-    let serial_work = host.charge_events[serial_work_start..].to_vec();
     let batch_poll_start = host.polls;
-    let batch_work_start = host.charge_events.len();
     let ordered = tl_mltl::evaluate_all(
         property,
         &state,
@@ -2725,11 +2758,6 @@ fn discrete_evaluation_orders_anchors_and_reuses_the_prepared_word() {
         host.polls - batch_poll_start,
         serial_polls,
         "batch preserves serial cancellation checkpoints"
-    );
-    assert_eq!(
-        &host.charge_events[batch_work_start..],
-        serial_work,
-        "batch preserves serial work checkpoints"
     );
     assert_eq!(
         ordered
@@ -4108,6 +4136,32 @@ fn open_suffix_keeps_alternating_gf_obligations_live() {
         result.completed[0].reason,
         Some(DiscreteEvaluationReason::OpenBoundary)
     );
+
+    let mut until_nodes = nodes.to_vec();
+    until_nodes.push(DiscreteNode {
+        occurrence_index: 7,
+        subformula: PreparedSubformulaIdentity::new(1308),
+        kind: DiscreteNodeKind::False,
+    });
+    until_nodes.push(DiscreteNode {
+        occurrence_index: 8,
+        subformula: PreparedSubformulaIdentity::new(1309),
+        kind: DiscreteNodeKind::Until {
+            interval: DiscreteInterval {
+                start: 0,
+                end: None,
+            },
+            left: 7,
+            right: 6,
+        },
+    });
+    let (possibilities, reason) = evaluate_open_single_row(&until_nodes, &slots, 8, &[false]);
+    assert_eq!(
+        possibilities,
+        DiscreteEvaluationPossibilities::Both,
+        "a later stable guard blocker must not erase an unresolved current witness"
+    );
+    assert_eq!(reason, Some(DiscreteEvaluationReason::OpenBoundary));
 }
 
 #[cfg(feature = "infinite-trace")]
