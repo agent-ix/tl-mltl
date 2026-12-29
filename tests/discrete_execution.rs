@@ -1111,6 +1111,7 @@ fn detached_atoms_do_not_enter_read_order_and_future_reach_does_not_add_history(
         },
     ];
     let reverse_mixed_graph = DiscreteGraphInput {
+        profile: "tl-syntax.mixed-finite/v1",
         nodes: &reverse_mixed_nodes,
         root: 2,
         prepared_formula: PreparedFormulaIdentity::new(73),
