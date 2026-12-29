@@ -1,7 +1,10 @@
 ---
 id: MRS-001
 title: tl-mltl v0.1 master requirements
-type: MasterRequirements
+type: master-requirements
+name: tl-mltl
+org: agent-ix
+component_type: library
 relationships:
   - target: ix://agent-ix/tl-syntax/MRS-001
     type: depends_on
@@ -76,7 +79,8 @@ evaluation over origin-complete history. FR-017 owns W/M
 canonical-graph interoperability and target loss evidence. FR-027 owns the
 infinite-trace crate boundary, FR-028 owns liveness-backend registration
 routing, and FR-029 owns infinite-trace downstream evidence and dependency
-order. FR-030 through FR-034 specify the opt-in evaluator semantics. NFR-001
+order. FR-030 through FR-034 specify the opt-in evaluator semantics. FR-043
+specifies the host-bounded prepared execution plan over the wide graph. NFR-001
 constrains determinism and resource failure; NFR-002 constrains identity,
 provenance, and qualification claims.
 
