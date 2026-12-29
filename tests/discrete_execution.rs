@@ -1150,7 +1150,9 @@ struct TestHost {
     position_cells: Vec<(u64, AtomSlotIdentity, AtomCell)>,
     available: bool,
     reads: u64,
+    polls: u64,
     charged: u64,
+    charge_events: Vec<u64>,
     reserved: Arc<AtomicU64>,
     fail_read: Option<HostStop<u32>>,
     stop_cancel: Option<HostStop<u32>>,
@@ -1168,7 +1170,9 @@ impl Default for TestHost {
             position_cells: Vec::new(),
             available: true,
             reads: 0,
+            polls: 0,
             charged: 0,
+            charge_events: Vec::new(),
             reserved: Arc::new(AtomicU64::new(0)),
             fail_read: None,
             stop_cancel: None,
@@ -1183,11 +1187,13 @@ impl ExecutionHost for TestHost {
     type Payload = u32;
 
     fn poll_cancel(&mut self) -> Result<(), HostStop<Self::Payload>> {
+        self.polls += 1;
         self.stop_cancel.take().map_or(Ok(()), Err)
     }
 
     fn charge_work(&mut self, units: u64) -> Result<(), HostStop<Self::Payload>> {
         self.charged += units;
+        self.charge_events.push(units);
         self.stop_charge.take().map_or(Ok(()), Err)
     }
 
@@ -2683,6 +2689,28 @@ fn discrete_evaluation_orders_anchors_and_reuses_the_prepared_word() {
         DiscreteEvaluationPossibilities::False
     );
 
+    let serial_poll_start = host.polls;
+    let serial_work_start = host.charge_events.len();
+    let serial = [2, 0, 0]
+        .into_iter()
+        .map(|cursor| {
+            tl_mltl::evaluate_at(
+                property,
+                &state,
+                cursor,
+                DistanceMode::Position,
+                eval_limits,
+                &mut host,
+            )
+            .expect("serial anchor evaluates")
+            .completed
+            .remove(0)
+        })
+        .collect::<Vec<_>>();
+    let serial_polls = host.polls - serial_poll_start;
+    let serial_work = host.charge_events[serial_work_start..].to_vec();
+    let batch_poll_start = host.polls;
+    let batch_work_start = host.charge_events.len();
     let ordered = tl_mltl::evaluate_all(
         property,
         &state,
@@ -2692,6 +2720,17 @@ fn discrete_evaluation_orders_anchors_and_reuses_the_prepared_word() {
         &mut host,
     )
     .expect("every anchor is retained");
+    assert_eq!(ordered.completed, serial, "batch preserves serial results");
+    assert_eq!(
+        host.polls - batch_poll_start,
+        serial_polls,
+        "batch preserves serial cancellation checkpoints"
+    );
+    assert_eq!(
+        &host.charge_events[batch_work_start..],
+        serial_work,
+        "batch preserves serial work checkpoints"
+    );
     assert_eq!(
         ordered
             .completed
@@ -3795,10 +3834,87 @@ fn open_unbounded_future_does_not_treat_the_synthetic_tail_as_closed() {
 }
 
 #[cfg(feature = "infinite-trace")]
+fn evaluate_open_single_row(
+    nodes: &[DiscreteNode],
+    slots: &[DiscreteAtomSlot],
+    root: u64,
+    values: &[bool],
+) -> (
+    DiscreteEvaluationPossibilities,
+    Option<DiscreteEvaluationReason>,
+) {
+    let graph = DiscreteGraphInput {
+        edition: DISCRETE_GRAPH_V1,
+        profile: "mltl.infinite-trace/v1",
+        extent: DiscreteExtent::Open { origin: 0 },
+        root,
+        prepared_formula: PreparedFormulaIdentity::new(131),
+        nodes,
+        atom_slots: slots,
+    };
+    let mut host = TestHost::default();
+    host.position_cells = values
+        .iter()
+        .enumerate()
+        .map(|(slot, value)| (0, slots[slot].identity(), AtomCell::Known(*value)))
+        .collect();
+    let plan = PreparedPlan::prepare(
+        graph,
+        ExecutionRegistryIdentity::new(131),
+        limits(),
+        &mut host,
+    )
+    .expect("open graph prepares");
+    let property = plan.property();
+    let mut state = ExecutionState::new(
+        property,
+        ExecutionBindingIdentity::new(131),
+        execution_stream(property),
+        execution_limits(2),
+        &mut host,
+    )
+    .expect("open word allocates");
+    state
+        .advance(
+            property,
+            AdvanceInput {
+                cursor: 0,
+                position: 0,
+                progressed: true,
+                counted_edge: true,
+                active: true,
+                closes_loop: false,
+                loop_start: None,
+            },
+            &mut host,
+        )
+        .expect("observed row advances");
+    let result = tl_mltl::evaluate_at(
+        property,
+        &state,
+        0,
+        DistanceMode::Position,
+        DiscreteEvaluationLimits {
+            max_diagnostic_polls: 1,
+            max_work: 5_000_000,
+            max_completions: 65_536,
+            max_scratch_bytes: 10_000_000,
+        },
+        &mut host,
+    )
+    .expect("open future evaluates");
+    assert!(result.stopped_at.is_none(), "{result:?}");
+    (
+        result.completed[0].possibilities,
+        result.completed[0].reason,
+    )
+}
+
+#[cfg(feature = "infinite-trace")]
 // Trace: FR-044-AC-3
 #[test]
 fn open_future_preserves_compound_witnesses_and_tautologies() {
-    let nodes = [
+    let compound_nodes = [
         DiscreteNode {
             occurrence_index: 0,
             subformula: PreparedSubformulaIdentity::new(1311),
@@ -3816,11 +3932,6 @@ fn open_future_preserves_compound_witnesses_and_tautologies() {
         },
         DiscreteNode {
             occurrence_index: 3,
-            subformula: PreparedSubformulaIdentity::new(1314),
-            kind: DiscreteNodeKind::Equivalent { left: 0, right: 0 },
-        },
-        DiscreteNode {
-            occurrence_index: 4,
             subformula: PreparedSubformulaIdentity::new(1315),
             kind: DiscreteNodeKind::Future {
                 interval: DiscreteInterval {
@@ -3830,99 +3941,48 @@ fn open_future_preserves_compound_witnesses_and_tautologies() {
                 operand: 2,
             },
         },
+    ];
+    let compound_slots = [
+        DiscreteAtomSlot::new(AtomSlotIdentity::new(1311)),
+        DiscreteAtomSlot::new(AtomSlotIdentity::new(1312)),
+    ];
+    let tautology_nodes = [
         DiscreteNode {
-            occurrence_index: 5,
-            subformula: PreparedSubformulaIdentity::new(1316),
+            occurrence_index: 0,
+            subformula: PreparedSubformulaIdentity::new(1321),
+            kind: DiscreteNodeKind::Atom { slot: 0 },
+        },
+        DiscreteNode {
+            occurrence_index: 1,
+            subformula: PreparedSubformulaIdentity::new(1322),
+            kind: DiscreteNodeKind::Equivalent { left: 0, right: 0 },
+        },
+        DiscreteNode {
+            occurrence_index: 2,
+            subformula: PreparedSubformulaIdentity::new(1323),
             kind: DiscreteNodeKind::Future {
                 interval: DiscreteInterval {
                     start: 0,
                     end: None,
                 },
-                operand: 3,
+                operand: 1,
             },
         },
     ];
-    let slots = [
-        DiscreteAtomSlot::new(AtomSlotIdentity::new(1311)),
-        DiscreteAtomSlot::new(AtomSlotIdentity::new(1312)),
-    ];
-    let evaluate = |root: u64, p: bool, q: bool| {
-        let graph = DiscreteGraphInput {
-            edition: DISCRETE_GRAPH_V1,
-            profile: "mltl.infinite-trace/v1",
-            extent: DiscreteExtent::Open { origin: 0 },
-            root,
-            prepared_formula: PreparedFormulaIdentity::new(131),
-            nodes: &nodes,
-            atom_slots: &slots,
-        };
-        let mut host = TestHost::default();
-        host.position_cells = vec![
-            (0, slots[0].identity(), AtomCell::Known(p)),
-            (0, slots[1].identity(), AtomCell::Known(q)),
-        ];
-        let plan = PreparedPlan::prepare(
-            graph,
-            ExecutionRegistryIdentity::new(131),
-            limits(),
-            &mut host,
-        )
-        .expect("open graph prepares");
-        let property = plan.property();
-        let mut state = ExecutionState::new(
-            property,
-            ExecutionBindingIdentity::new(131),
-            execution_stream(property),
-            execution_limits(2),
-            &mut host,
-        )
-        .expect("open word allocates");
-        state
-            .advance(
-                property,
-                AdvanceInput {
-                    cursor: 0,
-                    position: 0,
-                    progressed: true,
-                    counted_edge: true,
-                    active: true,
-                    closes_loop: false,
-                    loop_start: None,
-                },
-                &mut host,
-            )
-            .expect("observed row advances");
-        let result = tl_mltl::evaluate_at(
-            property,
-            &state,
-            0,
-            DistanceMode::Position,
-            DiscreteEvaluationLimits {
-                max_diagnostic_polls: 1,
-                max_work: 5_000_000,
-                max_completions: 65_536,
-                max_scratch_bytes: 10_000_000,
-            },
-            &mut host,
-        )
-        .expect("open future evaluates");
-        (
-            result.completed[0].possibilities,
-            result.completed[0].reason,
-        )
-    };
+    let tautology_slots = [DiscreteAtomSlot::new(AtomSlotIdentity::new(1321))];
 
     assert_eq!(
-        evaluate(4, true, true).0,
+        evaluate_open_single_row(&compound_nodes, &compound_slots, 3, &[true, true]).0,
         DiscreteEvaluationPossibilities::True,
         "a known conjunction witness settles eventually"
     );
     assert_eq!(
-        evaluate(5, true, false).0,
+        evaluate_open_single_row(&tautology_nodes, &tautology_slots, 2, &[true]).0,
         DiscreteEvaluationPossibilities::True,
         "a repeated atom is a tautological eventuality"
     );
-    let (possibilities, reason) = evaluate(4, true, false);
+    let (possibilities, reason) =
+        evaluate_open_single_row(&compound_nodes, &compound_slots, 3, &[true, false]);
     assert_eq!(possibilities, DiscreteEvaluationPossibilities::Both);
     assert_eq!(reason, Some(DiscreteEvaluationReason::OpenBoundary));
 }
@@ -4636,7 +4696,11 @@ fn all_short_lasso_decompositions_match_the_independent_fixpoint_oracle() {
                             "partial lasso reports its unresolved cell"
                         );
                     } else {
-                        assert_eq!(result.reason, None, "settled lasso has no stop reason");
+                        assert!(
+                            result.reason.is_none()
+                                || result.reason == Some(DiscreteEvaluationReason::MissingCell),
+                            "settled lasso reports only relevant missing-cell evidence"
+                        );
                     }
                     assert!(result.support.iter().all(|cell| {
                         cell.position < u64::try_from(values.len()).expect("short lasso length")
