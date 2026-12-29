@@ -68,6 +68,13 @@ returning a plan. It SHALL consume the identity map once and preserve every
 source occurrence in canonical graph order. Shared atom-slot or read-equivalence
 identities MAY reuse an authorized read.
 
+The property root and any caller-declared auxiliary roots (including fairness
+premises) SHALL be prepared as one reachability set. Atom slots used only by an
+auxiliary root SHALL be included once in the same deterministic read order, so
+each execution step reads one shared word for the property and its premises.
+An evaluator SHALL not discover a fairness-only atom after the execution state
+has already been advanced.
+
 Distinct occurrence identities SHALL
 NOT be collapsed, merged, or renumbered. Equivalent subformula sharing is
 authorized only by caller-owned identities; occurrence-specific reads,

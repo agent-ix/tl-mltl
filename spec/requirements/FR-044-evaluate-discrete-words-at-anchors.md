@@ -195,7 +195,12 @@ attribution; it is never coerced to false or to a conclusive result.
 - Finite closure uses the selected profile's existing terminal rule: under
   FR-001 closed semantics, an atom beyond the final stored position is false,
   without an observation or host atom callback. An open end remains pending
-  when an unavailable future value can affect the result. A true stutter is a
+  when an unavailable future value can affect the result. In particular, an
+  infinite-prefix evaluation SHALL NOT replace an unavailable unbounded future
+  by a fabricated finite or periodic suffix: when the unavailable continuation
+  affects the result and there is no observed decisive prefix witness, its
+  result remains `Both` with `OpenBoundary`. An observed `F p` witness or `G p`
+  violation remains decisive and retains its observed atom and position. A true stutter is a
   repeated value only when an already-admitted lasso supplies that loop value;
   it does not change profile admission or make a lasso admissible under a
   finite profile.
