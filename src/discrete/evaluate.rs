@@ -1237,6 +1237,8 @@ fn evaluation_rows(
     let loop_rows = Vec::new();
     #[cfg(not(feature = "infinite-trace"))]
     let _ = distance;
+    #[cfg(not(feature = "infinite-trace"))]
+    let _ = unbounded_future_nodes;
     #[cfg(feature = "infinite-trace")]
     let mut cycle_start_state_index = None;
     #[cfg(feature = "infinite-trace")]
