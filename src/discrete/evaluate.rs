@@ -2149,17 +2149,6 @@ fn evaluate_kind(
                 open_limit,
                 distance,
             )?;
-            let right_is_annihilator = property
-                .plan
-                .graph
-                .nodes()
-                .get(usize::try_from(right).map_err(|_| ())?)
-                .is_some_and(|node| {
-                    matches!(
-                        (dual, node.kind),
-                        (false, DiscreteNodeKind::False) | (true, DiscreteNodeKind::True)
-                    )
-                });
             output.value = !existential;
             let mut extension_witness = false;
             let mut all_stable = true;
@@ -2225,6 +2214,17 @@ fn evaluate_kind(
                 open_limit,
                 distance,
             )?;
+            let right_is_annihilator = property
+                .plan
+                .graph
+                .nodes()
+                .get(usize::try_from(right).map_err(|_| ())?)
+                .is_some_and(|node| {
+                    matches!(
+                        (dual, node.kind),
+                        (false, DiscreteNodeKind::False) | (true, DiscreteNodeKind::True)
+                    )
+                });
             output.value = dual;
             let mut extension_witness = false;
             let mut extension_blocker = false;
