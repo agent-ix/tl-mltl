@@ -17,12 +17,12 @@ relationships:
 
 When a host prepares a `tl-syntax.discrete-graph/v1`, `tl-mltl` SHALL validate
 it once and return an immutable prepared discrete plan containing the admitted
-profile, stable caller-owned prepared formula/subformula identities, extent,
-activation, atom read order, root, lookahead, past reach, capabilities, and
-scratch requirements. The plan SHALL borrow graph data and use only limits and
-storage reservations supplied by the host. Immutable formula structure and
-per-binding/per-monitor execution state SHALL be separate so consumers can
-reuse prepared structure without rescanning prior history.
+profile, stable caller-owned prepared formula/subformula identities, atom read
+order, root, lookahead, past reach, capabilities, and scratch requirements.
+The plan SHALL borrow graph data and use only limits and storage reservations
+supplied by the host. Immutable formula structure and per-binding/per-monitor
+execution state SHALL be separate so consumers can reuse prepared structure
+without rescanning prior history.
 
 ## Inputs
 
@@ -30,24 +30,29 @@ reuse prepared structure without rescanning prior history.
 - Its opaque prepared formula identity, subformula identities, occurrence
   rows, and atom-slot equivalence mapping, retained from the host's one checked
   preparation walk.
-- Explicit closed/open end, origin or cutoff, optional nonempty loop, ordered
-  positions, progress events, and per-edge count mask.
-- Activation mode and keyed known, missing, or conflicting atom cells.
+- Per-binding extent, closed/open end, origin or cutoff, optional nonempty
+  loop, ordered positions, progress events, and per-edge count mask.
+- Per-binding activation mode and keyed known, missing, or conflicting atom
+  cells.
 - Host callbacks for position/atom reads, cancellation, work accounting, and
   fallible scratch reservation.
+- A host-declared carried-state storage policy for each binding: a finite
+  position/byte bound, or explicitly permitted dynamic growth with a finite
+  byte ceiling and pre-allocation accounting.
 
 ## Outputs
 
 - An immutable reusable prepared plan with exact identity mappings, root,
   deterministic read order, lookahead, reverse past reach, supported
-  capabilities, and checked scratch/storage needs.
-- An immutable `PreparedProperty` handle, keyed by prepared formula identity
-  and profile, that can be shared by eligible bindings without sharing their
-  product or monitor state.
-- A distinct execution-state handle for carried history/residual state. It can
-  be advanced or resumed against the same prepared plan without replaying or
-  rescanning the discarded prefix; state creation and growth remain charged to
-  explicit host-provided limits.
+  capabilities, and checked scratch requirements.
+- An immutable `PreparedProperty` handle, keyed by host registry identity,
+  prepared formula identity, and admitted profile, that can be shared by
+  eligible bindings without sharing their product or monitor state.
+- A distinct execution-state handle for each binding's carried history,
+  residual state, stream shape, progress, count mask, and keyed atom cells. It
+  can be advanced or resumed against the same prepared property without
+  replaying or rescanning the discarded prefix; state creation and growth stay
+  charged to the host-declared storage policy.
 - A typed `ExecutionUsage` snapshot reporting cumulative positions,
   valuations, captures, evaluation steps, and visited states, plus peak formula
   nodes, instances, support, history, lineage, and request/result/member bytes.
@@ -56,25 +61,50 @@ reuse prepared structure without rescanning prior history.
 
 ## Behavior
 
-Preparation SHALL validate the graph and execution inputs before returning a
-plan. The plan SHALL distinguish closed and open ends, finite and lasso shapes,
-origin and cutoff, activation mode, silent progress positions, and each counted
-edge including the lasso-closing edge. It SHALL keep each missing or conflicting
-cell keyed so repeated reads and loop revisits share the same completion.
-Preparation SHALL consume the supplied identity map once and preserve it in the
-plan. Equivalent subformula sharing is authorized only by those caller-owned
-identities; occurrence-specific reads, captures, bindings, fairness, and product
-identity remain separate. A prepared property handle SHALL be reusable across
-eligible bindings while dynamic state remains per binding. No evaluator call may rebuild equivalence by recursively
-walking the full formula or by rescanning previously consumed word history.
+Preparation SHALL validate the graph and its supplied identity map before
+returning a plan. It SHALL consume the identity map once and preserve every
+source occurrence in canonical graph order. Shared atom-slot or read-equivalence
+identities MAY reuse an authorized read.
+
+Distinct occurrence identities SHALL
+NOT be collapsed, merged, or renumbered. Equivalent subformula sharing is
+authorized only by caller-owned identities; occurrence-specific reads,
+captures, bindings, fairness, and product identity remain separate. No evaluator
+call SHALL rebuild equivalence by recursively walking the full formula.
+
 The API SHALL expose the opaque `PreparedFormulaIdentity` and
 `PreparedSubformulaIdentity` carried by the plan, a distinct immutable
-`PreparedProperty` keyed by the prepared identity and admitted profile, and an
-opaque `ExecutionState` handle for each binding/monitor. Reuse keys include the
-prepared identity and admitted profile; the host registry MUST assign one
-prepared identity only to a matching canonical graph/profile cohort. Appending
-an observation advances one state from its cursor and reports the exact usage
-delta; the evaluator SHALL NOT require the caller to resubmit prior positions.
+`PreparedProperty` keyed by host registry identity, prepared identity, and
+admitted profile, and an opaque `ExecutionState` handle for each binding or
+monitor. The host registry MUST assign one prepared identity only to a matching
+canonical graph/profile cohort and MUST scope its identity namespace to that
+registry. Binding-specific extent and end shape, origin or cutoff, activation
+mode, positions, progress, count mask, and keyed cell completions belong to
+`ExecutionState`, not the reusable property. A prepared property handle SHALL
+be reusable across eligible bindings while all dynamic state remains per
+binding.
+
+An execution state SHALL preserve extent, closed/open ends, finite/lasso shape,
+origin/cutoff, activation, silent progress positions, and each counted edge
+including the lasso-closing edge. Each missing or conflicting cell SHALL remain
+keyed within that binding's state so repeated reads and loop revisits share the
+same completion without sharing values across bindings. State admission SHALL
+require either a finite position/byte capacity or a host-approved dynamic
+growth policy with a finite byte ceiling. Every growth reservation and work
+receipt SHALL occur before allocation. Exceeding the declared limit SHALL
+return the original host stop without changing prior state or usage counts.
+Appending an observation advances one state from its cursor and reports the
+exact usage delta; the evaluator SHALL NOT require the caller to resubmit prior
+positions.
+
+For a closed trace, each post-end atom occurrence SHALL resolve to semantic
+false without a host atom-read callback or a keyed cell completion. Its
+occurrence identity remains present in the admitted plan. For an open end, an
+unavailable future position SHALL remain a boundary. Such a position SHALL NOT
+be supplied as a fabricated observation or semantic false. Infinite or lasso
+execution APIs SHALL require the existing `infinite-trace` opt-in feature; the default
+feature set SHALL expose only the finite execution surface. Opting in SHALL NOT
+change FSL route admission or widen the closed-past lasso exception.
 
 The host SHALL own claim and occurrence authentication, profile/clock admission,
 predicate evaluation, capture and binding tables, exact observation authority,
@@ -95,13 +125,14 @@ preparation semantics; they do not silently select new defaults.
 | ID | Criteria | Verification |
 |---|---|---|
 | FR-043-AC-1 | Preparation of an admitted graph reports the exact root, deterministic read order, lookahead, past reach, capabilities, and checked scratch requirement; overflow and unsupported profiles return typed refusals. | Test |
-| FR-043-AC-2 | Source and package forms with equivalent explicit prepared identities, atom-slot, binding-order, and capture inputs produce equal prepared plans; reused checked nodes at distinct occurrences remain distinct unless the supplied equivalence map joins their reads. | Test |
-| FR-043-AC-3 | Closed/open end, origin/cutoff, activation, progress, finite/lasso loop, and count-mask inputs remain distinguishable, including a silent sample and the loop-closing edge. | Test |
-| FR-043-AC-4 | Known, keyed missing, and keyed conflicting cells preserve exact key identity across repeated reads and loop revisits; a missing cell is never coerced to false. | Test |
+| FR-043-AC-2 | Source and package forms with equivalent explicit prepared identities, atom-slot, binding-order, and capture inputs produce equal prepared properties and preserve the same ordered occurrence multiset; reused checked nodes at distinct occurrences remain distinct even when a supplied read-equivalence map permits reusing their atom read. | Test |
+| FR-043-AC-3 | Per-binding extent, closed/open end, origin/cutoff, activation, progress, finite/lasso loop, and count-mask inputs remain distinguishable, including a silent sample and the loop-closing edge; different bindings retain independent stream shape and count state while sharing one prepared property. | Test |
+| FR-043-AC-4 | Known, keyed missing, and keyed conflicting cells preserve exact key identity within each binding across repeated reads and loop revisits; bindings never share cell completions, and a missing cell is never coerced to false. | Test |
 | FR-043-AC-5 | A deterministic cancellation, work ceiling, or storage ceiling returns the original typed host stop before commit; a visit refused at the ceiling changes no count, and no default TL limit is added when the host supplied none. | Test |
-| FR-043-AC-6 | On a closed trace, an absent post-end position reads synthetic false without invoking the host callback; on an open end, an unavailable future is a boundary and no fabricated position is read. | Test |
-| FR-043-AC-7 | Reusing one prepared formula identity across two bindings reuses the same immutable prepared formula/property structure while occurrence, valuation, capture, fairness, product, and execution-state identities remain distinct; an identity from another admitted profile cannot select this prepared plan. | Test |
-| FR-043-AC-8 | Repeated append/advance/resume consumes only the next observation, retains declared carried state, and reports exact cumulative/peak usage under host limits; evaluation does not reread the discarded prefix, and refusal leaves the prior state unchanged. | Test |
+| FR-043-AC-6 | On a closed trace, each post-end atom occurrence resolves to semantic false without a host callback or cell completion, while retaining its occurrence identity; on an open end, an unavailable future is a boundary and no fabricated position or false value is read. | Test |
+| FR-043-AC-7 | Reusing one prepared formula identity within one host registry across two bindings reuses the same immutable prepared formula/property structure while occurrence, valuation, capture, fairness, product, stream, and execution-state identities remain distinct; registry or profile mismatch cannot select this prepared property. | Test |
+| FR-043-AC-8 | Repeated append/advance/resume consumes only the next observation, retains declared carried state, and reports exact cumulative/peak usage under either the finite carry bound or an explicitly permitted metered dynamic-growth ceiling; evaluation does not reread the discarded prefix, and refusal leaves the prior state unchanged. | Test |
+| FR-043-AC-9 | Infinite and lasso execution APIs are unavailable unless the existing `infinite-trace` feature is explicitly enabled; enabling it does not change FSL route admission or widen the closed-past lasso exception. | Test |
 
 ## Dependencies
 
