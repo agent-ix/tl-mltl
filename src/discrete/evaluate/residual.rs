@@ -4,9 +4,118 @@ use super::*;
 use crate::discrete::{
     AdvanceInput, AdvanceResult, AtomSlotIdentity, ExecutionBindingIdentity, ExecutionCloseError,
     ExecutionClosure, ExecutionError, ExecutionLimits, ExecutionRollbackError, ExecutionStream,
-    ExecutionUndo,
+    ExecutionUndo, PreparedPropertyKey,
 };
 use tl_syntax::formula::discrete::DiscreteExtent;
+
+/// First executable instruction set for discrete residuals.
+pub const RESIDUAL_PROGRAM_V1: u16 = 1;
+
+/// A TL-owned residual instruction from an admitted property.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ResidualInstruction {
+    /// Existential reduction over inclusive visit offsets from the origin.
+    ///
+    /// Missing and conflicting cells use the binding's shared completions.
+    /// Explicit finite closure supplies false beyond the last observation.
+    ExistsOverPositions {
+        /// Original single slot in the prepared read order.
+        atom: AtomSlotIdentity,
+        /// Inclusive lower visit offset.
+        start: u64,
+        /// Inclusive upper visit offset.
+        end: u64,
+    },
+}
+
+/// Executable residual program bound to the exact original prepared property.
+#[derive(Clone, Copy, Debug)]
+pub struct ResidualProgram<'plan, 'graph> {
+    property: PreparedProperty<'plan, 'graph>,
+    instruction: ResidualInstruction,
+}
+
+impl<'plan, 'graph> PreparedProperty<'plan, 'graph> {
+    /// Lowers the bounded positional future class to its executable program.
+    ///
+    /// Returns no program for properties outside the supported residual class.
+    ///
+    /// Implements: FR-044-AC-13
+    pub fn residual_program(self) -> Option<ResidualProgram<'plan, 'graph>> {
+        let graph = self.plan.graph;
+        if !matches!(graph.extent(), DiscreteExtent::Open { .. })
+            || graph.profile() == DiscreteProfile::InfiniteTraceV1
+        {
+            return None;
+        }
+        let node = |index| {
+            usize::try_from(index)
+                .ok()
+                .and_then(|index| graph.nodes().get(index))
+        };
+        let DiscreteNodeKind::Future { interval, operand } = node(self.root())?.kind else {
+            return None;
+        };
+        let DiscreteNodeKind::Atom { slot } = node(operand)?.kind else {
+            return None;
+        };
+        if self.plan.read_order.as_slice() != [slot] {
+            return None;
+        }
+        let end = interval.end?;
+        end.checked_sub(interval.start)?.checked_add(1)?;
+        let atom = graph
+            .atom_slots()
+            .get(usize::try_from(slot).ok()?)?
+            .identity();
+        Some(ResidualProgram {
+            property: self,
+            instruction: ResidualInstruction::ExistsOverPositions {
+                atom,
+                start: interval.start,
+                end,
+            },
+        })
+    }
+}
+
+impl<'plan, 'graph> ResidualProgram<'plan, 'graph> {
+    /// Returns the executable instruction-set version.
+    pub const fn version(self) -> u16 {
+        RESIDUAL_PROGRAM_V1
+    }
+
+    /// Returns the original prepared property identity.
+    pub const fn property_key(self) -> PreparedPropertyKey {
+        self.property.key()
+    }
+
+    /// Returns the TL-issued instruction, with source slot and distance semantics.
+    pub const fn instruction(self) -> ResidualInstruction {
+        self.instruction
+    }
+
+    /// Opens one bounded execution with the caller's original binding.
+    pub fn start<H: ExecutionHost, Activation>(
+        self,
+        binding: ExecutionBindingIdentity,
+        stream: ExecutionStream,
+        execution_limits: ExecutionLimits,
+        activation: Activation,
+        limits: ResidualLimits,
+        host: &mut H,
+    ) -> Result<ResidualExecution<'plan, 'graph, Activation>, ResidualError<H::Payload>> {
+        ResidualExecution::start(
+            self,
+            binding,
+            stream,
+            execution_limits,
+            activation,
+            limits,
+            host,
+        )
+    }
+}
 
 /// Physical retention allowances owned by the caller of a residual.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -101,36 +210,27 @@ impl<'plan, 'graph, Activation> ResidualExecution<'plan, 'graph, Activation> {
         limits: ResidualLimits,
         host: &mut H,
     ) -> Result<Self, ResidualError<H::Payload>> {
-        let graph = property.plan.graph;
-        let node = |node| {
-            usize::try_from(node)
-                .ok()
-                .and_then(|index| graph.nodes().get(index))
-        };
-        let Some(DiscreteNodeKind::Future { interval, operand }) =
-            node(property.root()).map(|node| node.kind)
-        else {
-            return Err(ResidualError::UnsupportedProperty);
-        };
-        let Some(DiscreteNodeKind::Atom { slot }) = node(operand).map(|node| node.kind) else {
-            return Err(ResidualError::UnsupportedProperty);
-        };
-        let Some(end) = interval.end else {
-            return Err(ResidualError::UnsupportedProperty);
-        };
-        if !matches!(stream.extent, DiscreteExtent::Open { .. })
-            || graph.profile() == DiscreteProfile::InfiniteTraceV1
-            || property.plan.read_order.as_slice() != [slot]
-        {
+        property
+            .residual_program()
+            .ok_or(ResidualError::UnsupportedProperty)?
+            .start(binding, stream, execution_limits, activation, limits, host)
+    }
+
+    fn start<H: ExecutionHost>(
+        program: ResidualProgram<'plan, 'graph>,
+        binding: ExecutionBindingIdentity,
+        stream: ExecutionStream,
+        execution_limits: ExecutionLimits,
+        activation: Activation,
+        limits: ResidualLimits,
+        host: &mut H,
+    ) -> Result<Self, ResidualError<H::Payload>> {
+        if !matches!(stream.extent, DiscreteExtent::Open { .. }) {
             return Err(ResidualError::UnsupportedProperty);
         }
-        let slot = graph
-            .atom_slots()
-            .get(usize::try_from(slot).map_err(|_| ResidualError::UnsupportedProperty)?)
-            .ok_or(ResidualError::UnsupportedProperty)?
-            .identity();
+        let ResidualInstruction::ExistsOverPositions { atom, start, end } = program.instruction;
         let capacity = end
-            .checked_sub(interval.start)
+            .checked_sub(start)
             .and_then(|distance| distance.checked_add(1))
             .ok_or(ResidualError::UnsupportedProperty)?
             .min(limits.max_evidence_keys);
@@ -139,8 +239,9 @@ impl<'plan, 'graph, Activation> ResidualExecution<'plan, 'graph, Activation> {
         let storage_bytes = bytes_for::<Continuation>(1)
             .and_then(|bytes| bytes.checked_add(evidence_bytes))
             .ok_or(ResidualError::Allocation)?;
-        let execution = ExecutionState::new(property, binding, stream, execution_limits, host)
-            .map_err(ResidualError::Execution)?;
+        let execution =
+            ExecutionState::new(program.property, binding, stream, execution_limits, host)
+                .map_err(ResidualError::Execution)?;
         let storage = retention_storage(host, storage_bytes)?;
         let mut evidence = Vec::new();
         evidence
@@ -149,9 +250,9 @@ impl<'plan, 'graph, Activation> ResidualExecution<'plan, 'graph, Activation> {
         Ok(Self {
             execution,
             activation,
-            start: interval.start,
+            start,
             end,
-            slot,
+            slot: atom,
             continuation: Continuation {
                 anchor: None,
                 unknowns: 0,

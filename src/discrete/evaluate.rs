@@ -14,7 +14,10 @@ use super::{
 
 #[path = "evaluate/residual.rs"]
 mod residual;
-pub use residual::{ResidualError, ResidualExecution, ResidualLimits, ResidualUndo};
+pub use residual::{
+    ResidualError, ResidualExecution, ResidualInstruction, ResidualLimits, ResidualProgram,
+    ResidualUndo, RESIDUAL_PROGRAM_V1,
+};
 
 /// Distance used by temporal intervals while traversing a word.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

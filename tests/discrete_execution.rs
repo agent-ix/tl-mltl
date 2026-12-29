@@ -10,7 +10,7 @@ use std::{
 use tl_mltl::discrete::{
     ExecutionCarryHeader, ExecutionCarryInput, ExecutionCloseError, ExecutionClosure, ExecutionEnd,
     ExecutionRestoreError, ExecutionRestoreHost, ExecutionRollbackError, PreparedPropertyKey,
-    ResidualError, ResidualExecution, ResidualLimits,
+    ResidualError, ResidualExecution, ResidualInstruction, ResidualLimits, RESIDUAL_PROGRAM_V1,
 };
 use tl_mltl::{
     AdvanceInput, AdvanceResult, AtomCell, AtomCellIdentity, DiscreteEvaluationLimits,
@@ -2087,6 +2087,30 @@ fn bounded_future_residual_preserves_evicted_origin_and_first_stop() {
     );
     let (plan, _) = prepare_plan(graph, ExecutionRegistryIdentity::new(1), limits());
     let property = plan.property();
+    let program = property.residual_program().unwrap();
+    assert_eq!(program.version(), RESIDUAL_PROGRAM_V1);
+    assert_eq!(program.property_key(), property.key());
+    assert_eq!(
+        program.instruction(),
+        ResidualInstruction::ExistsOverPositions {
+            atom: slots[0].identity(),
+            start: 1,
+            end: 2,
+        }
+    );
+    let unsupported_nodes = one_atom_nodes();
+    let unsupported_graph = atom_graph(
+        "mltl.online-prefix/v1",
+        DiscreteExtent::Open { origin: 0 },
+        &unsupported_nodes,
+        &slots,
+    );
+    let (unsupported, _) = prepare_plan(
+        unsupported_graph,
+        ExecutionRegistryIdentity::new(2),
+        limits(),
+    );
+    assert!(unsupported.property().residual_program().is_none());
     let binding = ExecutionBindingIdentity::new(1);
     let stream = execution_stream(property);
     let residual_limits = ResidualLimits {
@@ -2121,16 +2145,16 @@ fn bounded_future_residual_preserves_evicted_origin_and_first_stop() {
         &mut retained_host,
     )
     .unwrap();
-    let mut residual = ResidualExecution::new(
-        property,
-        binding,
-        stream,
-        execution_limits(1),
-        "origin",
-        residual_limits,
-        &mut residual_host,
-    )
-    .unwrap();
+    let mut residual = program
+        .start(
+            binding,
+            stream,
+            execution_limits(1),
+            "origin",
+            residual_limits,
+            &mut residual_host,
+        )
+        .unwrap();
     assert_eq!(residual.activation(), &"origin");
     let mut last = None;
     for (position, cell) in inputs.into_iter().enumerate() {
