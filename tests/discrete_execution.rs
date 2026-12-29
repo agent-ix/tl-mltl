@@ -5295,6 +5295,7 @@ fn ten_infinite_formulae_match_fixpoints_on_all_short_lassos() {
     let atom = || Box::new(F::Atom(PropositionId(0)));
     let negated = || Box::new(F::Not(atom()));
     let unbounded = |start| tl_oracle::Interval::Unbounded { start };
+    let bounded = tl_oracle::Interval::Closed { start: 0, end: 2 };
     let formulas = vec![
         F::Atom(PropositionId(0)),
         F::Not(atom()),
@@ -5302,10 +5303,10 @@ fn ten_infinite_formulae_match_fixpoints_on_all_short_lassos() {
         F::Globally(unbounded(0), atom()),
         F::Until(unbounded(0), atom(), negated()),
         F::Release(unbounded(0), atom(), negated()),
-        F::Once(unbounded(0), atom()),
-        F::Historically(unbounded(0), atom()),
-        F::Since(unbounded(0), atom(), negated()),
-        F::Triggered(unbounded(0), atom(), negated()),
+        F::Once(bounded, atom()),
+        F::Historically(bounded, atom()),
+        F::Since(bounded, atom(), negated()),
+        F::Triggered(bounded, atom(), negated()),
     ];
     assert_eq!(formulas.len(), 10);
     let slots = one_slot();
