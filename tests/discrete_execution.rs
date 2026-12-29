@@ -732,6 +732,88 @@ fn nested_unbounded_future_does_not_reach_a_vacuous_tail() {
     );
 }
 
+#[cfg(feature = "infinite-trace")]
+// Trace: FR-044-AC-10, TC-201
+#[test]
+fn boolean_only_lasso_does_not_pay_for_unbounded_future_windows() {
+    let mut nodes = Vec::new();
+    for index in 0..101_u64 {
+        nodes.push(DiscreteNode {
+            occurrence_index: index,
+            subformula: PreparedSubformulaIdentity::new(1300 + index),
+            kind: if index == 0 {
+                DiscreteNodeKind::Atom { slot: 0 }
+            } else {
+                DiscreteNodeKind::Not { operand: index - 1 }
+            },
+        });
+    }
+    let slots = one_slot();
+    let graph = DiscreteGraphInput {
+        edition: DISCRETE_GRAPH_V1,
+        profile: "mltl.infinite-trace/v1",
+        extent: DiscreteExtent::Open { origin: 0 },
+        root: 100,
+        prepared_formula: PreparedFormulaIdentity::new(1300),
+        nodes: &nodes,
+        atom_slots: &slots,
+    };
+    let mut preparation = limits();
+    preparation.graph.max_nodes = 128;
+    preparation.graph.max_work = 10_000;
+    preparation.max_work = 10_000;
+    preparation.max_plan_bytes = 100_000;
+    let (plan, mut host) = prepare_plan(graph, ExecutionRegistryIdentity::new(130), preparation);
+    host.cell = Some(AtomCell::Known(true));
+    let property = plan.property();
+    let mut state = ExecutionState::new(
+        property,
+        ExecutionBindingIdentity::new(130),
+        execution_stream(property),
+        ExecutionLimits {
+            max_carried_positions: 4,
+            max_storage_bytes: 2_000_000,
+        },
+        &mut host,
+    )
+    .expect("boolean lasso state allocates");
+    for (cursor, closes_loop, loop_start) in [(0, false, None), (1, true, Some(0))] {
+        state
+            .advance(
+                property,
+                AdvanceInput {
+                    cursor,
+                    position: 0,
+                    progressed: true,
+                    counted_edge: true,
+                    active: true,
+                    closes_loop,
+                    loop_start,
+                },
+                &mut host,
+            )
+            .expect("boolean lasso row advances");
+    }
+    let outcome = tl_mltl::evaluate_at(
+        property,
+        &state,
+        0,
+        DistanceMode::Position,
+        DiscreteEvaluationLimits {
+            max_diagnostic_polls: 1,
+            max_work: 100_000,
+            max_completions: 8,
+            max_scratch_bytes: 8 * 1024 * 1024,
+        },
+        &mut host,
+    )
+    .expect("boolean-only query fits its scratch bound");
+    assert_eq!(
+        outcome.completed[0].possibilities,
+        DiscreteEvaluationPossibilities::True
+    );
+}
+
 fn prepare_plan<'a>(
     graph: DiscreteGraphInput<'a>,
     registry: ExecutionRegistryIdentity,

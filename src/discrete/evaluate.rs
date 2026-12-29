@@ -271,11 +271,27 @@ fn evaluate_all_internal<H: ExecutionHost>(
             return Err(DiscreteEvaluationError::FairnessRootNotPrepared { root: *root });
         }
     }
+    let nodes = property.plan.graph.nodes();
+    let slots = property.plan.graph.atom_slots();
+    let (used_slots, has_past_operator, unbounded_future_nodes) =
+        reachable_slots(property, fairness_roots)?;
+    if !fairness_roots.is_empty()
+        && used_slots.iter().any(|slot| {
+            !property
+                .plan
+                .read_order
+                .iter()
+                .any(|read| usize::try_from(*read).ok() == Some(*slot))
+        })
+    {
+        return Err(DiscreteEvaluationError::FairnessInputsNotRead);
+    }
     let rows = evaluation_rows(
         property,
         state,
         &state_rows,
         fairness_roots,
+        unbounded_future_nodes,
         distance,
         limits.max_scratch_bytes,
     )?;
@@ -288,20 +304,6 @@ fn evaluate_all_internal<H: ExecutionHost>(
         *anchor = anchor
             .checked_add(prefix)
             .ok_or(DiscreteEvaluationError::CountOverflow)?;
-    }
-    let nodes = property.plan.graph.nodes();
-    let slots = property.plan.graph.atom_slots();
-    let (used_slots, has_past_operator) = reachable_slots(property, fairness_roots)?;
-    if !fairness_roots.is_empty()
-        && used_slots.iter().any(|slot| {
-            !property
-                .plan
-                .read_order
-                .iter()
-                .any(|read| usize::try_from(*read).ok() == Some(*slot))
-        })
-    {
-        return Err(DiscreteEvaluationError::FairnessInputsNotRead);
     }
     let mut required_past = property.plan.summary.past_reach;
     for root in fairness_roots {
@@ -885,7 +887,7 @@ fn evaluate_all_internal<H: ExecutionHost>(
 fn reachable_slots(
     property: PreparedProperty<'_, '_>,
     extra_roots: &[u64],
-) -> Result<(BTreeSet<usize>, bool), DiscreteEvaluationError> {
+) -> Result<(BTreeSet<usize>, bool, usize), DiscreteEvaluationError> {
     let nodes = property.plan.graph.nodes();
     let mut pending = Vec::new();
     pending
@@ -901,6 +903,7 @@ fn reachable_slots(
     let mut visited = BTreeSet::new();
     let mut slots = BTreeSet::new();
     let mut has_past_operator = false;
+    let mut unbounded_future_nodes = 0_usize;
     while let Some(node_index) = pending.pop() {
         if !visited.insert(node_index) {
             continue;
@@ -918,6 +921,26 @@ fn reachable_slots(
                 | DiscreteNodeKind::Since { .. }
                 | DiscreteNodeKind::Triggered { .. }
         );
+        if matches!(
+            node.kind,
+            DiscreteNodeKind::Future {
+                interval: tl_syntax::formula::discrete::DiscreteInterval { end: None, .. },
+                ..
+            } | DiscreteNodeKind::Globally {
+                interval: tl_syntax::formula::discrete::DiscreteInterval { end: None, .. },
+                ..
+            } | DiscreteNodeKind::Until {
+                interval: tl_syntax::formula::discrete::DiscreteInterval { end: None, .. },
+                ..
+            } | DiscreteNodeKind::Release {
+                interval: tl_syntax::formula::discrete::DiscreteInterval { end: None, .. },
+                ..
+            }
+        ) {
+            unbounded_future_nodes = unbounded_future_nodes
+                .checked_add(1)
+                .ok_or(DiscreteEvaluationError::CountOverflow)?;
+        }
         match node.kind {
             DiscreteNodeKind::False | DiscreteNodeKind::True => {}
             DiscreteNodeKind::Atom { slot } => {
@@ -944,7 +967,7 @@ fn reachable_slots(
             }
         }
     }
-    Ok((slots, has_past_operator))
+    Ok((slots, has_past_operator, unbounded_future_nodes))
 }
 
 struct EvaluationRows {
@@ -1148,6 +1171,7 @@ fn evaluation_rows(
     state: &ExecutionState<'_, '_>,
     state_rows: &[(usize, CarriedPosition)],
     fairness_roots: &[u64],
+    unbounded_future_nodes: usize,
     distance: DistanceMode,
     max_scratch_bytes: u64,
 ) -> Result<EvaluationRows, DiscreteEvaluationError> {
@@ -1335,10 +1359,8 @@ fn evaluation_rows(
         let candidate_span = settle_rows
             .checked_add(loop_length)
             .ok_or(DiscreteEvaluationError::CountOverflow)?;
-        let nested_windows = u64::try_from(property.plan.graph.nodes().len())
-            .map_err(|_| DiscreteEvaluationError::CountOverflow)?
-            .checked_add(1)
-            .ok_or(DiscreteEvaluationError::CountOverflow)?;
+        let nested_windows = u64::try_from(unbounded_future_nodes)
+            .map_err(|_| DiscreteEvaluationError::CountOverflow)?;
         let extra = candidate_span
             .checked_mul(nested_windows)
             .and_then(|value| value.checked_add(settle_rows))
