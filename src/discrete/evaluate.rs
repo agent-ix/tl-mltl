@@ -383,6 +383,24 @@ pub fn evaluate_all<H: ExecutionHost>(
     let mut work = 0_u64;
     let mut completion_work = 0_u64;
     for (anchor_index, (&cursor, &anchor_row)) in cursors.iter().zip(&anchors).enumerate() {
+        let retained_anchor = anchor_row.saturating_sub(prefix);
+        let history_missing = state_rows
+            .first()
+            .is_some_and(|(_, first)| first.position > state.stream.origin)
+            && match property.plan.summary.past_reach {
+                TemporalReach::Finite(required) => {
+                    u64::try_from(retained_anchor).unwrap_or(u64::MAX) < required
+                }
+                TemporalReach::Unbounded => true,
+            };
+        if history_missing {
+            stop = Some((
+                anchor_index,
+                cursor,
+                DiscreteEvaluationStop::Limit(DiscreteEvaluationStopLimit::Reach),
+            ));
+            break;
+        }
         if u64::try_from(anchor_index).unwrap_or(u64::MAX) >= limits.max_diagnostic_polls {
             stop = Some((
                 anchor_index,
@@ -563,6 +581,99 @@ fn state_rows(
     Ok(rows)
 }
 
+fn minimum_future_offset(
+    property: PreparedProperty<'_, '_>,
+) -> Result<u64, DiscreteEvaluationError> {
+    let nodes = property.plan.graph.nodes();
+    let mut values = Vec::new();
+    values
+        .try_reserve_exact(nodes.len())
+        .map_err(|_| DiscreteEvaluationError::Allocation)?;
+    values.resize(nodes.len(), None);
+    let mut pending = Vec::new();
+    pending
+        .try_reserve_exact(nodes.len())
+        .map_err(|_| DiscreteEvaluationError::Allocation)?;
+    let root =
+        usize::try_from(property.root()).map_err(|_| DiscreteEvaluationError::CountOverflow)?;
+    pending.push((root, false));
+    while let Some((node_index, leaving)) = pending.pop() {
+        if values.get(node_index).is_some_and(Option::is_some) {
+            continue;
+        }
+        let node = nodes
+            .get(node_index)
+            .ok_or(DiscreteEvaluationError::CountOverflow)?;
+        if !leaving {
+            pending
+                .try_reserve(1)
+                .map_err(|_| DiscreteEvaluationError::Allocation)?;
+            pending.push((node_index, true));
+            for child in node_children(node.kind).into_iter().flatten() {
+                let child =
+                    usize::try_from(child).map_err(|_| DiscreteEvaluationError::CountOverflow)?;
+                if values.get(child).is_none_or(Option::is_none) {
+                    pending
+                        .try_reserve(1)
+                        .map_err(|_| DiscreteEvaluationError::Allocation)?;
+                    pending.push((child, false));
+                }
+            }
+            continue;
+        }
+        let mut offset = 0_u64;
+        for child in node_children(node.kind).into_iter().flatten() {
+            let child =
+                usize::try_from(child).map_err(|_| DiscreteEvaluationError::CountOverflow)?;
+            offset = offset.max(
+                values
+                    .get(child)
+                    .and_then(|value| *value)
+                    .ok_or(DiscreteEvaluationError::CountOverflow)?,
+            );
+        }
+        let interval_start = match node.kind {
+            DiscreteNodeKind::Future { interval, .. }
+            | DiscreteNodeKind::Globally { interval, .. }
+            | DiscreteNodeKind::Until { interval, .. }
+            | DiscreteNodeKind::Release { interval, .. } => interval.start,
+            _ => 0,
+        };
+        let offset = offset
+            .checked_add(interval_start)
+            .ok_or(DiscreteEvaluationError::CountOverflow)?;
+        *values
+            .get_mut(node_index)
+            .ok_or(DiscreteEvaluationError::CountOverflow)? = Some(offset);
+    }
+    values
+        .get(root)
+        .and_then(|value| *value)
+        .ok_or(DiscreteEvaluationError::CountOverflow)
+}
+
+fn node_children(kind: DiscreteNodeKind) -> [Option<u64>; 2] {
+    match kind {
+        DiscreteNodeKind::False | DiscreteNodeKind::True | DiscreteNodeKind::Atom { .. } => {
+            [None, None]
+        }
+        DiscreteNodeKind::Not { operand }
+        | DiscreteNodeKind::Future { operand, .. }
+        | DiscreteNodeKind::Globally { operand, .. }
+        | DiscreteNodeKind::Once { operand, .. }
+        | DiscreteNodeKind::Historically { operand, .. }
+        | DiscreteNodeKind::StrongPrevious { operand } => [Some(operand), None],
+        DiscreteNodeKind::And { left, right }
+        | DiscreteNodeKind::Or { left, right }
+        | DiscreteNodeKind::Implies { left, right }
+        | DiscreteNodeKind::Equivalent { left, right }
+        | DiscreteNodeKind::Until { left, right, .. }
+        | DiscreteNodeKind::Release { left, right, .. }
+        | DiscreteNodeKind::Since { left, right, .. }
+        | DiscreteNodeKind::Triggered { left, right, .. } => [Some(left), Some(right)],
+    }
+}
+
 fn evaluation_rows(
     property: PreparedProperty<'_, '_>,
     state: &ExecutionState<'_, '_>,
@@ -596,9 +707,18 @@ fn evaluation_rows(
         state.stream.extent,
         tl_syntax::formula::discrete::DiscreteExtent::Open { .. }
     );
+    let future_floor = minimum_future_offset(property)?;
     let future = match property.plan.summary.lookahead {
-        TemporalReach::Finite(value) => value,
-        TemporalReach::Unbounded => 1,
+        TemporalReach::Finite(value) => value.max(future_floor),
+        TemporalReach::Unbounded => {
+            let convergence = u64::try_from(property.plan.graph.nodes().len())
+                .map_err(|_| DiscreteEvaluationError::CountOverflow)?
+                .checked_add(1)
+                .ok_or(DiscreteEvaluationError::CountOverflow)?;
+            future_floor
+                .checked_add(convergence)
+                .ok_or(DiscreteEvaluationError::CountOverflow)?
+        }
     };
     if !is_open {
         if let tl_syntax::formula::discrete::DiscreteExtent::Closed { last: end } =
@@ -610,17 +730,7 @@ fn evaluation_rows(
         }
     }
     #[allow(unused_mut)]
-    let mut future = if is_open {
-        state.stream.cutoff.map_or(future, |cutoff| {
-            if cutoff <= last.position {
-                u64::from(future > 0)
-            } else {
-                future.min(cutoff.saturating_sub(last.position)).max(1)
-            }
-        })
-    } else {
-        future
-    };
+    let mut future = future;
     #[cfg(feature = "infinite-trace")]
     let mut loop_rows = Vec::new();
     #[cfg(not(feature = "infinite-trace"))]
@@ -658,15 +768,23 @@ fn evaluation_rows(
         };
         let loop_length =
             u64::try_from(loop_rows.len()).map_err(|_| DiscreteEvaluationError::CountOverflow)?;
-        let extra = match distance {
+        let lookahead = match distance {
             DistanceMode::Position => future,
             DistanceMode::Counted => future
                 .checked_mul(loop_length.max(1))
                 .ok_or(DiscreteEvaluationError::CountOverflow)?,
-        }
-        .checked_add(past_margin)
-        .and_then(|value| value.checked_add(loop_length))
-        .ok_or(DiscreteEvaluationError::CountOverflow)?;
+        };
+        let convergence_cycles = u64::try_from(property.plan.graph.nodes().len())
+            .map_err(|_| DiscreteEvaluationError::CountOverflow)?
+            .checked_add(1)
+            .ok_or(DiscreteEvaluationError::CountOverflow)?;
+        let convergence = loop_length
+            .checked_mul(convergence_cycles)
+            .ok_or(DiscreteEvaluationError::CountOverflow)?;
+        let extra = lookahead
+            .checked_add(past_margin)
+            .and_then(|value| value.checked_add(convergence))
+            .ok_or(DiscreteEvaluationError::CountOverflow)?;
         future = extra;
     }
     let past_usize = usize::try_from(past).map_err(|_| DiscreteEvaluationError::CountOverflow)?;
@@ -870,11 +988,10 @@ fn dependencies(
     let mut result = Vec::new();
     match kind {
         DiscreteNodeKind::False | DiscreteNodeKind::True | DiscreteNodeKind::Atom { .. } => {}
-        DiscreteNodeKind::Not { operand } | DiscreteNodeKind::StrongPrevious { operand } => {
-            if matches!(kind, DiscreteNodeKind::Not { .. }) {
-                result.push((operand, row));
-            } else if row > 0 {
-                result.push((operand, row - 1));
+        DiscreteNodeKind::Not { operand } => result.push((operand, row)),
+        DiscreteNodeKind::StrongPrevious { operand } => {
+            for candidate in candidates(rows, row, true, 1, Some(1), distance)? {
+                result.push((operand, candidate));
             }
         }
         DiscreteNodeKind::And { left, right }
@@ -967,6 +1084,9 @@ fn candidates(
         };
         offset = offset.checked_add(edge).ok_or(())?;
         row = next;
+        if end.is_some_and(|end| offset > end) {
+            break;
+        }
     }
     Ok(result)
 }
@@ -982,6 +1102,10 @@ fn guard_path(
     let mut path = Vec::new();
     let mut offset = 0_u64;
     let mut row = anchor;
+    if anchor != target && lower_bound == 0 {
+        path.try_reserve(1).map_err(|_| ())?;
+        path.push(anchor);
+    }
     while row != target {
         let next = if past {
             row.checked_sub(1)
@@ -1128,11 +1252,15 @@ fn evaluate_kind(
             };
         }
         DiscreteNodeKind::StrongPrevious { operand } => {
-            if row > 0 {
-                let child = value(operand, row - 1)?;
-                output.value = child.value;
+            let candidates = candidates(rows, row, true, 1, Some(1), distance)?;
+            output.value = false;
+            for candidate in candidates {
+                let child = value(operand, candidate)?;
+                output.value |= child.value;
                 merge(&mut output, child);
-                output.decisive = child.decisive;
+                if child.value {
+                    output.decisive = output.decisive.or(child.decisive);
+                }
             }
         }
         DiscreteNodeKind::Future { interval, operand }
