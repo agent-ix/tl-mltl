@@ -297,6 +297,16 @@ continuation without a host read. This class does not change eligibility
 of the ordinary retained-anchor evaluator or qualify a general
 residual checkpoint codec.
 
+Once the original TL binding has committed an explicit closure, the
+bounded residual SHALL offer immutable settlement using the same closed
+reducer as the reversible close. Settlement SHALL return the same anchor,
+reason, ordered support, decisive evidence and typed evaluation stops,
+including after an authenticated restore. It SHALL perform the original
+evaluation resource checks without changing carry, reserving undo, or
+requesting positions or atoms. Before closure or after its rollback, this
+entry point SHALL return a typed still-open refusal before evaluating or
+applying finite false extension.
+
 ## Acceptance Criteria
 
 | ID | Criteria | Verification |
@@ -314,6 +324,7 @@ residual checkpoint codec.
 | FR-044-AC-11 | FR-327-corresponding finite evaluation executes every required atom callback at each observed position in FR-043 prepared clause order until the FR-327 stop rule, even if all results are ordinary Booleans and a Boolean shortcut already decides the formula. Undefined/refused precedence is preserved, no shortcut skips a required potentially decisive non-value read, and synthetic pre-origin/post-end positions invoke no callback. | unit-testing |
 | FR-044-AC-12 | Evaluate the same originally open one-row state before closure, after an explicit close at that row, and after undoing the close. A formula requiring a true next-position atom remains pending in both open cases and is false in the closed case. Evaluation of the closed state preserves the original property and performs no observation read. | unit-testing |
 | FR-044-AC-13 | For origin-activated positional `Future[1,2] p` on an admitted finite-profile word, the original prepared property emits the versioned existential-position program with the original atom and bounds. A property outside the class emits no residual program. Start from the program, then close a one-row residual and a sufficiently retained original evaluator after the same inputs. The residual preserves the evicted anchor, ordered support, first reason and decisive key, without an observation callback during close. Completion and support work limits one short reproduce the original first stop. A stale cursor, cancellation, work refusal, or open boundary keeps its original disposition when evidence is full. One-short evidence or undo storage, or denial of the undo reservation after funding the displaced row, refuses before any atom read or append commit. A denied close undo reservation installs no closure. Undo and retry reproduce the same carry and result. | unit-testing |
+| FR-044-AC-14 | On the FR-043 sparse recovery corpus, immutable settlement agrees with reversible close and retained-anchor evaluation at exact work and at the one-short completion and work stops. Recover a committed closed residual and reproduce settlement after origin eviction with no position or atom callback, carry mutation or undo reservation. Settlement on an open or rolled-back binding returns the typed still-open refusal without charging evaluation work. | unit-testing |
 
 ## Dependencies
 

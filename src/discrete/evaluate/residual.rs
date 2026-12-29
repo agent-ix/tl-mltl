@@ -142,6 +142,8 @@ pub enum ResidualError<P> {
     OriginMismatch,
     /// There is no origin visit to evaluate.
     MissingAnchor,
+    /// The original execution has no committed explicit closure.
+    StillOpen,
     /// The execution owner refused the append or initialization.
     Execution(ExecutionError<P>),
     /// The execution owner refused explicit closure.
@@ -393,6 +395,27 @@ impl<'plan, 'graph, Activation> ResidualExecution<'plan, 'graph, Activation> {
             .map_err(ResidualError::Rollback)?;
         evaluation
             .map(|batch| (batch, None))
+            .map_err(ResidualError::Evaluation)
+    }
+
+    /// Settles an already closed binding without changing its carried state.
+    ///
+    /// This uses the same evaluation limits and evidence ordering as `close`.
+    /// An open binding is refused before evaluating or extending it.
+    /// Implements: FR-044-AC-14
+    pub fn settle_closed<H: ExecutionHost>(
+        &self,
+        limits: DiscreteEvaluationLimits,
+        host: &mut H,
+    ) -> Result<DiscreteEvaluationBatch<H::Payload>, ResidualError<H::Payload>> {
+        if self.execution.closure().is_none() {
+            return Err(ResidualError::StillOpen);
+        }
+        let anchor = self
+            .continuation
+            .anchor
+            .ok_or(ResidualError::MissingAnchor)?;
+        self.evaluate_closed(anchor, limits, host)
             .map_err(ResidualError::Evaluation)
     }
 
