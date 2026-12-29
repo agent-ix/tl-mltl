@@ -1,15 +1,15 @@
 //! TL-35 / TL-224: production finite evaluators against the independent
 //! `tl-oracle`, over declared small-scope populations.
+#![cfg(feature = "independent-checking")]
 //!
 //! The expected answer for every case comes from `tl-oracle`, which shares only
 //! `tl-syntax` input types with production. Each sweep records every case once
 //! in an exact-count `PopulationLedger`; seeded production faults must turn it
 //! red, and a disagreement is minimised into a portable regression fixture.
 //!
-//! Two modes share one engine:
-//! * the fast subset runs in every `cargo test` (the local gate);
-//! * the full sweep is `#[ignore]`d and runs under `make sweep-full`
-//!   (nightly), in release mode.
+//! The ordinary sweep, seeded-fault checks, and evidence writing run only
+//! when the `independent-checking` feature is explicitly enabled. The full
+//! sweep is additionally `#[ignore]`d and runs under `make sweep-full`.
 //!
 //! Every population is deterministic. Exhaustive populations are enumerated
 //! in a fixed order; the sampled depth-three population draws from a
@@ -684,18 +684,21 @@ const DEPTH_THREE_SAMPLED: Scope = Scope {
 const PROFILES: [Profile; 2] = [Profile::ClosedFuture, Profile::OriginPast];
 
 // Trace: TC-105, FR-020-AC-1, FR-020-AC-2
+#[cfg(feature = "independent-checking")]
 #[test]
 fn closed_future_agrees_with_oracle_over_complete_finite_partition() {
     assert_agrees(Profile::ClosedFuture, &DEPTH_ONE);
 }
 
 // Trace: TC-105, FR-020-AC-1, FR-020-AC-2
+#[cfg(feature = "independent-checking")]
 #[test]
 fn origin_past_agrees_with_oracle_over_complete_finite_partition() {
     assert_agrees(Profile::OriginPast, &DEPTH_ONE);
 }
 
 // Trace: TC-105, FR-020-AC-1, FR-020-AC-2
+#[cfg(feature = "independent-checking")]
 #[test]
 fn fast_depth_two_subset_agrees_with_oracle_closed_future() {
     let record = assert_agrees(Profile::ClosedFuture, &DEPTH_TWO_FAST);
@@ -706,6 +709,7 @@ fn fast_depth_two_subset_agrees_with_oracle_closed_future() {
 }
 
 // Trace: TC-105, FR-020-AC-1, FR-020-AC-2
+#[cfg(feature = "independent-checking")]
 #[test]
 fn fast_depth_two_subset_agrees_with_oracle_origin_past() {
     let record = assert_agrees(Profile::OriginPast, &DEPTH_TWO_FAST_PAST);

@@ -81,7 +81,8 @@ infinite-trace crate boundary, FR-028 owns liveness-backend registration
 routing, and FR-029 owns infinite-trace downstream evidence and dependency
 order. FR-030 through FR-034 specify the opt-in evaluator semantics. FR-043
 specifies host-bounded preparation; FR-044 specifies evaluation of prepared
-discrete words across ordered anchors. NFR-001
+discrete words across ordered anchors.
+NFR-001
 constrains determinism and resource failure; NFR-002 constrains identity,
 provenance, and qualification claims.
 

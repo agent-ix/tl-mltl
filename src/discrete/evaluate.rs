@@ -367,17 +367,6 @@ fn evaluate_all_internal<H: ExecutionHost>(
     {
         return Err(DiscreteEvaluationError::FairnessInputsNotRead);
     }
-    let setup_work = u64::try_from(nodes.len())
-        .ok()
-        .and_then(|nodes| {
-            let rows = if distance == DistanceMode::Counted {
-                u64::try_from(state_rows.len()).ok()?
-            } else {
-                0
-            };
-            nodes.checked_add(rows)
-        })
-        .ok_or(DiscreteEvaluationError::CountOverflow)?;
     let rows = evaluation_rows(
         property,
         state,
@@ -648,28 +637,6 @@ fn evaluate_all_internal<H: ExecutionHost>(
         completed
             .try_reserve(1)
             .map_err(|_| DiscreteEvaluationError::Allocation)?;
-        let next_setup_work = work
-            .checked_add(setup_work)
-            .ok_or(DiscreteEvaluationError::CountOverflow)?;
-        if next_setup_work > limits.max_work {
-            stop = Some((
-                anchor_index,
-                cursor,
-                DiscreteEvaluationStop::Limit(DiscreteEvaluationStopLimit::Work),
-            ));
-            break;
-        }
-        if setup_work > 0 {
-            if let Err(host_stop) = host.charge_work(setup_work) {
-                stop = Some((
-                    anchor_index,
-                    cursor,
-                    DiscreteEvaluationStop::Host(host_stop),
-                ));
-                break;
-            }
-        }
-        work = next_setup_work;
         let retained_anchor = anchor_row.saturating_sub(prefix);
         let available_past = match distance {
             DistanceMode::Position => u64::try_from(retained_anchor).unwrap_or(u64::MAX),
@@ -1757,14 +1724,14 @@ fn evaluate_node<H: ExecutionHost>(
             .checked_mul(row_count)
             .and_then(|base| base.checked_add(row_index))
             .ok_or(EvalStop::Allocation)?;
+        if memo.get(key).is_some_and(Option::is_some) {
+            continue;
+        }
         *work = work.checked_add(1).ok_or(EvalStop::Work)?;
         if *work > max_work {
             return Err(EvalStop::Work);
         }
         host.charge_work(1).map_err(EvalStop::Host)?;
-        if memo.get(key).is_some_and(Option::is_some) {
-            continue;
-        }
         let node = property
             .plan
             .graph
