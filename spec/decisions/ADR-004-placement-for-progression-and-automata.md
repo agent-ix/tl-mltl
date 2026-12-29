@@ -67,9 +67,11 @@ This option keeps the mechanics available to independent permissive consumers.
   ports. No TL package depends on or imports from the bridge.
 - **Release order:** release TL port changes first, then the AGPL bridge
   package and its consumers.
-- **Feature checks:** TL’s default build and independent public ports remain
-  available; the bridge feature graph is explicit; exactly one downstream
-  producer handles each capability.
+- **Feature checks:** the bridge default build enables neither feature; each
+  feature builds independently and both build together. The resolved feature
+  tree shows only the explicit TL ports and no unrequested solver or runtime.
+  TL’s default build and independent public ports remain available, and one
+  downstream producer handles each capability.
 
 This option keeps specialist machinery downstream and limits standalone reuse.
 
