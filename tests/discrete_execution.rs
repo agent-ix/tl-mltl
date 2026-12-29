@@ -4498,7 +4498,7 @@ fn short_three_symbol_words_match_the_independent_closed_oracle_at_every_anchor(
                             &complete_word,
                             position,
                         ),
-                        finite_harness::CaseResult::Admitted(oracle_value),
+                        tl_oracle::population::CaseResult::Admitted(oracle_value),
                         "legacy native evaluator agrees for word {values:?} at {position}"
                     );
                     outcomes.insert(oracle_value);
@@ -4731,7 +4731,7 @@ fn fourteen_closed_formulae_match_both_oracles_on_all_short_words() {
                                 &complete_word,
                                 position,
                             ),
-                            finite_harness::CaseResult::Admitted(reference),
+                            tl_oracle::population::CaseResult::Admitted(reference),
                             "native oracle mismatch formula={formula_index} word={values:?} at={position}"
                         );
                         outcomes.insert(reference);
@@ -4924,7 +4924,7 @@ fn short_three_symbol_histories_match_origin_complete_oracles_at_every_anchor() 
                             &complete_word,
                             position,
                         ),
-                        finite_harness::CaseResult::Admitted(oracle_value),
+                        tl_oracle::population::CaseResult::Admitted(oracle_value),
                         "legacy native evaluator agrees for history {values:?} at {position}"
                     );
                     outcomes.insert(oracle_value);
