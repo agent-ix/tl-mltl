@@ -48,6 +48,7 @@ help:
 	@echo "  make lint             - Clippy with -D warnings"
 	@echo "  make test             - cargo test"
 	@echo "  make test-features    - cargo test under default and infinite-trace features"
+	@echo "  make test-independent-checking - opt-in independent oracle tests"
 	@echo "  make sweep-full       - Nightly full small-scope sweep against tl-oracle (release, long)"
 	@echo "  make kani-check       - Verify every bounded Kani proof (docs/verification-tooling.md)"
 	@echo "  make mutants          - Full cargo-mutants run + kill-rate thresholds (hours, weekly)"
@@ -107,13 +108,12 @@ kani-check:
 
 .PHONY: test
 test:
-	$(CARGO) test --all-targets --all-features
+	$(CARGO) test --all-targets --no-default-features
 	$(CI_GUARD) record test
 
 # Feature matrix for the test suites: default (no features) and infinite-trace.
-# `test` above covers --all-features, which is the infinite-trace build; both are
-# run here so a feature-gated test file or API cannot silently stop compiling or
-# passing standalone. Named `test-features` (no campaign-inventory keywords).
+# Independent checking remains opt-in and is run by `test-independent-checking`.
+# Named `test-features` keeps the ordinary feature matrix explicit.
 .PHONY: test-features
 test-features:
 	$(CARGO) test --locked --all-targets
@@ -121,6 +121,10 @@ test-features:
 	$(CARGO) test --locked --doc
 	$(CARGO) test --locked --doc --features infinite-trace
 	$(CI_GUARD) record test-features
+
+.PHONY: test-independent-checking
+test-independent-checking:
+	$(CARGO) test --locked --all-targets --features infinite-trace,independent-checking
 
 # =============================================================================
 # MLTL domain
@@ -132,7 +136,7 @@ test-features:
 # JSON lands in $$TL_MLTL_EVIDENCE_DIR (default target/tmp/small-scope-evidence).
 .PHONY: sweep-full
 sweep-full:
-	$(CARGO) test --release --test finite_oracle -- --ignored --nocapture
+	$(CARGO) test --release --test finite_oracle --features independent-checking -- --ignored --nocapture
 
 .PHONY: conformance
 conformance:

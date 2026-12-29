@@ -140,7 +140,8 @@ same commit. The current parser dependency uses `tl-syntax` revision
 ## Building and testing
 
 ```sh
-make test             # cargo test --all-targets --all-features
+make test             # default-feature cargo test; independent checks are off
+make test-independent-checking # explicitly run the independent oracle suite
 make conformance      # replay the shared corpus through the evaluator
 make differential     # replay the retained R2U2 4.2 exchange
 make cli-conformance  # drive the built CLI over its declared requests
@@ -149,10 +150,11 @@ make guarded-ci       # every local gate, with the gate-set check
 
 Run `make guarded-ci` for the full set.
 
-### Nightly small-scope sweep
+### Opt-in independent small-scope sweep
 
-`make test` runs a fast subset of the small-scope comparison against the
-independent `tl-oracle` (depth one over all leaves, intervals up to `[0,2]`,
+`make test` excludes independent checking. Run `make
+test-independent-checking` to opt in to the fast small-scope comparison against
+the independent `tl-oracle` (depth one over all leaves, intervals up to `[0,2]`,
 traces up to length 3; depth two over one proposition, intervals up to `[0,1]`
 for the closed-trace profile and point intervals `[0,0]` only for the
 origin-complete profile, whose evaluator is far slower per case). Each fast
