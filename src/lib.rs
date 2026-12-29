@@ -59,10 +59,10 @@ pub use differential::{
 pub use discrete::{
     AdvanceInput, AdvanceResult, AtomCell, AtomCellIdentity, AtomCellKey, CarriedPosition,
     ExecutionBindingIdentity, ExecutionError, ExecutionHost, ExecutionLimits,
-    ExecutionRegistryIdentity, ExecutionState, ExecutionStream, ExecutionUsage, HostStop,
-    PlanPreparationError, PreparationError, PreparationLimits, PreparedCapabilities, PreparedPlan,
-    PreparedPlanSummary, PreparedProperty, PreparedPropertyKey, StorageReservation, TemporalReach,
-    DISCRETE_EXECUTION_V1,
+    ExecutionRegistryIdentity, ExecutionState, ExecutionStream, ExecutionUsage,
+    ExecutionUsageDelta, HostStop, PlanPreparationError, PreparationError, PreparationLimits,
+    PreparedCapabilities, PreparedPlan, PreparedPlanSummary, PreparedProperty, PreparedPropertyKey,
+    StorageReservation, TemporalReach, UsageError, DISCRETE_EXECUTION_V1,
 };
 pub use future::{
     analyze_horizon, analyze_horizon_with_context, ContextualHorizonError, ContextualHorizonReport,

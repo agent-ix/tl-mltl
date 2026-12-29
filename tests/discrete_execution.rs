@@ -79,6 +79,7 @@ struct TestHost {
     stop_cancel: Option<HostStop<u32>>,
     stop_charge: Option<HostStop<u32>>,
     stop_reserve: Option<HostStop<u32>>,
+    reserve_short: Option<u64>,
 }
 
 impl Default for TestHost {
@@ -95,6 +96,7 @@ impl Default for TestHost {
             stop_cancel: None,
             stop_charge: None,
             stop_reserve: None,
+            reserve_short: None,
         }
     }
 }
@@ -118,9 +120,10 @@ impl ExecutionHost for TestHost {
         if let Some(stop) = self.stop_reserve.take() {
             return Err(stop);
         }
-        self.reserved.fetch_add(bytes, Ordering::Relaxed);
+        let granted = bytes.saturating_sub(self.reserve_short.take().unwrap_or(0));
+        self.reserved.fetch_add(granted, Ordering::Relaxed);
         let ledger = Arc::clone(&self.reserved);
-        Ok(StorageReservation::new(bytes, move |released| {
+        Ok(StorageReservation::new(granted, move |released| {
             ledger.fetch_sub(released, Ordering::Relaxed);
         }))
     }
@@ -565,6 +568,22 @@ fn binding_states_advance_independently_with_bounded_long_prefixes() {
     assert_eq!(state_a.usage().positions, 5);
     assert_eq!(state_b.usage().positions, 5);
     assert_eq!(state_a.usage().peak_history, 2);
+    state_a
+        .record_usage(tl_mltl::ExecutionUsageDelta {
+            captures: 2,
+            evaluation_steps: 7,
+            visited_states: 3,
+            request_bytes: 64,
+            result_bytes: 32,
+            member_bytes: 16,
+        })
+        .expect("host-reported usage accumulates exactly");
+    assert_eq!(state_a.usage().captures, 2);
+    assert_eq!(state_a.usage().evaluation_steps, 7);
+    assert_eq!(state_a.usage().visited_states, 8);
+    assert_eq!(state_a.usage().peak_request_bytes, 64);
+    assert_eq!(state_a.usage().peak_result_bytes, 32);
+    assert_eq!(state_a.usage().peak_member_bytes, 16);
     assert!(
         !state_b
             .carried_position(0)
@@ -756,6 +775,7 @@ fn lasso_closure_requires_an_earlier_retained_position() {
         &slots,
     );
     let (plan, mut host) = prepare_plan(graph, ExecutionRegistryIdentity::new(61), limits());
+    host.cell = Some(AtomCell::Missing(AtomCellIdentity::new(61)));
     let property = plan.property();
     let mut state = ExecutionState::new(
         property,
@@ -799,7 +819,10 @@ fn lasso_closure_requires_an_earlier_retained_position() {
         Ok(AdvanceResult::Observed)
     );
     assert!(state.carried_position(1).is_some_and(|row| row.closes_loop));
-    assert_eq!(state.cell_by_read_order(0, 0), Some(AtomCell::Known(false)));
+    assert_eq!(
+        state.cell_by_read_order(0, 0),
+        Some(AtomCell::Missing(AtomCellIdentity::new(61)))
+    );
     assert_eq!(
         state.cell_key_by_read_order(0, 0),
         Some(tl_mltl::AtomCellKey {
@@ -985,6 +1008,55 @@ fn detached_atoms_do_not_enter_read_order_and_future_reach_does_not_add_history(
         future_plan.summary().past_reach,
         tl_mltl::TemporalReach::Finite(0)
     );
+
+    let mixed_nodes = [
+        DiscreteNode {
+            occurrence_index: 0,
+            subformula: PreparedSubformulaIdentity::new(721),
+            kind: DiscreteNodeKind::Atom { slot: 0 },
+        },
+        DiscreteNode {
+            occurrence_index: 1,
+            subformula: PreparedSubformulaIdentity::new(722),
+            kind: DiscreteNodeKind::Once {
+                interval: DiscreteInterval {
+                    start: 0,
+                    end: Some(2),
+                },
+                operand: 0,
+            },
+        },
+        DiscreteNode {
+            occurrence_index: 2,
+            subformula: PreparedSubformulaIdentity::new(723),
+            kind: DiscreteNodeKind::Future {
+                interval: DiscreteInterval {
+                    start: 0,
+                    end: Some(5),
+                },
+                operand: 1,
+            },
+        },
+    ];
+    let mixed_graph = DiscreteGraphInput {
+        profile: "tl-syntax.mixed-finite/v1",
+        nodes: &mixed_nodes,
+        root: 2,
+        prepared_formula: PreparedFormulaIdentity::new(72),
+        ..graph
+    };
+    let (mixed_plan, _host) =
+        prepare_plan(mixed_graph, ExecutionRegistryIdentity::new(72), limits());
+    assert_eq!(
+        mixed_plan.summary().lookahead,
+        tl_mltl::TemporalReach::Finite(5)
+    );
+    assert_eq!(
+        mixed_plan.summary().past_reach,
+        tl_mltl::TemporalReach::Finite(2)
+    );
+    assert!(mixed_plan.summary().capabilities.future);
+    assert!(mixed_plan.summary().capabilities.past);
 }
 
 // Trace: FR-043-AC-1, FR-043-AC-5
@@ -1040,6 +1112,36 @@ fn plan_scratch_reservation_is_host_charged_and_released() {
         Some(PlanPreparationError::Host(HostStop::Storage(82)))
     );
     assert_eq!(host.reserved.load(Ordering::Relaxed), 0);
+
+    host.reserve_short = Some(1);
+    assert!(matches!(
+        PreparedPlan::prepare(graph, ExecutionRegistryIdentity::new(81), limits(), &mut host),
+        Err(PlanPreparationError::Invalid(
+            PreparationError::StorageReservationTooSmall { requested, granted }
+        )) if granted + 1 == requested
+    ));
+    assert_eq!(host.reserved.load(Ordering::Relaxed), 0);
+
+    let (plan, mut host) = prepare_plan(graph, ExecutionRegistryIdentity::new(83), limits());
+    host.reserve_short = Some(1);
+    let property = plan.property();
+    assert!(matches!(
+        ExecutionState::new(
+            property,
+            ExecutionBindingIdentity::new(84),
+            execution_stream(property),
+            execution_limits(1),
+            &mut host,
+        ),
+        Err(ExecutionError::StorageReservationTooSmall { requested, granted })
+            if granted + 1 == requested
+    ));
+    assert_eq!(
+        host.reserved.load(Ordering::Relaxed),
+        plan.summary().atom_read_count * 8
+    );
+    drop(plan);
+    assert_eq!(host.reserved.load(Ordering::Relaxed), 0);
 }
 
 // Trace: FR-043-AC-5, FR-043-AC-6
@@ -1056,6 +1158,21 @@ fn cancel_and_work_stops_preserve_payload_and_leave_binding_unadvanced() {
     let (plan, mut host) = prepare_plan(graph, ExecutionRegistryIdentity::new(9), limits());
     let property = plan.property();
     host.stop_cancel = Some(HostStop::Cancelled(81));
+    assert_eq!(
+        ExecutionState::new(
+            property,
+            ExecutionBindingIdentity::new(43),
+            execution_stream(property),
+            execution_limits(1),
+            &mut host,
+        )
+        .err(),
+        Some(ExecutionError::Host(HostStop::Cancelled(81)))
+    );
+    assert_eq!(
+        host.reserved.load(Ordering::Relaxed),
+        plan.summary().atom_read_count * 8
+    );
     let mut state = ExecutionState::new(
         property,
         ExecutionBindingIdentity::new(44),
@@ -1064,6 +1181,7 @@ fn cancel_and_work_stops_preserve_payload_and_leave_binding_unadvanced() {
         &mut host,
     )
     .expect("state allocates");
+    host.stop_cancel = Some(HostStop::Cancelled(81));
     let input = AdvanceInput {
         cursor: 4,
         position: 4,

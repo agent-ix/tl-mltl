@@ -132,6 +132,8 @@ pub enum PreparationError {
     CountOverflow,
     /// A required allocation could not be reserved.
     AllocationFailure { requested_bytes: u64 },
+    /// The host returned less storage than the requested scratch requirement.
+    StorageReservationTooSmall { requested: u64, granted: u64 },
     /// The graph has no root row.
     EmptyGraph,
     /// Past history is unbounded and cannot fit a finite carry window.
@@ -218,10 +220,13 @@ impl StorageReservation {
         self.bytes
     }
 
-    fn shrink_to(&mut self, bytes: u64) {
-        let released = self.bytes - bytes;
+    fn shrink_to(&mut self, bytes: u64) -> bool {
+        let Some(released) = self.bytes.checked_sub(bytes) else {
+            return false;
+        };
         (self.release)(released);
         self.bytes = bytes;
+        true
     }
 }
 
@@ -272,6 +277,8 @@ impl<'a> PreparedPlan<'a> {
             ));
         }
         let nodes = graph.nodes();
+        host.charge_work(node_count)
+            .map_err(PlanPreparationError::Host)?;
         let operand_count = nodes.iter().try_fold(0_u64, |total, node| {
             total
                 .checked_add(operand_work(node.kind))
@@ -332,6 +339,14 @@ impl<'a> PreparedPlan<'a> {
         let mut reservation = host
             .reserve_storage(scratch_bytes)
             .map_err(PlanPreparationError::Host)?;
+        if reservation.bytes() < scratch_bytes {
+            return Err(PlanPreparationError::Invalid(
+                PreparationError::StorageReservationTooSmall {
+                    requested: scratch_bytes,
+                    granted: reservation.bytes(),
+                },
+            ));
+        }
         let mut reaches = Vec::new();
         if reaches.try_reserve_exact(nodes.len()).is_err() {
             return Err(PlanPreparationError::Invalid(
@@ -377,6 +392,8 @@ impl<'a> PreparedPlan<'a> {
                 *reachable_child = true;
             }
         }
+        host.charge_work(preparation_work)
+            .map_err(PlanPreparationError::Host)?;
         let mut read_order = Vec::new();
         if read_order
             .try_reserve_exact(graph.atom_slots().len())
@@ -511,6 +528,11 @@ impl<'a> PreparedPlan<'a> {
             }
             reaches.push(reach);
         }
+        let capability_work = node_count
+            .checked_mul(2)
+            .ok_or(PreparationError::CountOverflow)?;
+        host.charge_work(capability_work)
+            .map_err(PlanPreparationError::Host)?;
         let root_reach = reaches
             .get(root)
             .copied()
@@ -551,7 +573,14 @@ impl<'a> PreparedPlan<'a> {
         drop(reaches);
         drop(seen);
         drop(reachable);
-        reservation.shrink_to(order_bytes);
+        if !reservation.shrink_to(order_bytes) {
+            return Err(PlanPreparationError::Invalid(
+                PreparationError::StorageReservationTooSmall {
+                    requested: order_bytes,
+                    granted: reservation.bytes(),
+                },
+            ));
+        }
         Ok(Self {
             graph,
             registry,
@@ -775,6 +804,8 @@ pub enum ExecutionError<P> {
     ActivationMismatch,
     /// State size exceeds the caller's byte limit.
     StorageLimitTooSmall { bytes: u64, limit: u64 },
+    /// The host returned less storage than the state reservation requested.
+    StorageReservationTooSmall { requested: u64, granted: u64 },
     /// A size or usage counter overflowed.
     CountOverflow,
     /// An allocation failed after the host reservation succeeded.
@@ -848,6 +879,30 @@ pub struct ExecutionUsage {
     pub peak_result_bytes: u64,
     /// Peak member bytes reported by the caller.
     pub peak_member_bytes: u64,
+}
+
+/// Caller-reported non-position usage added to an execution snapshot.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct ExecutionUsageDelta {
+    /// Additional capture operations completed.
+    pub captures: u64,
+    /// Additional formula evaluation steps completed.
+    pub evaluation_steps: u64,
+    /// Additional visited states not counted by a position append.
+    pub visited_states: u64,
+    /// Bytes in the latest host request.
+    pub request_bytes: u64,
+    /// Bytes in the latest result.
+    pub result_bytes: u64,
+    /// Bytes in the latest member payload.
+    pub member_bytes: u64,
+}
+
+/// Failure to add host-reported usage without overflowing its counters.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum UsageError {
+    /// A cumulative usage counter overflowed.
+    CountOverflow,
 }
 
 /// State and ring storage for one binding or monitor.
@@ -935,9 +990,30 @@ impl<'plan, 'graph> ExecutionState<'plan, 'graph> {
                 limit: limits.max_storage_bytes,
             });
         }
+        host.poll_cancel().map_err(ExecutionError::Host)?;
+        let state_work = u64::try_from(capacity)
+            .ok()
+            .and_then(|positions| {
+                u64::try_from(cell_capacity)
+                    .ok()
+                    .and_then(|cells| positions.checked_add(cells))
+            })
+            .and_then(|work| {
+                u64::try_from(slot_count)
+                    .ok()
+                    .and_then(|slots| work.checked_add(slots))
+            })
+            .ok_or(ExecutionError::CountOverflow)?;
+        host.charge_work(state_work).map_err(ExecutionError::Host)?;
         let storage = host
             .reserve_storage(storage_bytes_u64)
             .map_err(ExecutionError::Host)?;
+        if storage.bytes() < storage_bytes_u64 {
+            return Err(ExecutionError::StorageReservationTooSmall {
+                requested: storage_bytes_u64,
+                granted: storage.bytes(),
+            });
+        }
         let mut positions = Vec::new();
         if positions.try_reserve_exact(capacity).is_err() {
             return Err(ExecutionError::AllocationFailure {
@@ -1003,6 +1079,32 @@ impl<'plan, 'graph> ExecutionState<'plan, 'graph> {
     /// Returns cumulative and peak usage.
     pub const fn usage(&self) -> ExecutionUsage {
         self.usage
+    }
+
+    /// Adds exact host-reported capture, evaluator, and payload usage.
+    pub fn record_usage(&mut self, delta: ExecutionUsageDelta) -> Result<(), UsageError> {
+        let captures = self
+            .usage
+            .captures
+            .checked_add(delta.captures)
+            .ok_or(UsageError::CountOverflow)?;
+        let evaluation_steps = self
+            .usage
+            .evaluation_steps
+            .checked_add(delta.evaluation_steps)
+            .ok_or(UsageError::CountOverflow)?;
+        let visited_states = self
+            .usage
+            .visited_states
+            .checked_add(delta.visited_states)
+            .ok_or(UsageError::CountOverflow)?;
+        self.usage.captures = captures;
+        self.usage.evaluation_steps = evaluation_steps;
+        self.usage.visited_states = visited_states;
+        self.usage.peak_request_bytes = self.usage.peak_request_bytes.max(delta.request_bytes);
+        self.usage.peak_result_bytes = self.usage.peak_result_bytes.max(delta.result_bytes);
+        self.usage.peak_member_bytes = self.usage.peak_member_bytes.max(delta.member_bytes);
+        Ok(())
     }
 
     /// Returns the count of retained positions, independent of total input length.
@@ -1087,32 +1189,13 @@ impl<'plan, 'graph> ExecutionState<'plan, 'graph> {
         #[cfg(not(feature = "infinite-trace"))]
         let closes_loop = false;
         #[cfg(feature = "infinite-trace")]
-        let loop_source_index = if closes_loop {
-            if property.plan.graph.profile() != DiscreteProfile::InfiniteTraceV1
-                || input.loop_start != Some(input.position)
-            {
-                return Err(ExecutionError::InvalidLoopClosure);
-            }
-            let source = (0..self.len)
-                .map(|offset| (self.start + offset) % self.positions.len())
-                .find(|index| {
-                    self.positions[*index].is_some_and(|row| row.position == input.position)
-                })
-                .ok_or(ExecutionError::InvalidLoopClosure)?;
-            if self.positions[source]
-                .is_none_or(|row| row.synthetic_false || row.active != input.active)
-            {
-                return Err(ExecutionError::InvalidLoopClosure);
-            }
-            Some(source)
-        } else {
-            if input.loop_start.is_some() {
-                return Err(ExecutionError::InvalidLoopClosure);
-            }
-            None
-        };
-        #[cfg(not(feature = "infinite-trace"))]
-        let loop_source_index: Option<usize> = None;
+        if (closes_loop
+            && (property.plan.graph.profile() != DiscreteProfile::InfiniteTraceV1
+                || input.loop_start != Some(input.position)))
+            || (!closes_loop && input.loop_start.is_some())
+        {
+            return Err(ExecutionError::InvalidLoopClosure);
+        }
         if !closes_loop
             && self
                 .last_position
@@ -1147,7 +1230,7 @@ impl<'plan, 'graph> ExecutionState<'plan, 'graph> {
         host.poll_cancel().map_err(ExecutionError::Host)?;
         let synthetic_false = !closes_loop
             && matches!(extent, DiscreteExtent::Closed { last } if input.position > self.stream.cutoff.map_or(last, |cutoff| cutoff.min(last)));
-        let charge = if synthetic_false || closes_loop {
+        let charge = if synthetic_false {
             1
         } else {
             u64::try_from(self.slot_count)
@@ -1185,6 +1268,25 @@ impl<'plan, 'graph> ExecutionState<'plan, 'graph> {
             .peak_history
             .max(u64::try_from(next_len).map_err(|_| ExecutionError::CountOverflow)?);
         host.charge_work(charge).map_err(ExecutionError::Host)?;
+        #[cfg(feature = "infinite-trace")]
+        let loop_source_index = if closes_loop {
+            let source = (0..self.len)
+                .map(|offset| (self.start + offset) % self.positions.len())
+                .find(|index| {
+                    self.positions[*index].is_some_and(|row| row.position == input.position)
+                })
+                .ok_or(ExecutionError::InvalidLoopClosure)?;
+            if self.positions[source]
+                .is_none_or(|row| row.synthetic_false || row.active != input.active)
+            {
+                return Err(ExecutionError::InvalidLoopClosure);
+            }
+            Some(source)
+        } else {
+            None
+        };
+        #[cfg(not(feature = "infinite-trace"))]
+        let loop_source_index: Option<usize> = None;
         if !closes_loop
             && matches!(extent, DiscreteExtent::Open { .. })
             && !host
