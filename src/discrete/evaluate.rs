@@ -810,6 +810,16 @@ fn evaluate_all_internal<H: ExecutionHost>(
             break;
         }
         if admitted_completions == 0 {
+            // The result header is still part of the returned batch even when
+            // fairness removes every completion. Keep its reservation alive
+            // exactly as for an ordinary result.
+            retained_support_bytes = retained_support_bytes
+                .checked_add(result_reservation.bytes())
+                .ok_or(DiscreteEvaluationError::CountOverflow)?;
+            output_reservations
+                .try_reserve(1)
+                .map_err(|_| DiscreteEvaluationError::Allocation)?;
+            output_reservations.push(result_reservation);
             let (_, anchor) = state_rows
                 .get(anchor_row.saturating_sub(prefix))
                 .copied()
@@ -2228,17 +2238,17 @@ fn evaluate_kind(
                 } else {
                     right_value.value
                 };
+                let resolved = guard_stable && (!guard || right_value.extension_stable);
+                all_candidates_resolved &= resolved;
                 if guard && witness {
                     output.value = !dual;
                     output.decisive = right_value.decisive;
-                    extension_witness |= guard_stable && right_value.extension_stable;
+                    extension_witness |= resolved;
                     merge(&mut output, right_value);
-                    if !dual {
+                    if !dual && resolved {
                         break;
                     }
                 } else {
-                    all_candidates_resolved &=
-                        guard_stable && (!guard || right_value.extension_stable);
                     extension_blocker |= !guard && guard_stable;
                 }
                 has_open_candidate |= matches!(rows[target].source, RowSource::Open { .. });

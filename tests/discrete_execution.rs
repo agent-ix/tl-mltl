@@ -5456,19 +5456,16 @@ fn ten_infinite_formulae_match_fixpoints_on_all_short_lassos() {
                             })
                             .collect();
                         for (position, outcomes) in expected.iter_mut().enumerate() {
-                            let oracle_position = if position < values.len() {
-                                position
-                            } else {
-                                prefix as usize
-                                    + (position - prefix as usize)
-                                        % (values.len() - prefix as usize)
-                            };
                             outcomes.insert(
                                 tl_oracle::fixpoint::decide_complete(
                                     oracle,
                                     &cells,
                                     prefix as usize,
-                                    oracle_position,
+                                    // The discrete API evaluates the closure
+                                    // row at its logical position. The oracle
+                                    // must see that visit, not fold it back to
+                                    // the canonical loop entry.
+                                    position,
                                     tl_oracle::Limits::default(),
                                 )
                                 .expect("independent fixpoint settles the completed lasso"),
@@ -5479,6 +5476,21 @@ fn ten_infinite_formulae_match_fixpoints_on_all_short_lassos() {
                         actual.completed.iter().zip(expected.iter()).enumerate()
                     {
                         assert!(result.active);
+                        let single = tl_mltl::evaluate_at(
+                            property,
+                            &state,
+                            u64::try_from(position).expect("short lasso anchor"),
+                            DistanceMode::Position,
+                            DiscreteEvaluationLimits {
+                                max_diagnostic_polls: 8,
+                                max_work: 100_000,
+                                max_completions: 64,
+                                max_scratch_bytes: 10_000_000,
+                            },
+                            &mut host,
+                        )
+                        .expect("single lasso anchor evaluates");
+                        assert_eq!(single.completed[0], *result);
                         assert_eq!(
                             result.possibilities,
                             match (outcomes.contains(&false), outcomes.contains(&true)) {
