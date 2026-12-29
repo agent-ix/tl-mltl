@@ -2361,18 +2361,29 @@ fn assert_residual_retention_refusals(
     )
     .unwrap();
     host.reserve_requests.clear();
-    for position in 0..2 {
-        drop(
-            short
-                .advance(transition_input(position), &mut host)
-                .unwrap()
-                .1,
-        );
-    }
+    drop(short.advance(transition_input(0), &mut host).unwrap().1);
     let needed_for_empty_undo = host.reserve_requests[0];
     let before = carry_data(short.execution());
     let reads = host.reads;
     let live_bytes = host.reserved.load(Ordering::Relaxed);
+    // Allow the displaced row and deny only the subsequent metadata lease.
+    host.reserve_requests.clear();
+    host.stop_reserve_at = Some((2, HostStop::Storage(43)));
+    assert!(matches!(
+        short.advance(transition_input(1), &mut host),
+        Err(ResidualError::Host(HostStop::Storage(43)))
+    ));
+    assert_eq!(
+        host.reserve_requests,
+        [size_of::<Option<AtomCell>>() as u64, needed_for_empty_undo]
+    );
+    assert_eq!(host.reads, reads);
+    assert_eq!(carry_data(short.execution()), before);
+    assert_eq!(host.reserved.load(Ordering::Relaxed), live_bytes);
+
+    drop(short.advance(transition_input(1), &mut host).unwrap().1);
+    let before = carry_data(short.execution());
+    let reads = host.reads;
     host.reserve_requests.clear();
     assert!(matches!(
         short.advance(transition_input(1), &mut host),
@@ -2402,22 +2413,6 @@ fn assert_residual_retention_refusals(
         short.advance(transition_input(2), &mut host),
         Err(ResidualError::EvidenceLimit)
     ));
-    assert_eq!(host.reads, reads);
-    assert_eq!(carry_data(short.execution()), before);
-    assert_eq!(host.reserved.load(Ordering::Relaxed), live_bytes);
-
-    // Position 3 lies outside the evidence window and overwrites the one row.
-    // Allow the displaced row and deny only the subsequent metadata lease.
-    host.reserve_requests.clear();
-    host.stop_reserve_at = Some((2, HostStop::Storage(43)));
-    assert!(matches!(
-        short.advance(transition_input(3), &mut host),
-        Err(ResidualError::Host(HostStop::Storage(43)))
-    ));
-    assert_eq!(
-        host.reserve_requests,
-        [size_of::<Option<AtomCell>>() as u64, needed_for_empty_undo]
-    );
     assert_eq!(host.reads, reads);
     assert_eq!(carry_data(short.execution()), before);
     assert_eq!(host.reserved.load(Ordering::Relaxed), live_bytes);
