@@ -2803,7 +2803,12 @@ fn invalid_interior_anchor_refuses_before_reading_any_atom() {
             &state,
             &[0, 99],
             DistanceMode::Position,
-            limits(),
+            DiscreteEvaluationLimits {
+                max_diagnostic_polls: 0,
+                max_work: 0,
+                max_completions: 8,
+                max_scratch_bytes: 1_000_000,
+            },
             &mut host,
         ),
         Err(tl_mltl::DiscreteEvaluationError::AnchorNotRetained {
