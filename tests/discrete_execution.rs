@@ -829,7 +829,7 @@ fn nested_unbounded_future_does_not_reach_a_vacuous_tail() {
 }
 
 #[cfg(feature = "infinite-trace")]
-// Trace: FR-044-AC-12, TC-201
+// Trace: FR-044-AC-5
 #[test]
 fn boolean_only_lasso_does_not_pay_for_unbounded_future_windows() {
     let mut nodes = Vec::new();
@@ -1148,6 +1148,7 @@ fn one_slot() -> [DiscreteAtomSlot; 1] {
     [DiscreteAtomSlot::new(AtomSlotIdentity::new(501))]
 }
 
+#[cfg(feature = "independent-checking")]
 fn lower_discrete_oracle_formula(
     formula: &tl_oracle::Formula,
     nodes: &mut Vec<DiscreteNode>,
@@ -2670,6 +2671,8 @@ fn open_boundary_is_not_committed_even_without_atom_slots() {
     assert_eq!(state.carried_len(), 0);
     assert_eq!(state.usage().positions, 0);
 }
+// Trace: FR-044-AC-5
+#[test]
 fn shared_missing_cell_completions_preserve_correlated_boolean_results() {
     let nodes = [
         DiscreteNode {
@@ -2746,6 +2749,69 @@ fn shared_missing_cell_completions_preserve_correlated_boolean_results() {
         Some(DiscreteEvaluationReason::MissingCell)
     );
     assert_eq!(outcome.completed[0].support.len(), 1);
+}
+
+// Trace: FR-044-AC-9
+#[test]
+fn invalid_interior_anchor_refuses_before_reading_any_atom() {
+    let nodes = [DiscreteNode {
+        occurrence_index: 0,
+        subformula: PreparedSubformulaIdentity::new(911),
+        kind: DiscreteNodeKind::Atom { slot: 0 },
+    }];
+    let slots = one_slot();
+    let graph = atom_graph(
+        "mltl.closed-trace/v1",
+        DiscreteExtent::Closed { last: 1 },
+        &nodes,
+        &slots,
+    );
+    let (plan, mut host) = prepare_plan(graph, ExecutionRegistryIdentity::new(91), limits());
+    host.cell = Some(AtomCell::Known(true));
+    let property = plan.property();
+    let mut state = ExecutionState::new(
+        property,
+        ExecutionBindingIdentity::new(91),
+        execution_stream(property),
+        execution_limits(2),
+        &mut host,
+    )
+    .expect("word state allocates");
+    for cursor in 0..=1 {
+        state
+            .advance(
+                property,
+                AdvanceInput {
+                    cursor,
+                    position: cursor,
+                    progressed: true,
+                    counted_edge: true,
+                    active: true,
+                    #[cfg(feature = "infinite-trace")]
+                    closes_loop: false,
+                    #[cfg(feature = "infinite-trace")]
+                    loop_start: None,
+                },
+                &mut host,
+            )
+            .expect("valid row advances");
+    }
+    let reads_before_refusal = host.reads;
+    assert_eq!(
+        tl_mltl::evaluate_all(
+            property,
+            &state,
+            &[0, 99],
+            DistanceMode::Position,
+            limits(),
+            &mut host,
+        ),
+        Err(tl_mltl::DiscreteEvaluationError::AnchorNotRetained {
+            index: 1,
+            cursor: 99,
+        })
+    );
+    assert_eq!(host.reads, reads_before_refusal);
 }
 
 #[cfg(feature = "infinite-trace")]

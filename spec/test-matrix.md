@@ -55,7 +55,7 @@ until tagged.
 | FR-027 | FR-027-AC-1 through FR-027-AC-3 | TC-086, TC-138 | ✅ implemented |
 | FR-028 | FR-028-AC-1 through FR-028-AC-3 | TC-087, TC-138, TC-139 | ✅ implemented |
 | FR-029 | FR-029-AC-2 (FR-029-AC-1 and FR-029-AC-3 withdrawn) | TC-089, TC-140 | ✅ implemented |
-| FR-044 | FR-044-AC-1 through FR-044-AC-12 | TC-189 through TC-201, TC-203 through TC-205 | 🚧 planned |
+| FR-044 | FR-044-AC-1 through FR-044-AC-11 | TC-189 through TC-200, TC-203 through TC-205 | 🚧 planned |
 
 FR-027 through FR-034 and TC-138 through TC-159 are detailed in
 [TM-004](infinite-trace-test-matrix.md), the accepted TL-13 provider matrix.
@@ -64,7 +64,7 @@ FR-027 through FR-034 and TC-138 through TC-159 are detailed in
 
 | Stakeholder Req | Trace to US/FR | Test/Validation | Status |
 |---|---|---|---|
-| StR-001 | FR-001, FR-005, FR-016, FR-044 | TC-001, TC-002, TC-015, TC-076, TC-189 through TC-201, TC-203 through TC-205 | 🚧 FR-044 planned |
+| StR-001 | FR-001, FR-005, FR-016, FR-044 | TC-001, TC-002, TC-015, TC-076, TC-189 through TC-200, TC-203 through TC-205 | 🚧 FR-044 planned |
 | StR-002 | FR-002, FR-003, FR-004, FR-017 | TC-006, TC-009, TC-011, TC-081 | ✅ covered |
 | StR-003 | FR-007 | TC-025 through TC-028, TC-031, TC-034 | ✅ covered |
 
@@ -143,7 +143,6 @@ FR-027 through FR-034 and TC-138 through TC-159 are detailed in
 | TC-198 | On a one-row self-loop with p=true, evaluate `O[2,2]p` at logical visits 0, 1, and 2 and assert false, false, true; retain distinct transient visit identities until the past value reaches its periodic recurrence | Property | P0 | FR-044-AC-5 | 🚧 planned |
 | TC-199 | Use zero-count edges with distinct positions tied at one counted distance; verify U and S guard ranges and earliest witness by traversal order, then verify R/T Boolean duals on the same vectors | Property | P0 | FR-044-AC-2 | 🚧 planned |
 | TC-200 | For FR-327-corresponding reads, record the complete required callback order against the FR-043 prepared atom order for an all-Boolean fast-shortcut case and a case where a later Undefined has FR-327 precedence; assert synthetic positions invoke no callback and no shortcut skips required reads | Unit | P0 | FR-044-AC-11 | 🚧 planned |
-| TC-201 | Bind each route-local diagnostic-poll, direct-work, completion and scratch limit at its exact bound and one over; verify its typed local stop and retained completed results without requiring matching charges or stop positions across routes | Property | P0 | FR-044-AC-12 | 🚧 planned |
 | TC-203 | Verify the ordered tie rule on distinct same-distance future and past positions with an earlier and later U/S witness and intervening false left guard; assert the first candidate's outcome and its R/T dual | Property | P0 | FR-044-AC-2 | 🚧 planned |
 | TC-204 | For origin-complete past, check primitive Y at origin equals FR-042's `Once[1,1]` including pre-origin false extension; compare Boolean nests and both positional and counted clocks | Property | P0 | FR-044-AC-2 | 🚧 planned |
 | TC-205 | On each lasso prefix/stem/loop shape, compare first loop visits with their settled periodic values for O/H/S/T; assert no loop-row deduplication erases a distinct transient before recurrence | Property | P0 | FR-044-AC-5 | 🚧 planned |
