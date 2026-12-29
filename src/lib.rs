@@ -32,6 +32,7 @@ pub mod ci_guard;
 pub mod clock;
 mod context;
 mod differential;
+pub mod discrete;
 pub mod future;
 pub mod fuzz_record;
 #[cfg(feature = "infinite-trace")]
@@ -54,6 +55,14 @@ pub use differential::{
     ContextualComparisonStatus, ContextualDifferentialReport, ContextualDifferentialSchemaVersion,
     ContextualExternalVerdict, ContextualExternalVerdictSchemaVersion, DifferentialReport,
     ExternalStatus, ExternalVerdict, ToolIdentity,
+};
+pub use discrete::{
+    AdvanceInput, AdvanceResult, AtomCell, AtomCellIdentity, AtomCellKey, CarriedPosition,
+    ExecutionBindingIdentity, ExecutionError, ExecutionHost, ExecutionLimits,
+    ExecutionRegistryIdentity, ExecutionState, ExecutionStream, ExecutionUsage,
+    ExecutionUsageDelta, HostStop, PlanPreparationError, PreparationError, PreparationLimits,
+    PreparedCapabilities, PreparedPlan, PreparedPlanSummary, PreparedProperty, PreparedPropertyKey,
+    StorageReservation, TemporalReach, UsageError, DISCRETE_EXECUTION_V1,
 };
 pub use future::{
     analyze_horizon, analyze_horizon_with_context, ContextualHorizonError, ContextualHorizonReport,
