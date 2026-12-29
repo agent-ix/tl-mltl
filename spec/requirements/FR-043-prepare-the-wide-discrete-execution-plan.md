@@ -203,6 +203,13 @@ adding an observation or invoking an atom read. Closing an already closed
 stream or an infinite profile SHALL return a typed refusal. Once explicitly
 closed, a stream SHALL refuse further appends unless that closure is undone.
 
+An opt-in [FR-044](FR-044-evaluate-discrete-words-at-anchors.md) continuation
+SHALL compose its bounded undo with that same live execution handle. The
+host SHALL keep the composed handle in the original transaction. Installing
+the continuation SHALL keep the original observation path and its debits.
+The current row carry does not serialize continuation facts or authorize
+reconstructing them from discarded rows.
+
 ## Acceptance Criteria
 
 | ID | Criteria | Verification |

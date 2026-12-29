@@ -12,6 +12,10 @@ use super::{
     PreparedProperty, StorageReservation, TemporalReach,
 };
 
+#[path = "evaluate/residual.rs"]
+mod residual;
+pub use residual::{ResidualError, ResidualExecution, ResidualLimits, ResidualUndo};
+
 /// Distance used by temporal intervals while traversing a word.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DistanceMode {
@@ -166,6 +170,80 @@ struct MemoValue {
     support: Vec<AtomCellKey>,
     reason: Option<DiscreteEvaluationReason>,
     decisive: Option<AtomCellKey>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct UnaryReduction {
+    existential: bool,
+    value: bool,
+    extension_witness: bool,
+    all_stable: bool,
+    has_open_candidate: bool,
+    reason: Option<DiscreteEvaluationReason>,
+    decisive: Option<AtomCellKey>,
+}
+
+impl UnaryReduction {
+    fn new(existential: bool) -> Self {
+        Self {
+            existential,
+            value: !existential,
+            extension_witness: false,
+            all_stable: true,
+            has_open_candidate: false,
+            reason: None,
+            decisive: None,
+        }
+    }
+
+    fn observe(
+        &mut self,
+        value: bool,
+        stable: bool,
+        reason: Option<DiscreteEvaluationReason>,
+        decisive: Option<AtomCellKey>,
+        open: bool,
+    ) {
+        if value == self.existential {
+            self.value = value;
+            self.decisive = self.decisive.or(decisive);
+            self.extension_witness |= stable;
+        }
+        self.all_stable &= stable;
+        self.has_open_candidate |= open;
+        self.reason = self.reason.or(reason);
+    }
+
+    fn extension_stable(self, past: bool, open: bool, unbounded: bool) -> bool {
+        if !past && open && (unbounded || self.has_open_candidate) {
+            self.extension_witness
+        } else {
+            self.all_stable
+        }
+    }
+}
+
+fn possibilities(can_be_false: bool, can_be_true: bool) -> DiscreteEvaluationPossibilities {
+    match (can_be_false, can_be_true) {
+        (true, false) => DiscreteEvaluationPossibilities::False,
+        (false, true) => DiscreteEvaluationPossibilities::True,
+        _ => DiscreteEvaluationPossibilities::Both,
+    }
+}
+
+fn evaluation_storage<H: ExecutionHost>(
+    host: &mut H,
+    bytes: u64,
+) -> Result<StorageReservation, DiscreteEvaluationStop<H::Payload>> {
+    let storage = host
+        .reserve_storage(bytes)
+        .map_err(DiscreteEvaluationStop::Host)?;
+    if storage.bytes() < bytes {
+        return Err(DiscreteEvaluationStop::Limit(
+            DiscreteEvaluationStopLimit::ScratchBytes,
+        ));
+    }
+    Ok(storage)
 }
 
 /// Evaluates one cursor by using the same one-anchor engine as [`evaluate_all`].
@@ -422,37 +500,24 @@ fn evaluate_all_internal<H: ExecutionHost>(
             )),
         });
     }
-    let table_entries = nodes
-        .len()
-        .checked_mul(rows.rows.len())
-        .and_then(|count| count.checked_mul(usize::try_from(completion_count).ok()?))
-        .ok_or(DiscreteEvaluationError::CountOverflow)?;
-    let table_bytes = table_entries
-        .checked_mul(size_of::<Option<MemoValue>>())
-        .and_then(|bytes| {
-            rows.rows
+    let table_bytes = completion_table_bytes(
+        nodes.len(),
+        rows.rows.len(),
+        completion_count,
+        unknowns.len(),
+    )
+    .and_then(|bytes| {
+        if distance == DistanceMode::Counted {
+            state_rows
                 .len()
-                .checked_mul(size_of::<EvaluationRow>())
-                .and_then(|row_bytes| bytes.checked_add(row_bytes))
-        })
-        .and_then(|bytes| {
-            unknowns
-                .len()
-                .checked_mul(size_of::<UnknownCell>())
-                .and_then(|unknown_bytes| bytes.checked_add(unknown_bytes))
-        })
-        .and_then(|bytes| {
-            if distance == DistanceMode::Counted {
-                state_rows
-                    .len()
-                    .checked_add(1)?
-                    .checked_mul(size_of::<u64>())
-                    .and_then(|prefix_bytes| bytes.checked_add(prefix_bytes))
-            } else {
-                Some(bytes)
-            }
-        })
-        .ok_or(DiscreteEvaluationError::CountOverflow)?;
+                .checked_add(1)?
+                .checked_mul(size_of::<u64>())
+                .and_then(|prefix_bytes| bytes.checked_add(prefix_bytes))
+        } else {
+            Some(bytes)
+        }
+    })
+    .ok_or(DiscreteEvaluationError::CountOverflow)?;
     let table_bytes_u64 =
         u64::try_from(table_bytes).map_err(|_| DiscreteEvaluationError::CountOverflow)?;
     if table_bytes_u64 > limits.max_scratch_bytes {
@@ -465,26 +530,15 @@ fn evaluate_all_internal<H: ExecutionHost>(
             )),
         });
     }
-    let reservation = match host.reserve_storage(table_bytes_u64) {
-        Ok(reservation) if reservation.bytes() >= table_bytes_u64 => reservation,
-        Ok(_) => {
-            return Ok(DiscreteEvaluationBatch {
-                completed,
-                stopped_at: Some((
-                    0,
-                    cursors[0],
-                    DiscreteEvaluationStop::Limit(DiscreteEvaluationStopLimit::ScratchBytes),
-                )),
-            });
-        }
+    let _reservation = match evaluation_storage(host, table_bytes_u64) {
+        Ok(reservation) => reservation,
         Err(stop) => {
             return Ok(DiscreteEvaluationBatch {
                 completed,
-                stopped_at: Some((0, cursors[0], DiscreteEvaluationStop::Host(stop))),
+                stopped_at: Some((0, cursors[0], stop)),
             });
         }
     };
-    let _reservation = reservation;
     let counted_prefix = if distance == DistanceMode::Counted {
         let mut prefix = Vec::new();
         prefix
@@ -558,22 +612,10 @@ fn evaluate_all_internal<H: ExecutionHost>(
             ));
             break;
         }
-        let result_reservation = match host.reserve_storage(result_bytes) {
-            Ok(reservation) if reservation.bytes() >= result_bytes => reservation,
-            Ok(_) => {
-                stop = Some((
-                    anchor_index,
-                    cursor,
-                    DiscreteEvaluationStop::Limit(DiscreteEvaluationStopLimit::ScratchBytes),
-                ));
-                break;
-            }
-            Err(host_stop) => {
-                stop = Some((
-                    anchor_index,
-                    cursor,
-                    DiscreteEvaluationStop::Host(host_stop),
-                ));
+        let result_reservation = match evaluation_storage(host, result_bytes) {
+            Ok(reservation) => reservation,
+            Err(reservation_stop) => {
+                stop = Some((anchor_index, cursor, reservation_stop));
                 break;
             }
         };
@@ -872,22 +914,10 @@ fn evaluate_all_internal<H: ExecutionHost>(
             ));
             break;
         }
-        let support_reservation = match host.reserve_storage(support_bytes_u64) {
-            Ok(reservation) if reservation.bytes() >= support_bytes_u64 => reservation,
-            Ok(_) => {
-                stop = Some((
-                    anchor_index,
-                    cursor,
-                    DiscreteEvaluationStop::Limit(DiscreteEvaluationStopLimit::ScratchBytes),
-                ));
-                break;
-            }
-            Err(host_stop) => {
-                stop = Some((
-                    anchor_index,
-                    cursor,
-                    DiscreteEvaluationStop::Host(host_stop),
-                ));
+        let support_reservation = match evaluation_storage(host, support_bytes_u64) {
+            Ok(reservation) => reservation,
+            Err(reservation_stop) => {
+                stop = Some((anchor_index, cursor, reservation_stop));
                 break;
             }
         };
@@ -920,11 +950,7 @@ fn evaluate_all_internal<H: ExecutionHost>(
             .ok_or(DiscreteEvaluationError::CountOverflow)?;
         output_reservations.push(result_reservation);
         output_reservations.push(support_reservation);
-        let possibilities = match (can_be_false, can_be_true) {
-            (true, false) => DiscreteEvaluationPossibilities::False,
-            (false, true) => DiscreteEvaluationPossibilities::True,
-            _ => DiscreteEvaluationPossibilities::Both,
-        };
+        let possibilities = possibilities(can_be_false, can_be_true);
         let unresolved_open_future = open_unbounded_future && !extension_stable && has_open_support;
         let possibilities = if unresolved_open_future {
             DiscreteEvaluationPossibilities::Both
@@ -1552,16 +1578,7 @@ fn evaluation_rows(
     } else {
         None
     };
-    let estimated = row_count
-        .checked_mul(size_of::<EvaluationRow>())
-        .and_then(|bytes| {
-            bytes.checked_add(
-                state_len
-                    .checked_mul(state.slot_count)?
-                    .checked_mul(size_of::<Option<AtomCell>>())?,
-            )
-        })
-        .and_then(|bytes| u64::try_from(bytes).ok())
+    let estimated = materialized_row_bytes(row_count, state_len, state.slot_count)
         .ok_or(DiscreteEvaluationError::CountOverflow)?;
     if estimated > max_scratch_bytes {
         return Err(DiscreteEvaluationError::CountOverflow);
@@ -1654,10 +1671,47 @@ fn completion_count(unknowns: usize) -> Option<u64> {
     1_u64.checked_shl(u32::try_from(unknowns).ok()?)
 }
 
+fn completion_table_bytes(
+    nodes: usize,
+    rows: usize,
+    completions: u64,
+    unknowns: usize,
+) -> Option<usize> {
+    let entries = nodes
+        .checked_mul(rows)?
+        .checked_mul(usize::try_from(completions).ok()?)?;
+    entries
+        .checked_mul(size_of::<Option<MemoValue>>())?
+        .checked_add(rows.checked_mul(size_of::<EvaluationRow>())?)?
+        .checked_add(unknowns.checked_mul(size_of::<UnknownCell>())?)
+}
+
+fn materialized_row_bytes(rows: usize, states: usize, slots: usize) -> Option<u64> {
+    let cells = states
+        .checked_mul(slots)?
+        .checked_mul(size_of::<Option<AtomCell>>())?;
+    let bytes = rows
+        .checked_mul(size_of::<EvaluationRow>())?
+        .checked_add(cells)?;
+    u64::try_from(bytes).ok()
+}
+
 enum EvalStop<P> {
     Host(HostStop<P>),
     Work,
     Allocation,
+}
+
+fn charge_visit<H: ExecutionHost>(
+    host: &mut H,
+    work: &mut u64,
+    max_work: u64,
+) -> Result<(), EvalStop<H::Payload>> {
+    *work = work.checked_add(1).ok_or(EvalStop::Work)?;
+    if *work > max_work {
+        return Err(EvalStop::Work);
+    }
+    host.charge_work(1).map_err(EvalStop::Host)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1691,11 +1745,7 @@ fn evaluate_node<H: ExecutionHost>(
             .checked_mul(row_count)
             .and_then(|base| base.checked_add(row_index))
             .ok_or(EvalStop::Allocation)?;
-        *work = work.checked_add(1).ok_or(EvalStop::Work)?;
-        if *work > max_work {
-            return Err(EvalStop::Work);
-        }
-        host.charge_work(1).map_err(EvalStop::Host)?;
+        charge_visit(host, work, max_work)?;
         if memo.get(key).is_some_and(Option::is_some) {
             continue;
         }
@@ -2150,32 +2200,23 @@ fn evaluate_kind(
                 open_limit,
                 distance,
             )?;
-            output.value = !existential;
-            let mut extension_witness = false;
-            let mut all_stable = true;
-            let mut has_open_candidate = false;
+            let mut reduction = UnaryReduction::new(existential);
             for candidate in candidates {
                 let child = value(operand, candidate)?;
-                output.value = if existential {
-                    output.value || child.value
-                } else {
-                    output.value && child.value
-                };
-                if (existential && child.value) || (!existential && !child.value) {
-                    output.decisive = output.decisive.or(child.decisive);
-                    extension_witness |= child.extension_stable;
-                }
-                all_stable &= child.extension_stable;
-                has_open_candidate |= matches!(rows[candidate].source, RowSource::Open { .. });
-                merge(&mut output, child);
+                reduction.observe(
+                    child.value,
+                    child.extension_stable,
+                    child.reason,
+                    child.decisive,
+                    matches!(rows[candidate].source, RowSource::Open { .. }),
+                );
+                output.support.extend_from_slice(&child.support);
             }
-            output.extension_stable = if past {
-                all_stable
-            } else if open_limit.is_some() && (interval.end.is_none() || has_open_candidate) {
-                extension_witness
-            } else {
-                all_stable
-            };
+            output.value = reduction.value;
+            output.decisive = reduction.decisive;
+            output.reason = reduction.reason;
+            output.extension_stable =
+                reduction.extension_stable(past, open_limit.is_some(), interval.end.is_none());
         }
         DiscreteNodeKind::Until {
             interval,

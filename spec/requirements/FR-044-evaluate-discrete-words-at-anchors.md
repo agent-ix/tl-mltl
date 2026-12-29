@@ -246,6 +246,44 @@ attribution; it is never coerced to false or to a conclusive result.
   atom decoding and result materialization. This requirement defines no
   universal speedup or limit beyond caller-supplied budgets.
 
+### Bounded residual evaluation
+
+The caller SHALL own the activation token, observe the admitted inputs in
+order, and supply any explicit closure. TL SHALL own the logical
+continuation and semantic reductions. A residual SHALL share the
+ordered candidate reduction with retained-anchor evaluation. It SHALL
+preserve the original anchor and evidence keys, reason selection,
+completion allowance, and the order of logical evaluation limits and
+work and cancellation checks. It SHALL do so without re-reading discarded
+observations or rebuilding the word. Keep live row retention, retained
+evidence, result materialization, and undo storage separately bounded by
+the caller.
+
+The first execution class is one origin activation of position-counted
+`Future[lo,hi]` applied directly to an atom, where `hi` is finite, on an
+originally open finite-profile binding. Its reversible appends SHALL consume
+the original binding input path. Retain only the candidate evidence keys,
+the first known true candidate, the first unknown reason, the count of
+distinct unknown cells in the word, and anchor metadata. For this shape,
+completion zero makes every unknown false. The all-true completion
+supplies the opposite truth extreme; these extremes SHALL use the same
+existential candidate reducer and SHALL NOT remove the debit or limit
+check for the full common completion domain. End extension SHALL use
+semantic false and SHALL NOT fabricate observations or evidence.
+
+Close evaluates the complete finite binding using the retained
+continuation, even if its origin row is no longer stored. The logical
+evaluation limits SHALL check the same materialization, completion,
+work, cancellation, and support boundaries as FR-044 for this one
+closed anchor. Physical continuation and undo reservations account for
+the data actually held, without reserving or building the displaced
+dense memo table. A refused evaluation SHALL reverse the staged close.
+Accepted operations SHALL return a handle to the caller's existing
+transaction; reversing it SHALL restore the earlier cursor, usage and
+continuation without a host read. This class does not change eligibility
+of the ordinary retained-anchor evaluator or qualify a general
+residual checkpoint codec.
+
 ## Acceptance Criteria
 
 | ID | Criteria | Verification |
@@ -262,6 +300,7 @@ attribution; it is never coerced to false or to a conclusive result.
 | FR-044-AC-10 | Preparation and multi-anchor evaluation reuse caller-owned plan and equivalence identities, charge structural comparison/read/evaluation/materialization at canonical semantic checkpoints, and compare TL with current FSL on the same supported semantics and outputs, including cold preparation. Diagnostic polls, direct evaluation work, completion enumeration, and any FSL FR-523 named usage are reported in their own units; explored model-state and reached automaton-state counts remain with their owner. Measurements report cold/warm scaling across every named dimension without per-anchor full-formula rescans or repeated observation decoding; each reported regression has a phase cause and disposition before promotion. | performance-benchmarking |
 | FR-044-AC-11 | FR-327-corresponding finite evaluation executes every required atom callback at each observed position in FR-043 prepared clause order until the FR-327 stop rule, even if all results are ordinary Booleans and a Boolean shortcut already decides the formula. Undefined/refused precedence is preserved, no shortcut skips a required potentially decisive non-value read, and synthetic pre-origin/post-end positions invoke no callback. | unit-testing |
 | FR-044-AC-12 | Evaluate the same originally open one-row state before closure, after an explicit close at that row, and after undoing the close. A formula requiring a true next-position atom remains pending in both open cases and is false in the closed case. Evaluation of the closed state preserves the original property and performs no observation read. | unit-testing |
+| FR-044-AC-13 | For origin-activated positional `Future[1,2] p` on an admitted finite-profile word, close a one-row residual and a sufficiently retained original evaluator after the same inputs. The residual preserves the evicted anchor, ordered support, first reason and decisive key, without an observation callback during close. Completion and support work limits one short reproduce the original first stop. One-short evidence/undo storage refuses before an append commits. Undo and retry reproduce the same carry and result. | unit-testing |
 
 ## Dependencies
 
