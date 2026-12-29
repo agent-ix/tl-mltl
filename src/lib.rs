@@ -57,15 +57,15 @@ pub use differential::{
     ExternalStatus, ExternalVerdict, ToolIdentity,
 };
 pub use discrete::{
-    evaluate_all, evaluate_at, AdvanceInput, AdvanceResult, AtomCell, AtomCellIdentity,
-    AtomCellKey, CarriedPosition, DiscreteEvaluation, DiscreteEvaluationBatch,
-    DiscreteEvaluationError, DiscreteEvaluationLimits, DiscreteEvaluationPossibilities,
-    DiscreteEvaluationReason, DiscreteEvaluationStop, DiscreteEvaluationStopLimit, DistanceMode,
-    ExecutionBindingIdentity, ExecutionError, ExecutionHost, ExecutionLimits,
-    ExecutionRegistryIdentity, ExecutionState, ExecutionStream, ExecutionUsage,
-    ExecutionUsageDelta, HostStop, PlanPreparationError, PreparationError, PreparationLimits,
-    PreparedCapabilities, PreparedPlan, PreparedPlanSummary, PreparedProperty, PreparedPropertyKey,
-    StorageReservation, TemporalReach, UsageError, DISCRETE_EXECUTION_V1,
+    evaluate_all, evaluate_all_with_fairness, evaluate_at, evaluate_at_with_fairness, AdvanceInput,
+    AdvanceResult, AtomCell, AtomCellIdentity, AtomCellKey, CarriedPosition, DiscreteEvaluation,
+    DiscreteEvaluationBatch, DiscreteEvaluationError, DiscreteEvaluationLimits,
+    DiscreteEvaluationPossibilities, DiscreteEvaluationReason, DiscreteEvaluationStop,
+    DiscreteEvaluationStopLimit, DistanceMode, ExecutionBindingIdentity, ExecutionError,
+    ExecutionHost, ExecutionLimits, ExecutionRegistryIdentity, ExecutionState, ExecutionStream,
+    ExecutionUsage, ExecutionUsageDelta, HostStop, PlanPreparationError, PreparationError,
+    PreparationLimits, PreparedCapabilities, PreparedPlan, PreparedPlanSummary, PreparedProperty,
+    PreparedPropertyKey, StorageReservation, TemporalReach, UsageError, DISCRETE_EXECUTION_V1,
 };
 pub use future::{
     analyze_horizon, analyze_horizon_with_context, ContextualHorizonError, ContextualHorizonReport,

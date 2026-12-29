@@ -30,6 +30,8 @@ pub enum DiscreteEvaluationPossibilities {
     True,
     /// Admitted completions disagree, or an open continuation is unresolved.
     Both,
+    /// The admitted lasso has no completion satisfying all fairness premises.
+    NoFairCompletion,
 }
 
 /// Why an otherwise valid result remains incomplete.
@@ -41,6 +43,8 @@ pub enum DiscreteEvaluationReason {
     ConflictingCell,
     /// The selected open word has an unavailable future continuation.
     OpenBoundary,
+    /// No common completion satisfies every fairness premise on the loop.
+    NoFairCompletion,
 }
 
 /// Route-owned evaluator limits, separate from model and automaton budgets.
@@ -119,6 +123,10 @@ pub enum DiscreteEvaluationError {
     PropertyMismatch,
     /// The first anchor that is not retained by this execution state.
     AnchorNotRetained { index: usize, cursor: u64 },
+    /// A supplied fairness root is outside the prepared graph.
+    FairnessRootNotPrepared { root: u64 },
+    /// Fairness premises require an admitted lasso.
+    FairnessRequiresLasso,
     /// A closed finite word has not reached its declared end yet.
     ClosedWordIncomplete,
     /// The admitted profile needs unbounded past carry unavailable here.
@@ -168,6 +176,28 @@ pub fn evaluate_at<H: ExecutionHost>(
     evaluate_all(property, state, &[cursor], distance, limits, host)
 }
 
+/// Evaluates one cursor while restricting completions to those satisfying
+/// every fairness premise at some position on the admitted loop.
+pub fn evaluate_at_with_fairness<H: ExecutionHost>(
+    property: PreparedProperty<'_, '_>,
+    state: &ExecutionState<'_, '_>,
+    cursor: u64,
+    fairness_roots: &[u64],
+    distance: DistanceMode,
+    limits: DiscreteEvaluationLimits,
+    host: &mut H,
+) -> Result<DiscreteEvaluationBatch<H::Payload>, DiscreteEvaluationError> {
+    evaluate_all_internal(
+        property,
+        state,
+        &[cursor],
+        fairness_roots,
+        distance,
+        limits,
+        host,
+    )
+}
+
 /// Evaluates anchors in order, sharing completion memo state and one allowance.
 pub fn evaluate_all<H: ExecutionHost>(
     property: PreparedProperty<'_, '_>,
@@ -177,13 +207,36 @@ pub fn evaluate_all<H: ExecutionHost>(
     limits: DiscreteEvaluationLimits,
     host: &mut H,
 ) -> Result<DiscreteEvaluationBatch<H::Payload>, DiscreteEvaluationError> {
-    evaluate_all_internal(property, state, cursors, distance, limits, host)
+    evaluate_all_internal(property, state, cursors, &[], distance, limits, host)
+}
+
+/// Evaluates anchors in order, applying the same lasso fairness premises to
+/// every common completion at every anchor.
+pub fn evaluate_all_with_fairness<H: ExecutionHost>(
+    property: PreparedProperty<'_, '_>,
+    state: &ExecutionState<'_, '_>,
+    cursors: &[u64],
+    fairness_roots: &[u64],
+    distance: DistanceMode,
+    limits: DiscreteEvaluationLimits,
+    host: &mut H,
+) -> Result<DiscreteEvaluationBatch<H::Payload>, DiscreteEvaluationError> {
+    evaluate_all_internal(
+        property,
+        state,
+        cursors,
+        fairness_roots,
+        distance,
+        limits,
+        host,
+    )
 }
 
 fn evaluate_all_internal<H: ExecutionHost>(
     property: PreparedProperty<'_, '_>,
     state: &ExecutionState<'_, '_>,
     cursors: &[u64],
+    fairness_roots: &[u64],
     distance: DistanceMode,
     limits: DiscreteEvaluationLimits,
     host: &mut H,
@@ -218,6 +271,14 @@ fn evaluate_all_internal<H: ExecutionHost>(
         distance,
         limits.max_scratch_bytes,
     )?;
+    for root in fairness_roots {
+        if usize::try_from(*root).map_or(true, |index| index >= property.plan.graph.nodes().len()) {
+            return Err(DiscreteEvaluationError::FairnessRootNotPrepared { root: *root });
+        }
+    }
+    if !fairness_roots.is_empty() && rows.cycle.is_none() {
+        return Err(DiscreteEvaluationError::FairnessRequiresLasso);
+    }
     let prefix =
         usize::try_from(rows.prepend).map_err(|_| DiscreteEvaluationError::CountOverflow)?;
     for anchor in &mut anchors {
@@ -411,11 +472,25 @@ fn evaluate_all_internal<H: ExecutionHost>(
             )
             .unwrap_or(u64::MAX),
         };
-        let history_missing = state_rows
-            .first()
-            .is_some_and(|(_, first)| first.position > state.stream.origin)
+        let has_past_operator = nodes.iter().any(|node| {
+            matches!(
+                node.kind,
+                DiscreteNodeKind::Once { .. }
+                    | DiscreteNodeKind::Historically { .. }
+                    | DiscreteNodeKind::StrongPrevious { .. }
+                    | DiscreteNodeKind::Since { .. }
+                    | DiscreteNodeKind::Triggered { .. }
+            )
+        });
+        let history_missing = has_past_operator
+            && state_rows
+                .first()
+                .is_some_and(|(_, first)| first.position > state.stream.origin)
             && match property.plan.summary.past_reach {
-                TemporalReach::Finite(required) => available_past < required,
+                // Keep one extra counted position before the requested reach:
+                // an evicted row can tie the oldest retained row when uncounted
+                // edges precede it, and traversal order distinguishes those rows.
+                TemporalReach::Finite(required) => available_past <= required,
                 TemporalReach::Unbounded => true,
             };
         if history_missing {
@@ -456,12 +531,92 @@ fn evaluate_all_internal<H: ExecutionHost>(
         completion_work = next_completion_work;
         let mut can_be_false = false;
         let mut can_be_true = false;
+        let mut admitted_completions = 0_u64;
         let mut support = BTreeSet::new();
         let mut reason = None;
         let mut decisive = None;
         for (completion, memo) in memos.iter_mut().enumerate() {
+            if let Some(cycle) = rows.cycle {
+                let mut fair = true;
+                for root in fairness_roots {
+                    let mut premise_holds = false;
+                    for offset in 0..cycle.length {
+                        let at = cycle
+                            .start
+                            .checked_add(offset)
+                            .ok_or(DiscreteEvaluationError::CountOverflow)?;
+                        match evaluate_node(
+                            property,
+                            *root,
+                            state,
+                            &rows.rows,
+                            rows.cycle,
+                            rows.open_limit,
+                            at,
+                            distance,
+                            completion as u64,
+                            &unknown_indices,
+                            &unknowns,
+                            memo,
+                            &mut work,
+                            limits.max_work,
+                            host,
+                        ) {
+                            Ok(value) => premise_holds |= value.value,
+                            Err(EvalStop::Host(host_stop)) => {
+                                stop = Some((
+                                    anchor_index,
+                                    cursor,
+                                    DiscreteEvaluationStop::Host(host_stop),
+                                ));
+                                break;
+                            }
+                            Err(EvalStop::Work) => {
+                                stop = Some((
+                                    anchor_index,
+                                    cursor,
+                                    DiscreteEvaluationStop::Limit(
+                                        DiscreteEvaluationStopLimit::Work,
+                                    ),
+                                ));
+                                break;
+                            }
+                            Err(EvalStop::Allocation) => {
+                                stop = Some((
+                                    anchor_index,
+                                    cursor,
+                                    DiscreteEvaluationStop::Limit(
+                                        DiscreteEvaluationStopLimit::Allocation,
+                                    ),
+                                ));
+                                break;
+                            }
+                        }
+                        if premise_holds || stop.is_some() {
+                            break;
+                        }
+                    }
+                    if stop.is_some() {
+                        break;
+                    }
+                    fair &= premise_holds;
+                    if !fair {
+                        break;
+                    }
+                }
+                if stop.is_some() {
+                    break;
+                }
+                if !fair {
+                    continue;
+                }
+            }
+            admitted_completions = admitted_completions
+                .checked_add(1)
+                .ok_or(DiscreteEvaluationError::CountOverflow)?;
             match evaluate_node(
                 property,
+                property.root(),
                 state,
                 &rows.rows,
                 rows.cycle,
@@ -511,6 +666,23 @@ fn evaluate_all_internal<H: ExecutionHost>(
         }
         if stop.is_some() {
             break;
+        }
+        if admitted_completions == 0 {
+            let (_, anchor) = state_rows
+                .get(anchor_row.saturating_sub(prefix))
+                .copied()
+                .ok_or(DiscreteEvaluationError::CountOverflow)?;
+            completed.push(DiscreteEvaluation {
+                cursor,
+                position: anchor.position,
+                active: anchor.active,
+                possibilities: DiscreteEvaluationPossibilities::NoFairCompletion,
+                reason: Some(DiscreteEvaluationReason::NoFairCompletion),
+                support: Vec::new(),
+                decisive_atom: None,
+                decisive_position: None,
+            });
+            continue;
         }
         let (_, anchor) = state_rows
             .get(anchor_row.saturating_sub(prefix))
@@ -571,6 +743,15 @@ fn evaluate_all_internal<H: ExecutionHost>(
                 break;
             }
         };
+        let mut support_keys = Vec::new();
+        if support_keys.try_reserve_exact(support.len()).is_err() {
+            stop = Some((
+                anchor_index,
+                cursor,
+                DiscreteEvaluationStop::Limit(DiscreteEvaluationStopLimit::Allocation),
+            ));
+            break;
+        }
         if let Err(host_stop) = host.charge_work(support_units) {
             stop = Some((
                 anchor_index,
@@ -580,10 +761,6 @@ fn evaluate_all_internal<H: ExecutionHost>(
             break;
         }
         work = next_work;
-        let mut support_keys = Vec::new();
-        support_keys
-            .try_reserve_exact(support.len())
-            .map_err(|_| DiscreteEvaluationError::Allocation)?;
         support_keys.extend(support);
         output_reservations.push(output_reservation);
         let possibilities = match (can_be_false, can_be_true) {
@@ -697,6 +874,7 @@ fn minimum_future_offset(
     required_temporal_offset(property, true)
 }
 
+#[cfg(feature = "infinite-trace")]
 fn maximum_past_offset(property: PreparedProperty<'_, '_>) -> Result<u64, DiscreteEvaluationError> {
     required_temporal_offset(property, false)
 }
@@ -909,7 +1087,14 @@ fn evaluation_rows(
             .count();
         let past_rows = match distance {
             DistanceMode::Position => past_margin,
-            DistanceMode::Counted if counted_progress == 0 => 0,
+            DistanceMode::Counted if counted_progress == 0 => loop_length
+                .checked_mul(
+                    u64::try_from(property.plan.graph.nodes().len())
+                        .map_err(|_| DiscreteEvaluationError::CountOverflow)?
+                        .checked_add(1)
+                        .ok_or(DiscreteEvaluationError::CountOverflow)?,
+                )
+                .ok_or(DiscreteEvaluationError::CountOverflow)?,
             DistanceMode::Counted => {
                 let counted_progress = u64::try_from(counted_progress)
                     .map_err(|_| DiscreteEvaluationError::CountOverflow)?;
@@ -1085,6 +1270,7 @@ enum EvalStop<P> {
 #[allow(clippy::too_many_arguments)]
 fn evaluate_node<H: ExecutionHost>(
     property: PreparedProperty<'_, '_>,
+    root: u64,
     state: &ExecutionState<'_, '_>,
     rows: &[EvaluationRow],
     cycle: Option<CycleRange>,
@@ -1101,7 +1287,7 @@ fn evaluate_node<H: ExecutionHost>(
 ) -> Result<MemoValue, EvalStop<H::Payload>> {
     let node_count = property.plan.graph.nodes().len();
     let row_count = rows.len();
-    let root = usize::try_from(property.root()).map_err(|_| EvalStop::Allocation)?;
+    let root = usize::try_from(root).map_err(|_| EvalStop::Allocation)?;
     let mut stack = Vec::new();
     stack
         .try_reserve_exact(1)

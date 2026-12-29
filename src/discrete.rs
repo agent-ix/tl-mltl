@@ -1416,7 +1416,8 @@ pub struct AdvanceInput {
 #[path = "discrete/evaluate.rs"]
 mod evaluate;
 pub use evaluate::{
-    evaluate_all, evaluate_at, DiscreteEvaluation, DiscreteEvaluationBatch,
-    DiscreteEvaluationError, DiscreteEvaluationLimits, DiscreteEvaluationPossibilities,
-    DiscreteEvaluationReason, DiscreteEvaluationStop, DiscreteEvaluationStopLimit, DistanceMode,
+    evaluate_all, evaluate_all_with_fairness, evaluate_at, evaluate_at_with_fairness,
+    DiscreteEvaluation, DiscreteEvaluationBatch, DiscreteEvaluationError, DiscreteEvaluationLimits,
+    DiscreteEvaluationPossibilities, DiscreteEvaluationReason, DiscreteEvaluationStop,
+    DiscreteEvaluationStopLimit, DistanceMode,
 };
