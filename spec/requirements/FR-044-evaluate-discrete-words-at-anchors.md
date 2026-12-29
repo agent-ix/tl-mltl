@@ -107,11 +107,13 @@ attribution; it is never coerced to false or to a conclusive result.
   exact anchor and SHALL prevent evaluation or commitment of every later
   anchor. Completed results before the stop are retained as an exact caller-
   order prefix alongside the stop. Cancellation polling has its own allowance;
-  an exhausted poll allowance stops before the next poll. Model-work,
-  automaton-transition, completion-enumeration, and FR-523 named work charges
-  are recorded against their own configured limits, never merged into a
-  generic scalar or exchanged for diagnostic poll allowance. A stop does not
-  erase the completed prefix or charge the denied operation.
+  an exhausted poll allowance stops before the next poll. Direct
+  word-evaluation work and completion-enumeration charges use their own
+  route-owned limits; any FSL FR-523 usage retains its named counters. These
+  quantities are not merged into one scalar or exchanged for diagnostic poll
+  allowance. Explored model-state and reached automaton-state budgets remain
+  with their model-checking owner. A stop does not erase the completed prefix
+  or charge the denied operation.
 - The origin activation is at the binding's authoritative origin. The each
   activation is the ordered set supplied by the host for that binding. A silent
   fixed-sample position is a position but is not an activation. Event progress
