@@ -142,7 +142,7 @@
       "id": "sweep-small-scope-fast",
       "technique": "exhaustive-sweep",
       "kind": "sweep",
-      "command": ["cargo", "test", "--test", "finite_oracle"],
+      "command": ["cargo", "test", "--test", "finite_oracle", "--features", "independent-checking"],
       "tools": ["cargo"],
       "determinism": "exact",
       "evidence": {"env": "TL_MLTL_EVIDENCE_DIR", "volatileKeys": ["runtimeMs"]},

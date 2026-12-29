@@ -136,7 +136,7 @@ test-independent-checking:
 # JSON lands in $$TL_MLTL_EVIDENCE_DIR (default target/tmp/small-scope-evidence).
 .PHONY: sweep-full
 sweep-full:
-	$(CARGO) test --release --test finite_oracle -- --ignored --nocapture
+	$(CARGO) test --release --test finite_oracle --features independent-checking -- --ignored --nocapture
 
 .PHONY: conformance
 conformance:
