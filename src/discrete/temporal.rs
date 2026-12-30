@@ -1998,7 +1998,7 @@ fn branch_for_future_residual(
         branches
             .try_reserve_exact(1)
             .map_err(|_| TemporalError::Allocation)?;
-        branches.push((branch, Box::new(residual)));
+        branches.push((branch, residual));
         return Ok(branches);
     }
     branches
