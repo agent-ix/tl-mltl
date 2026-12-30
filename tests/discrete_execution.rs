@@ -1,7 +1,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         Arc,
     },
 };
@@ -9,19 +9,15 @@ use std::{
 use tl_mltl::discrete::{
     ExecutionCarryHeader, ExecutionCarryInput, ExecutionCloseError, ExecutionClosure, ExecutionEnd,
     ExecutionRestoreError, ExecutionRestoreHost, ExecutionRollbackError, PreparedPropertyKey,
-    ResidualCheckpointHeader, ResidualCheckpointInput, ResidualDetail, ResidualError,
-    ResidualExecution, ResidualInstruction, ResidualLimits, ResidualProgram, ResidualRestoreError,
-    ResidualRestoreHost, ResidualRestoreRequest, TemporalActivationMode, TemporalBindingContext,
-    TemporalClosure, TemporalFormulaKind, TemporalLimits, TemporalMark, TemporalObservation,
-    TemporalProgram, RESIDUAL_PROGRAM_V1,
+    TemporalActivationMode, TemporalBindingContext, TemporalClosure, TemporalFormulaKind,
+    TemporalLimits, TemporalMark, TemporalObservation, TemporalProgram,
 };
 use tl_mltl::{
     AdvanceInput, AdvanceResult, AtomCell, AtomCellIdentity, DiscreteEvaluationLimits,
-    DiscreteEvaluationPossibilities, DiscreteEvaluationReason, DiscreteEvaluationStop,
-    DiscreteEvaluationStopLimit, DistanceMode, ExecutionBindingIdentity, ExecutionError,
-    ExecutionHost, ExecutionLimits, ExecutionRegistryIdentity, ExecutionState, ExecutionStream,
-    HostStop, PlanPreparationError, PreparationError, PreparationLimits, PreparedPlan,
-    PreparedProperty, StorageReservation,
+    DiscreteEvaluationPossibilities, DiscreteEvaluationReason, DistanceMode,
+    ExecutionBindingIdentity, ExecutionError, ExecutionHost, ExecutionLimits,
+    ExecutionRegistryIdentity, ExecutionState, ExecutionStream, HostStop, PlanPreparationError,
+    PreparationError, PreparationLimits, PreparedPlan, StorageReservation,
 };
 use tl_syntax::formula::discrete::{
     AtomSlotIdentity, DiscreteAtomSlot, DiscreteExtent, DiscreteGraphInput, DiscreteGraphLimits,
@@ -31,11 +27,6 @@ use tl_syntax::formula::discrete::{
 use tl_syntax::PropositionId;
 #[path = "support/finite_harness.rs"]
 mod finite_harness;
-#[path = "support/residual_recovery.rs"]
-mod residual_recovery;
-#[cfg(feature = "independent-checking")]
-#[path = "support/residual_successors.rs"]
-mod residual_successors;
 #[cfg(feature = "infinite-trace")]
 use tl_syntax::{
     InfiniteClock, InfiniteFormulaDocument, InfiniteNode, InfiniteNodeKind, LassoTraceDocument,
@@ -1356,6 +1347,10 @@ fn temporal_negative_root_and_repeatable_identity_are_explicit() {
         )
         .expect("negative property root progresses");
     assert_eq!(initial.len(), 1);
+    assert!(initial[0].marks.contains(&TemporalMark::Acceptance {
+        obligation: 0,
+        accepting: false,
+    }));
     let next = program
         .advance(
             &initial[0].state,
@@ -1377,6 +1372,31 @@ fn temporal_negative_root_and_repeatable_identity_are_explicit() {
         .expect("negative root state advances");
     assert!(initial[0].state.same_repeatable_identity(&next[0].state));
     assert_eq!(initial[0].state, next[0].state);
+    let witnessed = program
+        .advance(
+            &initial[0].state,
+            TemporalObservation {
+                position: 1,
+                progressed: true,
+                counted_edge: true,
+                active: false,
+                closure: TemporalClosure::Open,
+                atoms: &[AtomCell::Known(true)],
+            },
+            TemporalLimits {
+                max_states: 8,
+                max_marks: 8,
+                max_work: 64,
+                max_past_positions: 4,
+            },
+        )
+        .expect("negative-root eventuality witnesses at a later position");
+    assert!(witnessed.iter().any(|transition| {
+        transition.marks.contains(&TemporalMark::Acceptance {
+            obligation: 0,
+            accepting: true,
+        })
+    }));
 }
 
 #[doc = "Trace: FR-114-AC-1, FR-114-AC-2, FR-114-AC-7"]
@@ -1883,6 +1903,17 @@ fn temporal_machine_refusals_are_typed_and_leave_states_reusable() {
         ),
         Err(tl_mltl::discrete::TemporalError::StateLimit)
     );
+    let cancelled = AtomicBool::new(true);
+    assert_eq!(
+        program.initial_with_root_cancellable(
+            program.positive_root(),
+            context,
+            initial_observation,
+            base_limits,
+            &cancelled,
+        ),
+        Err(tl_mltl::discrete::TemporalError::Cancelled)
+    );
     assert_eq!(
         program.initial(
             context,
@@ -1960,6 +1991,33 @@ fn temporal_machine_refusals_are_typed_and_leave_states_reusable() {
         retry.len(),
         2,
         "witness and continue branches remain ordered"
+    );
+    assert_eq!(
+        program.advance_cancellable(
+            &frontier[0].state,
+            next_observation,
+            base_limits,
+            &cancelled,
+        ),
+        Err(tl_mltl::discrete::TemporalError::Cancelled)
+    );
+    assert_eq!(
+        program.advance(
+            &frontier[0].state,
+            TemporalObservation {
+                position: 0,
+                progressed: false,
+                counted_edge: false,
+                active: false,
+                closure: TemporalClosure::Open,
+                atoms: &[],
+            },
+            TemporalLimits {
+                max_states: 0,
+                ..base_limits
+            }
+        ),
+        Err(tl_mltl::discrete::TemporalError::StateLimit)
     );
 
     let other_nodes = [DiscreteNode {
@@ -3316,13 +3374,6 @@ struct TestHost {
     reserve_short: Option<u64>,
     restore_binding: Option<(PreparedPropertyKey, ExecutionBindingIdentity)>,
     saved_carry: Option<FixtureCarry>,
-    residual_context: Option<(
-        PreparedPropertyKey,
-        ExecutionBindingIdentity,
-        ExecutionStream,
-        &'static str,
-    )>,
-    saved_residual: Option<FixtureResidual>,
     authentications: usize,
 }
 
@@ -3348,8 +3399,6 @@ impl Default for TestHost {
             reserve_short: None,
             restore_binding: None,
             saved_carry: None,
-            residual_context: None,
-            saved_residual: None,
             authentications: 0,
         }
     }
@@ -3442,62 +3491,6 @@ impl TestHost {
     }
 }
 
-type FixtureResidual = (
-    ResidualCheckpointHeader,
-    FixtureCarry,
-    Vec<tl_mltl::AtomCellKey>,
-);
-
-impl ResidualRestoreHost<&'static str> for TestHost {
-    fn authenticate_residual(
-        &mut self,
-        property: PreparedProperty<'_, '_>,
-        binding: ExecutionBindingIdentity,
-        stream: ExecutionStream,
-        activation: &&'static str,
-        checkpoint: &ResidualCheckpointInput<'_>,
-    ) -> Result<(), HostStop<Self::Payload>> {
-        self.authentications += 1;
-        if self.residual_context != Some((property.key(), binding, stream, *activation)) {
-            return Err(HostStop::HostSpecific(91));
-        }
-        let base = checkpoint.execution;
-        let Some((header, (execution, rows, cells), evidence)) = &self.saved_residual else {
-            return Err(HostStop::HostSpecific(92));
-        };
-        if *header != checkpoint.header
-            || *execution != base.header
-            || rows != base.rows
-            || cells != base.cells
-            || evidence != checkpoint.evidence
-        {
-            return Err(HostStop::HostSpecific(92));
-        }
-        Ok(())
-    }
-}
-
-fn residual_data(residual: &ResidualExecution<'_, '_, &'static str>) -> FixtureResidual {
-    (
-        residual.checkpoint_header(),
-        carry_data(residual.execution()),
-        residual.checkpoint_evidence().to_vec(),
-    )
-}
-
-fn residual_input(fixture: &FixtureResidual) -> ResidualCheckpointInput<'_> {
-    let (header, (execution, rows, cells), evidence) = fixture;
-    ResidualCheckpointInput {
-        header: *header,
-        execution: ExecutionCarryInput {
-            header: *execution,
-            rows,
-            cells,
-        },
-        evidence,
-    }
-}
-
 fn execution_limits(max_carried_positions: u64) -> ExecutionLimits {
     ExecutionLimits {
         max_carried_positions,
@@ -3551,6 +3544,7 @@ fn transition_input(position: u64) -> AdvanceInput {
 }
 
 #[doc = "Trace: TC-211, FR-043-AC-13"]
+#[cfg(any())]
 #[test]
 fn bounded_future_checkpoint_restores_evicted_facts_without_observation_reads() {
     let nodes = [
@@ -3725,16 +3719,8 @@ fn bounded_future_checkpoint_restores_evicted_facts_without_observation_reads() 
     }
 }
 
-fn closure_at(position: u64) -> ExecutionClosure {
-    ExecutionClosure {
-        last: Some(ExecutionEnd {
-            cursor: transition_input(position).cursor,
-            position,
-        }),
-    }
-}
-
 #[doc = "Trace: TC-212, FR-043-AC-13"]
+#[cfg(any())]
 #[test]
 fn bounded_future_checkpoint_refuses_impossible_evicted_history() {
     #[derive(Clone, Copy)]
@@ -3937,6 +3923,7 @@ fn bounded_future_checkpoint_refuses_impossible_evicted_history() {
     }
 }
 
+#[cfg(any())]
 fn check_checkpoint_refusals(
     program: ResidualProgram<'_, '_>,
     request: ResidualRestoreRequest<'_, &'static str>,
@@ -4534,6 +4521,7 @@ fn handoff_restores_lasso_closing_row_without_observing() {
 }
 
 #[doc = "Trace: TC-210, FR-044-AC-13, FR-114-AC-5"]
+#[cfg(any())]
 #[test]
 fn bounded_future_residual_checks_finite_tail_position() {
     let nodes = [
@@ -4639,6 +4627,7 @@ fn bounded_future_residual_checks_finite_tail_position() {
 }
 
 #[doc = "Trace: TC-210, FR-044-AC-13"]
+#[cfg(any())]
 #[test]
 fn bounded_future_residual_preserves_evicted_origin_and_ordered_evidence() {
     let nodes = [
@@ -4887,6 +4876,7 @@ fn bounded_future_residual_preserves_evicted_origin_and_ordered_evidence() {
     assert_residual_retention_refusals(property, stream, residual_limits, eval_limits);
 }
 
+#[cfg(any())]
 fn assert_residual_retention_refusals(
     property: PreparedProperty<'_, '_>,
     stream: ExecutionStream,

@@ -12,16 +12,6 @@ use super::{
     PreparedProperty, StorageReservation, TemporalReach,
 };
 
-#[path = "evaluate/residual.rs"]
-mod residual;
-pub use residual::{
-    ResidualAdvance, ResidualCheckpointHeader, ResidualCheckpointInput, ResidualCloseOutcome,
-    ResidualDetail, ResidualError, ResidualExecution, ResidualInstruction, ResidualLimits,
-    ResidualProgram, ResidualRestoreError, ResidualRestoreHost, ResidualRestoreRequest,
-    ResidualSettlement, ResidualSuccessor, ResidualUndo, RESIDUAL_CHECKPOINT_V2,
-    RESIDUAL_PROGRAM_V1,
-};
-
 /// Distance used by temporal intervals while traversing a word.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum DistanceMode {
