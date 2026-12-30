@@ -594,15 +594,16 @@ impl<'plan, 'graph, Activation> ResidualExecution<'plan, 'graph, Activation> {
             .map_err(ResidualError::Evaluation)
     }
 
-    /// Settles an admitted open safety prefix without closing or advancing it.
+    /// Settles an admitted bounded-future or open-safety prefix without
+    /// closing or advancing it. An explicitly closed binding is refused.
     ///
-    /// Implements: FR-044-AC-15
+    /// Implements: FR-044-AC-15, FR-114-AC-2
     pub fn settle_open<H: ExecutionHost>(
         &self,
         limits: DiscreteEvaluationLimits,
         host: &mut H,
     ) -> Result<ResidualSettlement<H::Payload>, ResidualError<H::Payload>> {
-        if !self.instruction.is_open_prefix() {
+        if self.execution.closure().is_some() {
             return Err(ResidualError::UnsupportedProperty);
         }
         let anchor = self
@@ -630,16 +631,25 @@ impl<'plan, 'graph, Activation> ResidualExecution<'plan, 'graph, Activation> {
         host: &mut H,
     ) -> Result<ResidualSettlement<H::Payload>, DiscreteEvaluationError> {
         let count_error = DiscreteEvaluationError::CountOverflow;
-        let (future, open_unknowns) = match self.instruction.window().1 {
-            Some(end) => (end, 0),
+        let end = self.instruction.window().1;
+        let open_bounded = end.filter(|_| self.execution.closure().is_none());
+        let (future, has_open_suffix) = match end {
+            Some(end) => (end, open_bounded.is_some()),
             None => {
                 // The admitted open opcode has one atom and zero lower offset.
                 // Its distinct conceptual future cells participate in the search
                 // bound even though the carry never constructs them.
                 let width =
                     unbounded_future_width(self.execution.property.plan.graph.nodes().len(), 0)?;
-                (width, usize::try_from(width).map_err(|_| count_error)?)
+                (width, true)
             }
+        };
+        // The retained evaluator's common completion domain covers the
+        // entire conceptual suffix, even outside this anchor's window.
+        let open_unknowns = if has_open_suffix {
+            usize::try_from(future).map_err(|_| count_error)?
+        } else {
+            0
         };
         self.execution
             .last_position
@@ -685,8 +695,16 @@ impl<'plan, 'graph, Activation> ResidualExecution<'plan, 'graph, Activation> {
             }
             support.extend_from_slice(evidence);
         }
-        let lower = self.continuation.lower;
-        let upper = self.continuation.upper;
+        let mut lower = self.continuation.lower;
+        let mut upper = self.continuation.upper;
+        if open_bounded.is_some_and(|end| self.execution.usage().positions <= end) {
+            // At least one unobserved position still belongs to the inclusive
+            // window. Its existential extremes summarize the entire eligible
+            // suffix without inventing a witness or an observed support key.
+            let reason = Some(DiscreteEvaluationReason::OpenBoundary);
+            lower.observe(false, false, reason, None, true);
+            upper.observe(true, false, reason, None, true);
+        }
         let (possibilities, reason, decisive_atom, concrete_breach) =
             if self.instruction.is_open_prefix() {
                 let breach = lower.decisive;

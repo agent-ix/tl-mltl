@@ -1,5 +1,5 @@
-//! Opt-in successor checks against closed bounded-future and open-safety
-//! equations over short total words. Bounded-future open truth is unqualified.
+//! Opt-in successor and settlement checks against retained evaluation and
+//! direct equations over short words.
 
 use super::*;
 use tl_mltl::AtomCellKey;
@@ -157,6 +157,8 @@ fn check_word(
     let mut expected = Vec::new();
     let mut actual_language = Vec::new();
     let mut expected_language = Vec::new();
+    let mut open_language = Vec::new();
+    let mut expected_open = Vec::new();
     for (offset, (position, value)) in WORD_POSITIONS.into_iter().zip(word).enumerate() {
         let input = transition_input(position);
         host.cell = Some(AtomCell::Known(value));
@@ -185,6 +187,20 @@ fn check_word(
 
         let (truth, first) = selector.direct_settlement(&word[..=offset]);
         expected_language.push(truth);
+        if matches!(selector, Selector::Future) {
+            let open = state.settle_open(EVALUATION_LIMITS, &mut host).unwrap();
+            let result = &open.completed[0];
+            open_language.push(result.possibilities);
+            expected_open.push(if first.is_none() && offset < 2 {
+                DiscreteEvaluationPossibilities::Both
+            } else {
+                truth
+            });
+            assert_eq!(
+                result.decisive_position,
+                first.map(|index| WORD_POSITIONS[index])
+            );
+        }
         expected.push(View {
             position: tl_mltl::CarriedPosition {
                 cursor: input.cursor,
@@ -213,6 +229,11 @@ fn check_word(
         first_rejection(&expected_language)
     );
     assert_eq!(actual_language, expected_language, "{word:?}");
+    assert_eq!(
+        first_rejection(&open_language),
+        first_rejection(&expected_open)
+    );
+    assert_eq!(open_language, expected_open, "{word:?}");
     assert_eq!(actual, expected, "{word:?}");
     assert_bad_streams_detected(actual, &expected);
 }
@@ -228,12 +249,14 @@ fn assert_bad_streams_detected(mut actual: Vec<View>, expected: &[View]) {
     assert_ne!(actual, expected, "reordered successors");
 }
 
+#[doc = "Trace: FR-114-AC-6"]
 #[test]
-fn bounded_future_successors_match_independent_closed_prefixes() {
+fn bounded_future_successors_match_independent_open_and_closed_prefixes() {
     check_selector_words(Selector::Future);
 }
 
 #[cfg(feature = "infinite-trace")]
+#[doc = "Trace: FR-114-AC-6"]
 #[test]
 fn safety_successors_match_independent_open_prefixes() {
     check_selector_words(Selector::Safety);
@@ -416,8 +439,9 @@ fn unsupported_compound_selector_refuses_before_the_host() {
     assert_eq!((host.reads, host.availability_reads, host.polls), (0, 0, 0));
 }
 
+#[doc = "Trace: FR-114-AC-2"]
 #[test]
-fn bounded_future_has_no_open_settlement_entry_point() {
+fn bounded_open_future_matches_retained_open_prefixes() {
     let slots = one_slot();
     let nodes = nodes(Selector::Future);
     let graph = atom_graph(
@@ -427,31 +451,245 @@ fn bounded_future_has_no_open_settlement_entry_point() {
         &slots,
     );
     let (plan, _) = prepare_plan(graph, ExecutionRegistryIdentity::new(118), limits());
-    let mut host = TestHost::default();
-    let mut state = start(
-        plan.property(),
-        ExecutionBindingIdentity::new(118),
-        &mut host,
+    let property = plan.property();
+    let known = AtomCell::Known;
+    let missing = AtomCell::Missing(AtomCellIdentity::new(50));
+    let conflicting = AtomCell::Conflicting(AtomCellIdentity::new(50));
+    for word in [
+        [known(false); 4],
+        [known(false), known(true), known(false), known(false)],
+        [known(false), missing, known(true), known(false)],
+        [known(false), conflicting, missing, known(false)],
+        [missing, known(false), known(false), conflicting],
+    ] {
+        let mut host = TestHost::default();
+        let (mut state, mut retained) =
+            start_open_pair(property, execution_stream(property), &mut host);
+        assert_eq!(
+            state.settle_open(EVALUATION_LIMITS, &mut host),
+            Err(ResidualError::MissingAnchor)
+        );
+        let reads = host.reads;
+        assert!(matches!(
+            state.advance_with_breach(transition_input(3), &mut host),
+            Err(ResidualError::OriginMismatch)
+        ));
+        assert_eq!(host.reads, reads);
+        for (offset, (position, cell)) in WORD_POSITIONS.into_iter().zip(word).enumerate() {
+            host.cell = Some(cell);
+            let input = transition_input(position);
+            drop(state.advance_with_breach(input, &mut host).unwrap().1);
+            retained.advance(property, input, &mut host).unwrap();
+            assert_bounded_open_matches(property, &state, &retained, EVALUATION_LIMITS, &mut host);
+            let unknowns = word[..=offset]
+                .iter()
+                .filter(|cell| !matches!(cell, AtomCell::Known(_)))
+                .count();
+            // The full domain counts the two conceptual suffix keys even
+            // after the selected anchor's window has ended.
+            let minimum = 1 << (unknowns + 2);
+            let mut limits = EVALUATION_LIMITS;
+            limits.max_completions = minimum;
+            assert_bounded_open_matches(property, &state, &retained, limits, &mut host);
+            assert_eq!(
+                state
+                    .settle_open(limits, &mut host)
+                    .unwrap()
+                    .completed
+                    .len(),
+                1
+            );
+            limits.max_completions = minimum - 1;
+            assert_eq!(
+                state.settle_open(limits, &mut host).unwrap().stopped_at,
+                Some((
+                    0,
+                    0,
+                    DiscreteEvaluationStop::Limit(DiscreteEvaluationStopLimit::Completions)
+                ))
+            );
+            assert_bounded_open_matches(property, &state, &retained, limits, &mut host);
+        }
+    }
+}
+
+fn start_open_pair<'plan, 'graph>(
+    property: PreparedProperty<'plan, 'graph>,
+    stream: ExecutionStream,
+    host: &mut TestHost,
+) -> (State<'plan, 'graph>, ExecutionState<'plan, 'graph>) {
+    let binding = ExecutionBindingIdentity::new(118);
+    let state = ResidualExecution::new(
+        property,
+        binding,
+        stream,
+        execution_limits(1),
+        (),
+        ResidualLimits {
+            detail: ResidualDetail::OrderedSupport,
+            max_evidence_keys: 2,
+            ..RETENTION
+        },
+        host,
+    )
+    .unwrap();
+    let retained =
+        ExecutionState::new(property, binding, stream, execution_limits(4), host).unwrap();
+    (state, retained)
+}
+
+fn assert_bounded_open_matches(
+    property: PreparedProperty<'_, '_>,
+    state: &State<'_, '_>,
+    retained: &ExecutionState<'_, '_>,
+    limits: DiscreteEvaluationLimits,
+    host: &mut TestHost,
+) {
+    let before = carry_data(state.execution());
+    let reads = (host.reads, host.availability_reads);
+    let mut direct =
+        tl_mltl::evaluate_at(property, retained, 0, DistanceMode::Position, limits, host).unwrap();
+    let last = state.execution().carried_position(0).unwrap().position;
+    for result in &mut direct.completed {
+        result.support.retain(|key| key.position <= last);
+    }
+    let carried = state.settle_open(limits, host).unwrap();
+    assert_eq!(carried.evaluation, direct);
+    assert_eq!(carried.concrete_breach, None);
+    assert_eq!((host.reads, host.availability_reads), reads);
+    assert_eq!(carry_data(state.execution()), before);
+    assert_eq!(state.execution().closure(), None);
+}
+
+#[doc = "Trace: FR-114-AC-2"]
+#[test]
+fn bounded_future_cutoff_stays_open_until_explicit_close_and_reopens_on_rollback() {
+    let slots = one_slot();
+    let nodes = nodes(Selector::Future);
+    let graph = atom_graph(
+        Selector::Future.profile(),
+        DiscreteExtent::Open { origin: 0 },
+        &nodes,
+        &slots,
     );
+    let (plan, _) = prepare_plan(graph, ExecutionRegistryIdentity::new(121), limits());
+    let property = plan.property();
+    let stream = ExecutionStream {
+        cutoff: Some(3),
+        ..execution_stream(property)
+    };
+    let mut host = TestHost::default();
+    let (mut state, mut retained) = start_open_pair(property, stream, &mut host);
     host.cell = Some(AtomCell::Known(false));
-    let (advance, undo) = state
-        .advance_with_breach(transition_input(0), &mut host)
-        .unwrap();
-    assert!(advance.successor.is_some());
-    drop(undo.unwrap());
+    for position in [0, 3] {
+        let input = transition_input(position);
+        drop(state.advance_with_breach(input, &mut host).unwrap().1);
+        retained.advance(property, input, &mut host).unwrap();
+    }
     let before = carry_data(state.execution());
     let callbacks = host_callbacks(&host);
-    assert_eq!(
-        state.settle_open(EVALUATION_LIMITS, &mut host),
-        Err(ResidualError::UnsupportedProperty)
-    );
+    let (nonvisit, undo) = state
+        .advance_with_breach(transition_input(6), &mut host)
+        .unwrap();
+    assert_eq!(nonvisit.visit, AdvanceResult::OpenBoundary);
+    assert!(nonvisit.successor.is_none());
+    assert!(undo.is_none());
+    assert_eq!(host_callbacks(&host), callbacks);
+    assert_eq!(carry_data(state.execution()), before);
     assert_eq!(
         state.settle_closed(EVALUATION_LIMITS, &mut host),
         Err(ResidualError::StillOpen)
     );
-    assert_eq!(host_callbacks(&host), callbacks);
+    assert_bounded_open_matches(property, &state, &retained, EVALUATION_LIMITS, &mut host);
+    let open = state.settle_open(EVALUATION_LIMITS, &mut host).unwrap();
+    assert_eq!(
+        open.completed[0].possibilities,
+        DiscreteEvaluationPossibilities::Both
+    );
+    assert_eq!(
+        open.completed[0].reason,
+        Some(DiscreteEvaluationReason::OpenBoundary)
+    );
+
+    let reads = (host.reads, host.availability_reads);
+    let (closed, undo) = state
+        .close(closure_at(3), EVALUATION_LIMITS, &mut host)
+        .unwrap();
+    let retained_undo = retained.close(property, closure_at(3), &mut host).unwrap();
+    assert_eq!(
+        closed.evaluation,
+        tl_mltl::evaluate_at(
+            property,
+            &retained,
+            0,
+            DistanceMode::Position,
+            EVALUATION_LIMITS,
+            &mut host
+        )
+        .unwrap()
+    );
+    assert_eq!(
+        closed.completed[0].possibilities,
+        DiscreteEvaluationPossibilities::False
+    );
+    assert_eq!(
+        state.settle_open(EVALUATION_LIMITS, &mut host),
+        Err(ResidualError::UnsupportedProperty)
+    );
+    state.rollback(&mut undo.unwrap()).unwrap();
+    retained.rollback(&mut retained_undo).unwrap();
+    assert_eq!((host.reads, host.availability_reads), reads);
     assert_eq!(carry_data(state.execution()), before);
-    assert_eq!(state.execution().closure(), None);
+    assert_eq!(
+        state.settle_open(EVALUATION_LIMITS, &mut host).unwrap(),
+        open
+    );
+    assert_bounded_open_matches(property, &state, &retained, EVALUATION_LIMITS, &mut host);
+}
+
+#[test]
+fn bounded_open_future_refuses_conceptual_position_overflow() {
+    let slots = one_slot();
+    let nodes = nodes(Selector::Future);
+    let origin = u64::MAX - 1;
+    let graph = atom_graph(
+        Selector::Future.profile(),
+        DiscreteExtent::Open { origin },
+        &nodes,
+        &slots,
+    );
+    let (plan, _) = prepare_plan(graph, ExecutionRegistryIdentity::new(122), limits());
+    let property = plan.property();
+    let mut host = TestHost::default();
+    let (mut state, mut retained) =
+        start_open_pair(property, execution_stream(property), &mut host);
+    let input = AdvanceInput {
+        position: origin,
+        ..transition_input(0)
+    };
+    drop(state.advance_with_breach(input, &mut host).unwrap().1);
+    retained.advance(property, input, &mut host).unwrap();
+    let before = carry_data(state.execution());
+    let calls = host_callbacks(&host);
+    assert_eq!(
+        state.settle_open(EVALUATION_LIMITS, &mut host),
+        Err(ResidualError::Evaluation(
+            tl_mltl::DiscreteEvaluationError::CountOverflow
+        ))
+    );
+    assert_eq!(host_callbacks(&host), calls);
+    assert_eq!(carry_data(state.execution()), before);
+    assert_eq!(
+        tl_mltl::evaluate_at(
+            property,
+            &retained,
+            0,
+            DistanceMode::Position,
+            EVALUATION_LIMITS,
+            &mut host
+        ),
+        Err(tl_mltl::DiscreteEvaluationError::CountOverflow)
+    );
 }
 
 fn host_callbacks(host: &TestHost) -> (u64, u64, u64) {
