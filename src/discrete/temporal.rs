@@ -3782,7 +3782,10 @@ fn temporal_continuation(task: TemporalTask, delta: u64) -> TemporalTask {
 
 fn nested_residual_observation(observation: TemporalObservation<'_>) -> TemporalObservation<'_> {
     TemporalObservation {
-        closure: if matches!(observation.closure, TemporalClosure::Loop { .. }) {
+        closure: if matches!(
+            observation.closure,
+            TemporalClosure::Finite | TemporalClosure::Loop { .. }
+        ) {
             TemporalClosure::Open
         } else {
             observation.closure
