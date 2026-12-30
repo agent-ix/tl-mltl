@@ -11,6 +11,12 @@ pub use temporal::{
     TemporalLoopScope, TemporalMark, TemporalObservation, TemporalProgram, TemporalState,
     TemporalTransition,
 };
+#[cfg(feature = "independent-checking")]
+pub use temporal::{
+    TemporalQualificationDeferredPast, TemporalQualificationPastBank,
+    TemporalQualificationPastSample, TemporalQualificationResolution, TemporalQualificationState,
+    TemporalQualificationTask,
+};
 
 use tl_syntax::formula::discrete::{
     AtomSlotIdentity, DiscreteExtent, DiscreteGraphError, DiscreteGraphInput, DiscreteGraphLimits,

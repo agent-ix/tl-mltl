@@ -1563,7 +1563,7 @@ fn temporal_reference_derives_full_boolean_future_successors_and_marks() {
         distance: DistanceMode::Position,
         activation: TemporalActivationMode::Origin,
     };
-    let limits = TemporalLimits {
+    let temporal_limits = TemporalLimits {
         max_states: 16,
         max_marks: 32,
         max_work: 256,
@@ -1668,7 +1668,7 @@ fn temporal_reference_derives_full_boolean_future_successors_and_marks() {
                         closure: TemporalClosure::Finite,
                         atoms: &[AtomCell::Conflicting(AtomCellIdentity::new(97_001))],
                     },
-                    limits,
+                    temporal_limits,
                 )
                 .expect("unknown cell yields ordered successors")
                 .into_iter()
@@ -1691,10 +1691,10 @@ fn temporal_reference_derives_full_boolean_future_successors_and_marks() {
                     state_mutation[0].0.root_occurrence.saturating_add(1000);
                 assert_ne!(state_mutation, expected, "state mutation is observable");
                 let mut mark_mutation = expected.clone();
-                let last = mark_mutation[0].1.len() - 1;
-                if let TemporalMark::CellResolution { value, .. } = &mut mark_mutation[0].1[last] {
-                    *value = !*value;
-                }
+                mark_mutation[0].1.push(TemporalMark::Acceptance {
+                    obligation: u64::MAX,
+                    accepting: false,
+                });
                 assert_ne!(mark_mutation, expected, "mark mutation is observable");
                 if expected.len() > 1 {
                     let mut order_mutation = expected.clone();
@@ -2142,7 +2142,7 @@ fn temporal_loop_rejects_a_target_from_the_other_nnf_root() {
             program.positive_root(),
             context,
             observation(0, TemporalClosure::Open),
-            limits,
+            temporal_limits,
         )
         .expect("positive root starts");
     let negative = program
@@ -6038,7 +6038,7 @@ fn bounded_future_checkpoint_refuses_impossible_evicted_history() {
                     stream,
                     execution_limits,
                     "original",
-                    limits,
+                    temporal_limits,
                     &mut host,
                 )
                 .unwrap();
