@@ -76,6 +76,17 @@ pub struct TemporalFormulaRow {
     pub kind: TemporalFormulaKind,
 }
 
+/// One unbounded-until acceptance obligation in source traversal order.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct TemporalAcceptanceObligation {
+    /// Stable zero-based obligation identity within this program.
+    pub id: u64,
+    /// Source graph occurrence that introduced the until formula.
+    pub source_occurrence: u64,
+    /// Positive NNF row carrying the obligation.
+    pub formula_row: u64,
+}
+
 /// Immutable NNF representation of one exact prepared property.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TemporalProgram {
@@ -83,6 +94,7 @@ pub struct TemporalProgram {
     positive_root: u64,
     negative_root: u64,
     rows: Vec<TemporalFormulaRow>,
+    acceptance: Vec<TemporalAcceptanceObligation>,
 }
 
 /// Failure while compiling a prepared property into NNF.
@@ -451,11 +463,13 @@ impl TemporalProgram {
         let root = roots
             .get(root_index)
             .ok_or(TemporalCompileError::InvalidPreparedGraph)?;
+        let acceptance = acceptance_obligations(&rows, root[0])?;
         Ok(Self {
             property: property.key(),
             positive_root: root[0],
             negative_root: root[1],
             rows,
+            acceptance,
         })
     }
 
@@ -478,6 +492,11 @@ impl TemporalProgram {
     pub fn rows(&self) -> &[TemporalFormulaRow] {
         &self.rows
     }
+
+    /// Returns generalized-Büchi obligations reachable from the positive root.
+    pub fn acceptance_obligations(&self) -> &[TemporalAcceptanceObligation] {
+        &self.acceptance
+    }
 }
 
 fn push(
@@ -491,4 +510,76 @@ fn push(
         kind,
     });
     Ok(index)
+}
+
+fn acceptance_obligations(
+    rows: &[TemporalFormulaRow],
+    root: u64,
+) -> Result<Vec<TemporalAcceptanceObligation>, TemporalCompileError> {
+    let mut visited = Vec::new();
+    visited
+        .try_reserve_exact(rows.len())
+        .map_err(|_| TemporalCompileError::Allocation)?;
+    visited.resize(rows.len(), false);
+    let mut pending = Vec::new();
+    pending
+        .try_reserve_exact(rows.len())
+        .map_err(|_| TemporalCompileError::Allocation)?;
+    pending.push(root);
+    let mut result = Vec::new();
+    result
+        .try_reserve_exact(rows.len())
+        .map_err(|_| TemporalCompileError::Allocation)?;
+
+    while let Some(row_id) = pending.pop() {
+        let row_index =
+            usize::try_from(row_id).map_err(|_| TemporalCompileError::InvalidPreparedGraph)?;
+        let was_visited = visited
+            .get_mut(row_index)
+            .ok_or(TemporalCompileError::InvalidPreparedGraph)?;
+        if *was_visited {
+            continue;
+        }
+        *was_visited = true;
+        let row = rows
+            .get(row_index)
+            .ok_or(TemporalCompileError::InvalidPreparedGraph)?;
+        match row.kind {
+            TemporalFormulaKind::Until {
+                interval,
+                left,
+                right,
+            } => {
+                if interval.end.is_none() {
+                    let id = u64::try_from(result.len())
+                        .map_err(|_| TemporalCompileError::CountOverflow)?;
+                    result.push(TemporalAcceptanceObligation {
+                        id,
+                        source_occurrence: row.source_occurrence,
+                        formula_row: row_id,
+                    });
+                }
+                pending.push(right);
+                pending.push(left);
+            }
+            TemporalFormulaKind::And { left, right }
+            | TemporalFormulaKind::Or { left, right }
+            | TemporalFormulaKind::Release { left, right, .. }
+            | TemporalFormulaKind::Since { left, right, .. }
+            | TemporalFormulaKind::Triggered { left, right, .. } => {
+                pending.push(right);
+                pending.push(left);
+            }
+            TemporalFormulaKind::Future { operand, .. }
+            | TemporalFormulaKind::Globally { operand, .. }
+            | TemporalFormulaKind::Once { operand, .. }
+            | TemporalFormulaKind::Historically { operand, .. }
+            | TemporalFormulaKind::StrongPrevious { operand }
+            | TemporalFormulaKind::WeakPrevious { operand } => pending.push(operand),
+            TemporalFormulaKind::False
+            | TemporalFormulaKind::True
+            | TemporalFormulaKind::Literal { .. } => {}
+        }
+    }
+    Ok(result)
 }
