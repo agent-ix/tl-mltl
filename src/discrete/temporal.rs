@@ -79,7 +79,7 @@ pub struct TemporalFormulaRow {
     pub kind: TemporalFormulaKind,
 }
 
-/// One unbounded existential-future acceptance obligation in source traversal order.
+/// One future recurrence obligation in stable NNF traversal order.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct TemporalAcceptanceObligation {
     /// Stable zero-based obligation identity within this program.
@@ -277,6 +277,108 @@ pub struct TemporalState {
     resolutions: Vec<TemporalCellResolution>,
     past_memory: Vec<TemporalPastMemory>,
     deferred_past: Vec<TemporalDeferredPast>,
+}
+
+/// Opt-in state description used by independent temporal qualification tests.
+#[cfg(feature = "independent-checking")]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TemporalQualificationState {
+    /// Prepared source occurrence for this selected root.
+    pub root_occurrence: u64,
+    /// Owner binding identity.
+    pub binding: TemporalBindingIdentity,
+    /// Binding interpretation used by this state.
+    pub context: TemporalBindingContext,
+    /// Last progressed owner position.
+    pub position: Option<u64>,
+    /// Saturated bounded-past age.
+    pub age: u64,
+    /// Total counted or positional age retained for past semantics.
+    pub total_age: u64,
+    /// Ordered future obligations retained by this state.
+    pub pending: Vec<TemporalQualificationTask>,
+    /// Correlated uncertainty choices retained by this state.
+    pub resolutions: Vec<TemporalQualificationResolution>,
+    /// Number of retained past operator banks.
+    pub past_banks: Vec<TemporalQualificationPastBank>,
+    /// Deferred branch-local past checks.
+    pub deferred_past: Vec<TemporalQualificationDeferredPast>,
+}
+
+/// One future task in a qualification state description.
+#[cfg(feature = "independent-checking")]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TemporalQualificationTask {
+    /// Source occurrence that owns this task.
+    pub source_occurrence: u64,
+    /// NNF polarity of the task.
+    pub positive: bool,
+    /// Remaining inclusive lower distance.
+    pub start: u64,
+    /// Remaining inclusive upper distance, if bounded.
+    pub end: Option<u64>,
+    /// Whether the lower endpoint has been passed without a witness.
+    pub expired: bool,
+}
+
+/// One cell completion in a qualification state description.
+#[cfg(feature = "independent-checking")]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TemporalQualificationResolution {
+    /// Prepared atom slot.
+    pub slot: u64,
+    /// Owner cell identity.
+    pub identity: u64,
+    /// Whether the input cell was missing.
+    pub missing: bool,
+    /// Selected Boolean completion.
+    pub value: bool,
+}
+
+/// Summary of one retained past memory bank.
+#[cfg(feature = "independent-checking")]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TemporalQualificationPastBank {
+    /// Source occurrence of the past operator.
+    pub source_occurrence: u64,
+    /// Ordered samples retained by this past operator.
+    pub samples: Vec<TemporalQualificationPastSample>,
+}
+
+/// One anchored operand sample in a qualification state description.
+#[cfg(feature = "independent-checking")]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TemporalQualificationPastSample {
+    /// Counted or positional distance from the sample to its anchor.
+    pub distance: u64,
+    /// Total binding age when this sample was observed.
+    pub total_age: u64,
+    /// Owner position of this sample.
+    pub position: u64,
+    /// Resolved left operand, if already known.
+    pub left: bool,
+    /// Resolved right operand, if already known.
+    pub right: bool,
+    /// Whether both operands share one anchored future residual.
+    pub shared_future: bool,
+    /// Full states retained by the left anchored future residual.
+    pub left_future: Vec<TemporalQualificationState>,
+    /// Full states retained by the right anchored future residual.
+    pub right_future: Vec<TemporalQualificationState>,
+}
+
+/// One deferred past obligation in a qualification state description.
+#[cfg(feature = "independent-checking")]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TemporalQualificationDeferredPast {
+    /// Source occurrence of the past operator.
+    pub source_occurrence: u64,
+    /// NNF polarity of the obligation.
+    pub positive: bool,
+    /// Anchor position of the deferred check.
+    pub anchor_position: u64,
+    /// Anchor age of the deferred check.
+    pub anchor_age: u64,
 }
 
 impl PartialEq for TemporalState {
@@ -848,7 +950,7 @@ impl TemporalProgram {
         let root = roots
             .get(root_index)
             .ok_or(TemporalCompileError::InvalidPreparedGraph)?;
-        let acceptance = acceptance_obligations(&rows, root[0], false)?;
+        let acceptance = acceptance_obligations(&rows, root[0], true)?;
         let mut combined_past_plans = past_plans(&rows, root[0])?;
         let negative_past_plans = past_plans(&rows, root[1])?;
         combined_past_plans
@@ -894,7 +996,131 @@ impl TemporalProgram {
         &self.rows
     }
 
-    /// Returns generalized-Büchi obligations reachable from the positive root.
+    /// Returns an opt-in complete structural snapshot for independent qualification.
+    #[cfg(feature = "independent-checking")]
+    pub fn qualification_snapshot(
+        &self,
+        state: &TemporalState,
+    ) -> Result<TemporalQualificationState, TemporalError> {
+        self.qualification_snapshot_at_depth(state, 0)
+    }
+
+    #[cfg(feature = "independent-checking")]
+    fn qualification_snapshot_at_depth(
+        &self,
+        state: &TemporalState,
+        depth: u32,
+    ) -> Result<TemporalQualificationState, TemporalError> {
+        if depth > crate::MAX_RECURSION_DEPTH {
+            return Err(TemporalError::WorkLimit);
+        }
+        let source_occurrence = |row: u64| -> Result<u64, TemporalError> {
+            let index = usize::try_from(row).map_err(|_| TemporalError::CountOverflow)?;
+            self.rows
+                .get(index)
+                .map(|formula| formula.source_occurrence)
+                .ok_or(TemporalError::InvalidProgramRow)
+        };
+        let mut pending = Vec::new();
+        pending
+            .try_reserve_exact(state.pending.len())
+            .map_err(|_| TemporalError::Allocation)?;
+        for task in &state.pending {
+            pending.push(TemporalQualificationTask {
+                source_occurrence: source_occurrence(task.row)?,
+                positive: task.positive,
+                start: task.start,
+                end: task.end,
+                expired: task.expired,
+            });
+        }
+        let mut resolutions = Vec::new();
+        resolutions
+            .try_reserve_exact(state.resolutions.len())
+            .map_err(|_| TemporalError::Allocation)?;
+        resolutions.extend(state.resolutions.iter().map(|resolution| {
+            TemporalQualificationResolution {
+                slot: resolution.slot,
+                identity: resolution.identity,
+                missing: resolution.missing,
+                value: resolution.value,
+            }
+        }));
+        let mut past_banks = Vec::new();
+        past_banks
+            .try_reserve_exact(state.past_memory.len())
+            .map_err(|_| TemporalError::Allocation)?;
+        for memory in &state.past_memory {
+            let mut samples = Vec::new();
+            samples
+                .try_reserve_exact(memory.samples.len())
+                .map_err(|_| TemporalError::Allocation)?;
+            for sample in &memory.samples {
+                let mut left_future = Vec::new();
+                if let Some(residual) = &sample.left_future {
+                    left_future
+                        .try_reserve_exact(residual.states.len())
+                        .map_err(|_| TemporalError::Allocation)?;
+                    for nested in &residual.states {
+                        left_future.push(self.qualification_snapshot_at_depth(nested, depth + 1)?);
+                    }
+                }
+                let mut right_future = Vec::new();
+                if let Some(residual) = &sample.right_future {
+                    right_future
+                        .try_reserve_exact(residual.states.len())
+                        .map_err(|_| TemporalError::Allocation)?;
+                    for nested in &residual.states {
+                        right_future.push(self.qualification_snapshot_at_depth(nested, depth + 1)?);
+                    }
+                }
+                samples.push(TemporalQualificationPastSample {
+                    distance: sample.distance,
+                    total_age: sample.total_age,
+                    position: sample.position,
+                    left: sample.left,
+                    right: sample.right,
+                    shared_future: sample.shared_future,
+                    left_future,
+                    right_future,
+                });
+            }
+            past_banks.push(TemporalQualificationPastBank {
+                source_occurrence: source_occurrence(memory.row)?,
+                samples,
+            });
+        }
+        let mut deferred_past = Vec::new();
+        deferred_past
+            .try_reserve_exact(state.deferred_past.len())
+            .map_err(|_| TemporalError::Allocation)?;
+        for deferred in &state.deferred_past {
+            deferred_past.push(TemporalQualificationDeferredPast {
+                source_occurrence: source_occurrence(deferred.task.row)?,
+                positive: deferred.task.positive,
+                anchor_position: deferred.anchor_position,
+                anchor_age: deferred.anchor_age,
+            });
+        }
+        let root_occurrence = source_occurrence(state.root)?;
+        Ok(TemporalQualificationState {
+            root_occurrence,
+            binding: state.binding,
+            context: state.context,
+            position: state.position,
+            age: state.age,
+            total_age: state.total_age,
+            pending,
+            resolutions,
+            past_banks,
+            deferred_past,
+        })
+    }
+
+    /// Returns the stable recurrence-obligation mapping reachable from the positive root.
+    ///
+    /// Bounded and unbounded Future/Until rows are included so a C5 consumer can
+    /// retain one obligation identity across open and checked loop transitions.
     pub fn acceptance_obligations(&self) -> &[TemporalAcceptanceObligation] {
         &self.acceptance
     }
@@ -911,7 +1137,7 @@ impl TemporalProgram {
         {
             return Err(TemporalCompileError::InvalidPreparedGraph);
         }
-        acceptance_obligations(&self.rows, root, false)
+        acceptance_obligations(&self.rows, root, true)
     }
 
     /// Starts a binding at its admitted origin and consumes its first observation.
@@ -1535,6 +1761,7 @@ impl TemporalProgram {
         used_work: &mut u64,
         cancelled: Option<&dyn TemporalCancellation>,
     ) -> Result<TemporalFutureResidual, TemporalError> {
+        let nested_observation = nested_residual_observation(observation);
         let plans = self.past_plans_for_root(root)?;
         let mut pending = Vec::new();
         pending
@@ -1583,7 +1810,7 @@ impl TemporalProgram {
         };
         let transitions = self.progress_seeded(
             state,
-            observation,
+            nested_observation,
             limits,
             checked_loop,
             used_work,
@@ -1609,14 +1836,7 @@ impl TemporalProgram {
         // The loop target belongs to the enclosing past/property state. An
         // anchored future residual has a different root and must retain an
         // open suffix here; the enclosing transition performs the loop check.
-        let nested_observation = TemporalObservation {
-            closure: if matches!(observation.closure, TemporalClosure::Loop { .. }) {
-                TemporalClosure::Open
-            } else {
-                observation.closure
-            },
-            ..observation
-        };
+        let nested_observation = nested_residual_observation(observation);
         let mut next = Vec::new();
         for state in &residual.states {
             check_cancellation(cancelled, *used_work)?;
@@ -1710,8 +1930,8 @@ impl TemporalProgram {
             _ => None,
         };
         let active_root_plans = self.past_plans_for_root(state.root)?;
-        let active_acceptance = acceptance_obligations(&self.rows, state.root, checked_loop)
-            .map_err(|error| match error {
+        let active_acceptance =
+            acceptance_obligations(&self.rows, state.root, true).map_err(|error| match error {
                 TemporalCompileError::Allocation => TemporalError::Allocation,
                 TemporalCompileError::CountOverflow => TemporalError::CountOverflow,
                 TemporalCompileError::InvalidPreparedGraph => TemporalError::InvalidProgramRow,
@@ -3444,6 +3664,17 @@ fn temporal_continuation(task: TemporalTask, delta: u64) -> TemporalTask {
     }
 }
 
+fn nested_residual_observation(observation: TemporalObservation<'_>) -> TemporalObservation<'_> {
+    TemporalObservation {
+        closure: if matches!(observation.closure, TemporalClosure::Loop { .. }) {
+            TemporalClosure::Open
+        } else {
+            observation.closure
+        },
+        ..observation
+    }
+}
+
 fn temporal_has_next(task: TemporalTask, delta: u64) -> bool {
     task.end.is_none_or(|end| end >= delta)
 }
@@ -3460,7 +3691,7 @@ fn temporal_can_continue(
     match closure {
         TemporalClosure::Finite => task.end.is_none_or(|end| end > 0),
         TemporalClosure::Loop { .. } if checked_loop => {
-            distance == DistanceMode::Counted && task.end.is_some()
+            task.end.is_none() || (distance == DistanceMode::Counted && task.end.is_some())
         }
         TemporalClosure::Loop { .. } => task.end.is_none(),
         TemporalClosure::Open => match distance {

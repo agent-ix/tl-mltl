@@ -11,7 +11,8 @@ use tl_mltl::discrete::{
     ExecutionRestoreError, ExecutionRestoreHost, ExecutionRollbackError, PreparedPropertyKey,
     TemporalActivationMode, TemporalBindingContext, TemporalBindingIdentity, TemporalCancellation,
     TemporalClosure, TemporalFormulaKind, TemporalLimits, TemporalLoopAdmission, TemporalLoopScope,
-    TemporalMark, TemporalObservation, TemporalProgram, TemporalState,
+    TemporalMark, TemporalObservation, TemporalProgram, TemporalQualificationResolution,
+    TemporalQualificationState, TemporalState,
 };
 use tl_mltl::{
     AdvanceInput, AdvanceResult, AtomCell, AtomCellIdentity, DiscreteEvaluationLimits,
@@ -1531,6 +1532,180 @@ fn temporal_ordered_transition_marks_match_independent_operator_oracle() {
     }
 }
 
+#[doc = "Trace: FR-114-AC-2, FR-114-AC-3, FR-114-AC-7"]
+#[cfg(feature = "independent-checking")]
+#[test]
+fn temporal_reference_derives_full_boolean_future_successors_and_marks() {
+    use tl_oracle::{Formula as F, Interval as I};
+
+    let atom = || Box::new(F::Atom(PropositionId(0)));
+    let neg_atom = || Box::new(F::Not(atom()));
+    let zero = I::Closed { start: 0, end: 0 };
+    let cases = [
+        F::Atom(PropositionId(0)),
+        F::Not(atom()),
+        F::And(atom(), neg_atom()),
+        F::Or(atom(), neg_atom()),
+        F::Future(zero, atom()),
+        F::Globally(zero, atom()),
+        F::Until(zero, atom(), neg_atom()),
+        F::Release(zero, atom(), neg_atom()),
+    ];
+    let slots = one_slot();
+    let extent = DiscreteExtent::Closed { last: 0 };
+    let context = TemporalBindingContext {
+        stream: ExecutionStream {
+            extent,
+            origin: 0,
+            cutoff: Some(0),
+            active: true,
+        },
+        distance: DistanceMode::Position,
+        activation: TemporalActivationMode::Origin,
+    };
+    let limits = TemporalLimits {
+        max_states: 16,
+        max_marks: 32,
+        max_work: 256,
+        max_past_positions: 4,
+    };
+
+    for (case_index, formula) in cases.iter().enumerate() {
+        let mut nodes = Vec::new();
+        let graph_root = lower_discrete_oracle_formula(formula, &mut nodes);
+        let graph = DiscreteGraphInput {
+            edition: DISCRETE_GRAPH_V1,
+            profile: "mltl.closed-trace/v1",
+            extent,
+            root: graph_root,
+            prepared_formula: PreparedFormulaIdentity::new(97_000 + case_index as u64),
+            nodes: &nodes,
+            atom_slots: &slots,
+        };
+        let (plan, _host) = prepare_plan(
+            graph,
+            ExecutionRegistryIdentity::new(97_000 + case_index as u64),
+            limits(),
+        );
+        let program = TemporalProgram::compile(plan.property()).expect("reference case compiles");
+        for (negative_root, root) in [
+            (false, program.positive_root()),
+            (true, program.negative_root()),
+        ] {
+            let reference_formula = if negative_root {
+                F::Not(Box::new(formula.clone()))
+            } else {
+                formula.clone()
+            };
+            // This table is stated from the source formula's independent truth
+            // equation and branch order. It does not inspect compiled NNF rows.
+            let assignment_order = match (formula, negative_root) {
+                (F::Or(_, _), false) => [true, false],
+                (F::And(_, _), true) => [false, true],
+                _ => [true, false],
+            };
+            let mut expected = Vec::new();
+            for value in assignment_order {
+                let word = [BTreeMap::from([(PropositionId(0), value)])];
+                if !tl_oracle::evaluate_closed_trace_v1(
+                    &reference_formula,
+                    &word,
+                    0,
+                    tl_oracle::Limits::default(),
+                )
+                .expect("independent finite equation admits one cell")
+                {
+                    continue;
+                }
+                let obligation = matches!(
+                    (formula, negative_root),
+                    (F::Future(_, _) | F::Until(_, _, _), false)
+                        | (F::Globally(_, _) | F::Release(_, _, _), true)
+                );
+                let mut marks = Vec::new();
+                if obligation {
+                    marks.push(TemporalMark::Acceptance {
+                        obligation: 0,
+                        accepting: true,
+                    });
+                }
+                marks.push(TemporalMark::CellResolution {
+                    slot: 0,
+                    identity: 97_001,
+                    missing: false,
+                    value,
+                });
+                expected.push((
+                    TemporalQualificationState {
+                        root_occurrence: graph_root,
+                        binding: TemporalBindingIdentity::new(0),
+                        context,
+                        position: Some(0),
+                        age: 0,
+                        total_age: 0,
+                        pending: Vec::new(),
+                        resolutions: vec![TemporalQualificationResolution {
+                            slot: 0,
+                            identity: 97_001,
+                            missing: false,
+                            value,
+                        }],
+                        past_banks: Vec::new(),
+                        deferred_past: Vec::new(),
+                    },
+                    marks,
+                ));
+            }
+            let actual = program
+                .initial_with_root(
+                    root,
+                    context,
+                    TemporalObservation {
+                        position: 0,
+                        progressed: true,
+                        counted_edge: false,
+                        active: true,
+                        closure: TemporalClosure::Finite,
+                        atoms: &[AtomCell::Conflicting(AtomCellIdentity::new(97_001))],
+                    },
+                    limits,
+                )
+                .expect("unknown cell yields ordered successors")
+                .into_iter()
+                .map(|transition| {
+                    Ok((
+                        program.qualification_snapshot(&transition.state)?,
+                        transition.marks,
+                    ))
+                })
+                .collect::<Result<Vec<_>, tl_mltl::discrete::TemporalError>>()
+                .expect("qualification snapshot succeeds");
+            assert_eq!(
+                actual, expected,
+                "formula={formula:?} negative={negative_root}"
+            );
+
+            if !expected.is_empty() {
+                let mut state_mutation = expected.clone();
+                state_mutation[0].0.root_occurrence =
+                    state_mutation[0].0.root_occurrence.saturating_add(1000);
+                assert_ne!(state_mutation, expected, "state mutation is observable");
+                let mut mark_mutation = expected.clone();
+                let last = mark_mutation[0].1.len() - 1;
+                if let TemporalMark::CellResolution { value, .. } = &mut mark_mutation[0].1[last] {
+                    *value = !*value;
+                }
+                assert_ne!(mark_mutation, expected, "mark mutation is observable");
+                if expected.len() > 1 {
+                    let mut order_mutation = expected.clone();
+                    order_mutation.reverse();
+                    assert_ne!(order_mutation, expected, "order mutation is observable");
+                }
+            }
+        }
+    }
+}
+
 #[doc = "Trace: FR-114-AC-2, FR-114-AC-7"]
 #[test]
 fn temporal_future_inside_past_matches_independent_window_equation() {
@@ -2986,6 +3161,245 @@ fn temporal_zero_count_bounded_future_recurs_only_with_owner_admission() {
         )
         .expect("authorized zero-count U recurrence advances");
     assert!(!until_loop.is_empty());
+}
+
+#[doc = "Trace: FR-114-AC-2, FR-114-AC-4, FR-114-AC-7"]
+#[test]
+fn temporal_mixed_bounded_unbounded_loop_keeps_declared_obligation_ids() {
+    let nodes = [
+        DiscreteNode {
+            occurrence_index: 0,
+            subformula: PreparedSubformulaIdentity::new(98_301),
+            kind: DiscreteNodeKind::Atom { slot: 0 },
+        },
+        DiscreteNode {
+            occurrence_index: 1,
+            subformula: PreparedSubformulaIdentity::new(98_302),
+            kind: DiscreteNodeKind::Atom { slot: 1 },
+        },
+        DiscreteNode {
+            occurrence_index: 2,
+            subformula: PreparedSubformulaIdentity::new(98_303),
+            kind: DiscreteNodeKind::Future {
+                interval: DiscreteInterval {
+                    start: 0,
+                    end: Some(0),
+                },
+                operand: 0,
+            },
+        },
+        DiscreteNode {
+            occurrence_index: 3,
+            subformula: PreparedSubformulaIdentity::new(98_304),
+            kind: DiscreteNodeKind::Future {
+                interval: DiscreteInterval {
+                    start: 0,
+                    end: None,
+                },
+                operand: 1,
+            },
+        },
+        DiscreteNode {
+            occurrence_index: 4,
+            subformula: PreparedSubformulaIdentity::new(98_305),
+            kind: DiscreteNodeKind::And { left: 2, right: 3 },
+        },
+    ];
+    let slots = [
+        DiscreteAtomSlot::new(AtomSlotIdentity::new(98_301)),
+        DiscreteAtomSlot::new(AtomSlotIdentity::new(98_302)),
+    ];
+    let extent = DiscreteExtent::Open { origin: 0 };
+    let graph = atom_graph("tl-syntax.mixed-finite/v1", extent, &nodes, &slots);
+    let (plan, _host) = prepare_plan(graph, ExecutionRegistryIdentity::new(98_301), limits());
+    let program = TemporalProgram::compile(plan.property()).expect("mixed formula compiles");
+    let obligations = program
+        .acceptance_obligations_for_root(program.positive_root())
+        .expect("stable mixed recurrence mapping");
+    let bounded = obligations
+        .iter()
+        .find(|obligation| obligation.source_occurrence == 98_303)
+        .expect("bounded F has a declared recurrence identity");
+    let unbounded = obligations
+        .iter()
+        .find(|obligation| obligation.source_occurrence == 98_304)
+        .expect("unbounded F has a declared recurrence identity");
+    assert_ne!(bounded.id, unbounded.id);
+    let binding = TemporalBindingIdentity::new(98_301);
+    let context = TemporalBindingContext {
+        stream: ExecutionStream {
+            extent,
+            origin: 0,
+            cutoff: None,
+            active: true,
+        },
+        distance: DistanceMode::Counted,
+        activation: TemporalActivationMode::Origin,
+    };
+    let limits = TemporalLimits {
+        max_states: 8,
+        max_marks: 16,
+        max_work: 128,
+        max_past_positions: 4,
+    };
+    let initial = program
+        .initial_for_binding(
+            program.positive_root(),
+            binding,
+            context,
+            TemporalObservation {
+                position: 0,
+                progressed: true,
+                counted_edge: false,
+                active: true,
+                closure: TemporalClosure::Open,
+                atoms: &[AtomCell::Known(true), AtomCell::Known(false)],
+            },
+            limits,
+        )
+        .expect("open prefix progresses");
+    assert!(initial.iter().any(|transition| transition.marks.contains(
+        &TemporalMark::Acceptance {
+            obligation: unbounded.id,
+            accepting: false,
+        }
+    )));
+    let closure = TemporalObservation {
+        position: 1,
+        progressed: true,
+        counted_edge: false,
+        active: false,
+        closure: TemporalClosure::Loop {
+            target: &initial[0].state,
+        },
+        atoms: &[AtomCell::Known(true), AtomCell::Known(false)],
+    };
+    let closed = program
+        .advance_checked_loop(
+            binding,
+            &initial[0].state,
+            closure,
+            limits,
+            &ExactLoopAdmission {
+                target: initial[0].state.clone(),
+                root: program.positive_root(),
+                binding,
+                closing_position: 1,
+                counted_edge: false,
+            },
+            None,
+        )
+        .expect("owner-admitted mixed closure progresses");
+    assert!(
+        closed.iter().any(|transition| {
+            transition.marks.contains(&TemporalMark::Acceptance {
+            obligation: unbounded.id,
+            accepting: false,
+        }) && transition.marks.iter().any(|mark| {
+            matches!(mark, TemporalMark::Acceptance { obligation, .. } if *obligation == bounded.id)
+        })
+        }),
+        "bounded and unbounded marks use the same public IDs on closure"
+    );
+}
+
+#[doc = "Trace: FR-114-AC-2, FR-114-AC-7"]
+#[test]
+fn temporal_fresh_future_inside_past_uses_nested_open_closure() {
+    let nodes = [
+        DiscreteNode {
+            occurrence_index: 0,
+            subformula: PreparedSubformulaIdentity::new(98_401),
+            kind: DiscreteNodeKind::Atom { slot: 0 },
+        },
+        DiscreteNode {
+            occurrence_index: 1,
+            subformula: PreparedSubformulaIdentity::new(98_402),
+            kind: DiscreteNodeKind::Future {
+                interval: DiscreteInterval {
+                    start: 0,
+                    end: Some(1),
+                },
+                operand: 0,
+            },
+        },
+        DiscreteNode {
+            occurrence_index: 2,
+            subformula: PreparedSubformulaIdentity::new(98_403),
+            kind: DiscreteNodeKind::Once {
+                interval: DiscreteInterval {
+                    start: 0,
+                    end: Some(1),
+                },
+                operand: 1,
+            },
+        },
+    ];
+    let slots = one_slot();
+    let extent = DiscreteExtent::Open { origin: 0 };
+    let graph = atom_graph("tl-syntax.mixed-finite/v1", extent, &nodes, &slots);
+    let (plan, _host) = prepare_plan(graph, ExecutionRegistryIdentity::new(98_401), limits());
+    let program = TemporalProgram::compile(plan.property()).expect("nested formula compiles");
+    let binding = TemporalBindingIdentity::new(98_401);
+    let context = TemporalBindingContext {
+        stream: ExecutionStream {
+            extent,
+            origin: 0,
+            cutoff: None,
+            active: true,
+        },
+        distance: DistanceMode::Counted,
+        activation: TemporalActivationMode::Origin,
+    };
+    let limits = TemporalLimits {
+        max_states: 16,
+        max_marks: 32,
+        max_work: 256,
+        max_past_positions: 8,
+    };
+    let initial = program
+        .initial_for_binding(
+            program.positive_root(),
+            binding,
+            context,
+            TemporalObservation {
+                position: 0,
+                progressed: true,
+                counted_edge: false,
+                active: true,
+                closure: TemporalClosure::Open,
+                atoms: &[AtomCell::Known(false)],
+            },
+            limits,
+        )
+        .expect("first anchored sample progresses");
+    let closure = TemporalObservation {
+        position: 1,
+        progressed: true,
+        counted_edge: false,
+        active: false,
+        closure: TemporalClosure::Loop {
+            target: &initial[0].state,
+        },
+        atoms: &[AtomCell::Known(false)],
+    };
+    let transitions = program
+        .advance_checked_loop(
+            binding,
+            &initial[0].state,
+            closure,
+            limits,
+            &ExactLoopAdmission {
+                target: initial[0].state.clone(),
+                root: program.positive_root(),
+                binding,
+                closing_position: 1,
+                counted_edge: false,
+            },
+            None,
+        )
+        .expect("outer closure is translated for a fresh anchored future root");
+    assert!(!transitions.is_empty());
 }
 
 #[doc = "Trace: FR-114-AC-2"]
