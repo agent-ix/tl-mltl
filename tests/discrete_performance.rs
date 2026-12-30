@@ -4,22 +4,22 @@ use std::{
     env, fs,
     process::{Command, Stdio},
     sync::{
-        Arc,
         atomic::{AtomicU64, Ordering},
+        Arc,
     },
     time::{Duration, Instant},
 };
 
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use tl_mltl::{
     AdvanceInput, AtomCell, AtomCellIdentity, DiscreteEvaluationLimits, DistanceMode,
     ExecutionBindingIdentity, ExecutionHost, ExecutionLimits, ExecutionRegistryIdentity,
     ExecutionState, ExecutionStream, HostStop, PreparationLimits, PreparedPlan, StorageReservation,
 };
 use tl_syntax::formula::discrete::{
-    AtomSlotIdentity, DISCRETE_GRAPH_V1, DiscreteAtomSlot, DiscreteExtent, DiscreteGraphInput,
-    DiscreteGraphLimits, DiscreteNode, DiscreteNodeKind, PreparedFormulaIdentity,
-    PreparedSubformulaIdentity,
+    AtomSlotIdentity, DiscreteAtomSlot, DiscreteExtent, DiscreteGraphInput, DiscreteGraphLimits,
+    DiscreteNode, DiscreteNodeKind, PreparedFormulaIdentity, PreparedSubformulaIdentity,
+    DISCRETE_GRAPH_V1,
 };
 
 #[derive(Default)]

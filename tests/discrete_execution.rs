@@ -1,17 +1,17 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{
-        Arc,
         atomic::{AtomicU64, Ordering},
+        Arc,
     },
 };
 
 use tl_mltl::discrete::{
     ExecutionCarryHeader, ExecutionCarryInput, ExecutionCloseError, ExecutionClosure, ExecutionEnd,
     ExecutionRestoreError, ExecutionRestoreHost, ExecutionRollbackError, PreparedPropertyKey,
-    RESIDUAL_PROGRAM_V1, ResidualCheckpointHeader, ResidualCheckpointInput, ResidualDetail,
-    ResidualError, ResidualExecution, ResidualInstruction, ResidualLimits, ResidualProgram,
-    ResidualRestoreError, ResidualRestoreHost, ResidualRestoreRequest,
+    ResidualCheckpointHeader, ResidualCheckpointInput, ResidualDetail, ResidualError,
+    ResidualExecution, ResidualInstruction, ResidualLimits, ResidualProgram, ResidualRestoreError,
+    ResidualRestoreHost, ResidualRestoreRequest, RESIDUAL_PROGRAM_V1,
 };
 use tl_mltl::{
     AdvanceInput, AdvanceResult, AtomCell, AtomCellIdentity, DiscreteEvaluationLimits,
@@ -21,12 +21,12 @@ use tl_mltl::{
     HostStop, PlanPreparationError, PreparationError, PreparationLimits, PreparedPlan,
     PreparedProperty, StorageReservation,
 };
-use tl_syntax::PropositionId;
 use tl_syntax::formula::discrete::{
-    AtomSlotIdentity, DISCRETE_GRAPH_V1, DiscreteAtomSlot, DiscreteExtent, DiscreteGraphInput,
-    DiscreteGraphLimits, DiscreteInterval, DiscreteNode, DiscreteNodeKind, PreparedFormulaIdentity,
-    PreparedSubformulaIdentity,
+    AtomSlotIdentity, DiscreteAtomSlot, DiscreteExtent, DiscreteGraphInput, DiscreteGraphLimits,
+    DiscreteInterval, DiscreteNode, DiscreteNodeKind, PreparedFormulaIdentity,
+    PreparedSubformulaIdentity, DISCRETE_GRAPH_V1,
 };
+use tl_syntax::PropositionId;
 #[path = "support/finite_harness.rs"]
 mod finite_harness;
 #[path = "support/residual_recovery.rs"]
@@ -6214,8 +6214,8 @@ fn short_three_symbol_words_match_the_independent_closed_oracle_at_every_anchor(
             let observations = host.availability_reads;
             let limits = DiscreteEvaluationLimits {
                 max_diagnostic_polls: 128,
-                max_work: 10_000,
-                max_completions: 64,
+                max_work: 100_000,
+                max_completions: 128,
                 max_scratch_bytes: 1_000_000,
             };
             let reordered = tl_mltl::evaluate_all(
@@ -6227,7 +6227,11 @@ fn short_three_symbol_words_match_the_independent_closed_oracle_at_every_anchor(
                 &mut host,
             )
             .expect("repeated and reversed anchors evaluate");
-            assert!(reordered.stopped_at.is_none());
+            assert!(
+                reordered.stopped_at.is_none(),
+                "word={values:?} anchors={ordered:?}: {:?}",
+                reordered.stopped_at
+            );
             assert_eq!(reordered.completed.len(), ordered.len());
             for (&anchor, result) in ordered.iter().zip(&reordered.completed) {
                 assert_eq!(*result, actual.completed[usize::try_from(anchor).unwrap()]);

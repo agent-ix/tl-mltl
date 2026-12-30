@@ -1,12 +1,12 @@
 use proptest::prelude::*;
 use serde_json::json;
 use tl_mltl::{
-    ClockBinding, ClockError, ClockSample, EvaluationError, EvaluationLimits, ExactNumber,
-    ExactNumberError, HistoryError, HistoryRequirementError, HorizonError, OwnerHistoryState,
-    PastEvaluationError, PastEvaluationLimits, PastEvaluationRelationInput, PastEvaluationReport,
-    PastResultRelationKind, PastResultValidationError, PositionHistoryDocument,
-    PositionHistorySource, PositionObservation, UnsupportedClockKind, analyze_horizon,
-    analyze_required_history, evaluate_closed, evaluate_past, fixed_sample_instant,
+    analyze_horizon, analyze_required_history, evaluate_closed, evaluate_past,
+    fixed_sample_instant, ClockBinding, ClockError, ClockSample, EvaluationError, EvaluationLimits,
+    ExactNumber, ExactNumberError, HistoryError, HistoryRequirementError, HorizonError,
+    OwnerHistoryState, PastEvaluationError, PastEvaluationLimits, PastEvaluationRelationInput,
+    PastEvaluationReport, PastResultRelationKind, PastResultValidationError,
+    PositionHistoryDocument, PositionHistorySource, PositionObservation, UnsupportedClockKind,
 };
 use tl_syntax::{
     Formula, Interval, Node, NodeId, NodeKind, PropositionId, SemanticProfile, SourceSpan,
