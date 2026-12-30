@@ -9,9 +9,9 @@ use std::{
 use tl_mltl::discrete::{
     ExecutionCarryHeader, ExecutionCarryInput, ExecutionCloseError, ExecutionClosure, ExecutionEnd,
     ExecutionRestoreError, ExecutionRestoreHost, ExecutionRollbackError, PreparedPropertyKey,
-    TemporalActivationMode, TemporalBindingContext, TemporalBindingIdentity, TemporalClosure,
-    TemporalFormulaKind, TemporalLimits, TemporalLoopAdmission, TemporalLoopScope, TemporalMark,
-    TemporalObservation, TemporalProgram, TemporalState,
+    TemporalActivationMode, TemporalBindingContext, TemporalBindingIdentity, TemporalCancellation,
+    TemporalClosure, TemporalFormulaKind, TemporalLimits, TemporalLoopAdmission, TemporalLoopScope,
+    TemporalMark, TemporalObservation, TemporalProgram, TemporalState,
 };
 use tl_mltl::{
     AdvanceInput, AdvanceResult, AtomCell, AtomCellIdentity, DiscreteEvaluationLimits,
