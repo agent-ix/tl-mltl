@@ -1971,7 +1971,7 @@ fn temporal_reference_derives_ordinary_and_checked_loop_states() {
 
     let slot = one_slot();
     let open = DiscreteExtent::Open { origin: 0 };
-    let limits = TemporalLimits {
+    let temporal_limits = TemporalLimits {
         max_states: 8,
         max_marks: 16,
         max_work: 128,
@@ -2028,7 +2028,7 @@ fn temporal_reference_derives_ordinary_and_checked_loop_states() {
                 closure: TemporalClosure::Open,
                 atoms: &[AtomCell::Known(false)],
             },
-            limits,
+            temporal_limits,
         )
         .expect("ordinary F prefix starts");
     let closed = unbounded
@@ -2045,7 +2045,7 @@ fn temporal_reference_derives_ordinary_and_checked_loop_states() {
                 },
                 atoms: &[AtomCell::Known(false)],
             },
-            limits,
+            temporal_limits,
         )
         .expect("ordinary unbounded closure needs no admission loan");
     assert_eq!(closed.len(), 1);
@@ -2133,7 +2133,7 @@ fn temporal_reference_derives_ordinary_and_checked_loop_states() {
                 closure: TemporalClosure::Open,
                 atoms: &[AtomCell::Known(false)],
             },
-            limits,
+            temporal_limits,
         )
         .expect("bounded F open prefix retains the zero-count continuation");
     let checked = bounded
@@ -2150,7 +2150,7 @@ fn temporal_reference_derives_ordinary_and_checked_loop_states() {
                 },
                 atoms: &[AtomCell::Known(false)],
             },
-            limits,
+            temporal_limits,
             &ExactLoopAdmission {
                 target: bounded_initial[0].state.clone(),
                 root: bounded.positive_root(),
