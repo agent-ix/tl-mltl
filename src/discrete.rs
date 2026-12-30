@@ -5,9 +5,10 @@ use std::mem::size_of;
 #[path = "discrete/temporal.rs"]
 mod temporal;
 pub use temporal::{
-    TemporalAcceptanceObligation, TemporalActivationMode, TemporalBindingContext, TemporalClosure,
-    TemporalCompileError, TemporalError, TemporalFormulaKind, TemporalFormulaRow, TemporalLimits,
-    TemporalMark, TemporalObservation, TemporalProgram, TemporalState, TemporalTransition,
+    TemporalAcceptanceObligation, TemporalActivationMode, TemporalBindingContext,
+    TemporalBindingIdentity, TemporalClosure, TemporalCompileError, TemporalError,
+    TemporalFormulaKind, TemporalFormulaRow, TemporalLimits, TemporalMark, TemporalObservation,
+    TemporalProgram, TemporalState, TemporalTransition,
 };
 
 use tl_syntax::formula::discrete::{

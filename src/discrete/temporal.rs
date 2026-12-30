@@ -123,6 +123,18 @@ pub struct TemporalBindingContext {
     pub activation: TemporalActivationMode,
 }
 
+/// Owner-issued identity for one independent property binding or activation lane.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct TemporalBindingIdentity(u64);
+
+impl TemporalBindingIdentity {
+    /// Creates an identity supplied by the C5 binding owner.
+    #[must_use]
+    pub const fn new(value: u64) -> Self {
+        Self(value)
+    }
+}
+
 /// Stream boundary for one temporal observation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TemporalClosure<'a> {
@@ -170,6 +182,7 @@ pub struct TemporalLimits {
 pub struct TemporalState {
     property: super::PreparedPropertyKey,
     root: u64,
+    binding: TemporalBindingIdentity,
     context: TemporalBindingContext,
     position: Option<u64>,
     age: u64,
@@ -186,6 +199,7 @@ impl PartialEq for TemporalState {
         let other_has_past = !other.past_memory.is_empty() || !other.deferred_past.is_empty();
         self.property == other.property
             && self.root == other.root
+            && self.binding == other.binding
             && self.context == other.context
             && self_has_past == other_has_past
             && (!self_has_past || (self.age == other.age && self.total_age == other.total_age))
@@ -207,6 +221,7 @@ impl TemporalState {
     pub fn same_repeatable_identity(&self, other: &Self) -> bool {
         self.property == other.property
             && self.root == other.root
+            && self.binding == other.binding
             && self.context == other.context
             && self.pending == other.pending
             && self.resolutions == other.resolutions
@@ -220,6 +235,7 @@ impl TemporalState {
         Ok(Self {
             property: self.property,
             root: self.root,
+            binding: self.binding,
             context: self.context,
             position: self.position,
             age: self.age,
@@ -263,10 +279,20 @@ fn try_map_vec<T, U>(source: Vec<T>, mut map: impl FnMut(T) -> U) -> Result<Vec<
     Ok(mapped)
 }
 
+fn singleton<T>(item: T) -> Result<Vec<T>, TemporalError> {
+    let mut result = Vec::new();
+    result
+        .try_reserve_exact(1)
+        .map_err(|_| TemporalError::Allocation)?;
+    result.push(item);
+    Ok(result)
+}
+
 impl Hash for TemporalState {
     fn hash<H: Hasher>(&self, state: &mut H) {
         self.property.hash(state);
         self.root.hash(state);
+        self.binding.hash(state);
         self.context.hash(state);
         let has_past = !self.past_memory.is_empty() || !self.deferred_past.is_empty();
         has_past.hash(state);
@@ -820,7 +846,26 @@ impl TemporalProgram {
         observation: TemporalObservation<'_>,
         limits: TemporalLimits,
     ) -> Result<Vec<TemporalTransition>, TemporalError> {
-        self.initial_with_root_controlled(root, context, observation, limits, None)
+        self.initial_with_root_controlled(
+            root,
+            TemporalBindingIdentity::new(0),
+            context,
+            observation,
+            limits,
+            None,
+        )
+    }
+
+    /// Starts a selected NNF root under a caller-owned binding identity.
+    pub fn initial_for_binding(
+        &self,
+        root: u64,
+        binding: TemporalBindingIdentity,
+        context: TemporalBindingContext,
+        observation: TemporalObservation<'_>,
+        limits: TemporalLimits,
+    ) -> Result<Vec<TemporalTransition>, TemporalError> {
+        self.initial_with_root_controlled(root, binding, context, observation, limits, None)
     }
 
     /// Starts a selected NNF root while observing caller-owned cancellation.
@@ -832,12 +877,20 @@ impl TemporalProgram {
         limits: TemporalLimits,
         cancelled: &AtomicBool,
     ) -> Result<Vec<TemporalTransition>, TemporalError> {
-        self.initial_with_root_controlled(root, context, observation, limits, Some(cancelled))
+        self.initial_with_root_controlled(
+            root,
+            TemporalBindingIdentity::new(0),
+            context,
+            observation,
+            limits,
+            Some(cancelled),
+        )
     }
 
     fn initial_with_root_controlled(
         &self,
         root: u64,
+        binding: TemporalBindingIdentity,
         context: TemporalBindingContext,
         observation: TemporalObservation<'_>,
         limits: TemporalLimits,
@@ -890,6 +943,7 @@ impl TemporalProgram {
         let state = TemporalState {
             property: self.property,
             root,
+            binding,
             context,
             position: None,
             age: 0,
@@ -909,7 +963,18 @@ impl TemporalProgram {
         observation: TemporalObservation<'_>,
         limits: TemporalLimits,
     ) -> Result<Vec<TemporalTransition>, TemporalError> {
-        self.advance_controlled(state, observation, limits, None)
+        self.advance_controlled(state, None, observation, limits, None)
+    }
+
+    /// Advances a state only when it belongs to the supplied owner binding.
+    pub fn advance_for_binding(
+        &self,
+        binding: TemporalBindingIdentity,
+        state: &TemporalState,
+        observation: TemporalObservation<'_>,
+        limits: TemporalLimits,
+    ) -> Result<Vec<TemporalTransition>, TemporalError> {
+        self.advance_controlled(state, Some(binding), observation, limits, None)
     }
 
     /// Advances a binding-local state while observing caller-owned cancellation.
@@ -920,17 +985,21 @@ impl TemporalProgram {
         limits: TemporalLimits,
         cancelled: &AtomicBool,
     ) -> Result<Vec<TemporalTransition>, TemporalError> {
-        self.advance_controlled(state, observation, limits, Some(cancelled))
+        self.advance_controlled(state, None, observation, limits, Some(cancelled))
     }
 
     fn advance_controlled(
         &self,
         state: &TemporalState,
+        expected_binding: Option<TemporalBindingIdentity>,
         observation: TemporalObservation<'_>,
         limits: TemporalLimits,
         cancelled: Option<&AtomicBool>,
     ) -> Result<Vec<TemporalTransition>, TemporalError> {
         check_cancellation(cancelled)?;
+        if expected_binding.is_some_and(|binding| binding != state.binding) {
+            return Err(TemporalError::BindingMismatch);
+        }
         if state.property != self.property {
             return Err(TemporalError::PropertyMismatch);
         }
@@ -1190,6 +1259,7 @@ impl TemporalProgram {
 
     fn start_future_residual(
         &self,
+        binding: TemporalBindingIdentity,
         context: TemporalBindingContext,
         root: u64,
         observation: TemporalObservation<'_>,
@@ -1213,8 +1283,9 @@ impl TemporalProgram {
                 .past_memory
                 .iter()
                 .find(|memory| memory.row == plan.row)
-                .cloned()
-                .unwrap_or_else(|| TemporalPastMemory {
+                .map(try_clone_past_memory)
+                .transpose()?
+                .unwrap_or(TemporalPastMemory {
                     row: plan.row,
                     samples: Vec::new(),
                 });
@@ -1233,6 +1304,7 @@ impl TemporalProgram {
         let state = TemporalState {
             property: self.property,
             root,
+            binding,
             context,
             position: Some(observation.position),
             age: seed.age,
@@ -1320,7 +1392,10 @@ impl TemporalProgram {
         check_cancellation(cancelled)?;
         let loop_target = match observation.closure {
             TemporalClosure::Loop { target } => {
-                if target.property != self.property || target.context != state.context {
+                if target.property != self.property
+                    || target.root != state.root
+                    || target.context != state.context
+                {
                     return Err(TemporalError::LoopTargetMismatch);
                 }
                 if state.context.distance == DistanceMode::Counted && !observation.counted_edge {
@@ -1410,6 +1485,7 @@ impl TemporalProgram {
                 &active_plans,
                 &self.rows,
                 &self.read_order,
+                state.binding,
                 state.context,
                 &observation,
                 delta,
@@ -1430,6 +1506,7 @@ impl TemporalProgram {
                 let next_state = TemporalState {
                     property: self.property,
                     root: state.root,
+                    binding: state.binding,
                     context: state.context,
                     position: Some(observation.position),
                     age,
@@ -1439,7 +1516,7 @@ impl TemporalProgram {
                     past_memory: branch.past_memory,
                     deferred_past: branch.deferred_past,
                 };
-                marks.sort_by_key(mark_order);
+                marks.sort_unstable_by_key(mark_order);
                 if let Some(existing) = complete
                     .iter_mut()
                     .find(|transition| transition.state == next_state)
@@ -1453,7 +1530,7 @@ impl TemporalProgram {
                             existing.marks.push(mark);
                         }
                     }
-                    existing.marks.sort_by_key(mark_order);
+                    existing.marks.sort_unstable_by_key(mark_order);
                 } else {
                     if complete.len()
                         >= usize::try_from(limits.max_states)
@@ -1717,7 +1794,11 @@ impl TemporalProgram {
                 let existential =
                     matches!(row.kind, TemporalFormulaKind::Future { .. }) == task.positive;
                 let continuation = temporal_continuation(task, 0);
-                let can_continue = temporal_has_next(task, 0);
+                let can_continue = !task.expired
+                    && match state.context.distance {
+                        DistanceMode::Position => task.end.is_none_or(|end| end > 0),
+                        DistanceMode::Counted => true,
+                    };
                 if existential {
                     if can_continue {
                         let mut continuing = branch.try_clone_branch()?;
@@ -1868,7 +1949,7 @@ impl TemporalProgram {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 struct ExpansionBranch {
     work: Vec<TemporalTask>,
     next: Vec<TemporalTask>,
@@ -2209,6 +2290,7 @@ fn seed_past_memory(
     plans: &[TemporalPastPlan],
     rows: &[TemporalFormulaRow],
     read_order: &[u64],
+    binding: TemporalBindingIdentity,
     context: TemporalBindingContext,
     observation: &TemporalObservation<'_>,
     delta: u64,
@@ -2229,7 +2311,8 @@ fn seed_past_memory(
                 .past_memory
                 .iter()
                 .find(|memory| memory.row == plan.row)
-                .cloned()
+                .map(try_clone_past_memory)
+                .transpose()?
                 .ok_or(TemporalError::InvalidProgramRow)?;
             for sample in &mut memory.samples {
                 sample.distance = sample
@@ -2284,6 +2367,7 @@ fn seed_past_memory(
                 let left_branches: Vec<(ExpansionBranch, bool, Option<TemporalFutureResidual>)> =
                     if program.formula_contains_future(plan.left)? {
                         let residual = program.start_future_residual(
+                            binding,
                             context,
                             plan.left,
                             *observation,
@@ -2332,6 +2416,7 @@ fn seed_past_memory(
                             only
                         } else if program.formula_contains_future(right)? {
                             let residual = program.start_future_residual(
+                                binding,
                                 context,
                                 right,
                                 *observation,
@@ -2436,8 +2521,8 @@ fn resolve_formula(
         .get(row_index)
         .ok_or(TemporalError::InvalidProgramRow)?;
     match row.kind {
-        TemporalFormulaKind::True => Ok(vec![(branch, true)]),
-        TemporalFormulaKind::False => Ok(vec![(branch, false)]),
+        TemporalFormulaKind::True => singleton((branch, true)),
+        TemporalFormulaKind::False => singleton((branch, false)),
         TemporalFormulaKind::Literal { slot, positive } => {
             let read_index = read_order
                 .iter()
@@ -2448,7 +2533,7 @@ fn resolve_formula(
                 .get(read_index)
                 .ok_or(TemporalError::AtomCountMismatch)?;
             match cell {
-                AtomCell::Known(value) => Ok(vec![(branch, value == positive)]),
+                AtomCell::Known(value) => singleton((branch, value == positive)),
                 AtomCell::Missing(identity) | AtomCell::Conflicting(identity) => {
                     if let Some(resolution) = branch
                         .resolutions
@@ -2468,7 +2553,7 @@ fn resolve_formula(
                             resolution.value,
                         )?;
                         let value = resolution.value == positive;
-                        return Ok(vec![(branch, value)]);
+                        return singleton((branch, value));
                     }
                     let missing = matches!(cell, AtomCell::Missing(_));
                     let mut values = Vec::new();
@@ -2933,6 +3018,9 @@ fn push_branch(
     branch: ExpansionBranch,
     limits: TemporalLimits,
 ) -> Result<(), TemporalError> {
+    if stack.contains(&branch) {
+        return Ok(());
+    }
     if stack.len()
         >= usize::try_from(limits.max_states).map_err(|_| TemporalError::CountOverflow)?
     {
