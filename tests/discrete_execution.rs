@@ -2624,6 +2624,49 @@ fn temporal_zero_count_bounded_future_recurs_only_with_owner_admission() {
         Err(tl_mltl::discrete::TemporalError::InvalidClosure),
         "a loan scoped to another closing visit is refused"
     );
+    let middle = program
+        .advance_for_binding(
+            binding,
+            &first[0].state,
+            TemporalObservation {
+                position: 1,
+                progressed: true,
+                counted_edge: false,
+                active: false,
+                closure: TemporalClosure::Open,
+                atoms: &[AtomCell::Known(false)],
+            },
+            temporal_limits,
+        )
+        .expect("interior zero-count visit progresses");
+    assert_eq!(middle.len(), 1);
+    assert_eq!(
+        program.advance_checked_loop(
+            binding,
+            &middle[0].state,
+            TemporalObservation {
+                position: 2,
+                progressed: true,
+                counted_edge: false,
+                active: false,
+                closure: TemporalClosure::Loop {
+                    target: &middle[0].state,
+                },
+                atoms: &[AtomCell::Known(false)],
+            },
+            temporal_limits,
+            &ExactLoopAdmission {
+                target: first[0].state.clone(),
+                root: program.positive_root(),
+                binding,
+                closing_position: 2,
+                counted_edge: false,
+            },
+            None,
+        ),
+        Err(tl_mltl::discrete::TemporalError::InvalidClosure),
+        "loan for another exact target visit cannot authorize this loop"
+    );
 
     let closed_extent = DiscreteExtent::Closed { last: 0 };
     let closed_graph = atom_graph("mltl.closed-trace/v1", closed_extent, &nodes, &slots);
