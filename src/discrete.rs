@@ -2,6 +2,22 @@
 
 use std::mem::size_of;
 
+#[path = "discrete/temporal.rs"]
+mod temporal;
+pub use temporal::{
+    TemporalAcceptanceObligation, TemporalActivationMode, TemporalBindingContext,
+    TemporalBindingIdentity, TemporalCancellation, TemporalClosure, TemporalCompileError,
+    TemporalError, TemporalFormulaKind, TemporalFormulaRow, TemporalLimits, TemporalLoopAdmission,
+    TemporalLoopScope, TemporalMark, TemporalObservation, TemporalProgram, TemporalState,
+    TemporalTransition,
+};
+#[cfg(feature = "independent-checking")]
+pub use temporal::{
+    TemporalQualificationDeferredPast, TemporalQualificationPastBank,
+    TemporalQualificationPastSample, TemporalQualificationResolution, TemporalQualificationState,
+    TemporalQualificationTask,
+};
+
 use tl_syntax::formula::discrete::{
     AtomSlotIdentity, DiscreteExtent, DiscreteGraphError, DiscreteGraphInput, DiscreteGraphLimits,
     DiscreteGraphView, DiscreteNodeKind, DiscreteProfile, PreparedFormulaIdentity,
@@ -723,7 +739,7 @@ pub struct ExecutionLimits {
 }
 
 /// Binding-specific stream extent, origin/cutoff, and initial activation.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct ExecutionStream {
     /// Caller assertion of the graph extent; it must match the admitted plan.
     pub extent: DiscreteExtent,
@@ -752,7 +768,7 @@ impl AtomCellIdentity {
 }
 
 /// One atom cell supplied by the owner for a single observation.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum AtomCell {
     /// Complete known Boolean value.
     Known(bool),
@@ -1539,9 +1555,5 @@ pub use evaluate::{
     evaluate_all, evaluate_all_with_fairness, evaluate_at, evaluate_at_with_fairness,
     DiscreteEvaluation, DiscreteEvaluationBatch, DiscreteEvaluationError, DiscreteEvaluationLimits,
     DiscreteEvaluationPossibilities, DiscreteEvaluationReason, DiscreteEvaluationStop,
-    DiscreteEvaluationStopLimit, DistanceMode, ResidualAdvance, ResidualCheckpointHeader,
-    ResidualCheckpointInput, ResidualCloseOutcome, ResidualDetail, ResidualError,
-    ResidualExecution, ResidualInstruction, ResidualLimits, ResidualProgram, ResidualRestoreError,
-    ResidualRestoreHost, ResidualRestoreRequest, ResidualSettlement, ResidualSuccessor,
-    ResidualUndo, RESIDUAL_CHECKPOINT_V2, RESIDUAL_PROGRAM_V1,
+    DiscreteEvaluationStopLimit, DistanceMode,
 };
