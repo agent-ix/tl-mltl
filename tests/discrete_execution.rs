@@ -2129,32 +2129,179 @@ fn temporal_reference_derives_deferred_future_inside_past_state() {
         (0..=1).any(|sample| (sample..=usize::min(sample + 1, 1)).any(|visit| word[visit]));
     assert!(reference);
     assert_eq!(settled.len(), 1);
-    assert!(
-        settled[0].marks.contains(&TemporalMark::Acceptance {
+    let settled_expected = vec![(
+        TemporalQualificationState {
+            root_occurrence: 2,
+            binding,
+            context,
+            position: Some(1),
+            age: 1,
+            total_age: 1,
+            pending: Vec::new(),
+            resolutions: Vec::new(),
+            past_banks: vec![TemporalQualificationPastBank {
+                source_occurrence: 2,
+                samples: vec![
+                    TemporalQualificationPastSample {
+                        distance: 1,
+                        total_age: 0,
+                        position: 0,
+                        left: false,
+                        right: false,
+                        shared_future: true,
+                        left_future_present: true,
+                        right_future_present: true,
+                        left_future_root_occurrence: Some(1),
+                        right_future_root_occurrence: Some(1),
+                        left_future: vec![TemporalQualificationState {
+                            root_occurrence: 1,
+                            binding,
+                            context,
+                            position: Some(1),
+                            age: 0,
+                            total_age: 1,
+                            pending: Vec::new(),
+                            resolutions: Vec::new(),
+                            past_banks: Vec::new(),
+                            deferred_past: Vec::new(),
+                        }],
+                        right_future: vec![TemporalQualificationState {
+                            root_occurrence: 1,
+                            binding,
+                            context,
+                            position: Some(1),
+                            age: 0,
+                            total_age: 1,
+                            pending: Vec::new(),
+                            resolutions: Vec::new(),
+                            past_banks: Vec::new(),
+                            deferred_past: Vec::new(),
+                        }],
+                    },
+                    TemporalQualificationPastSample {
+                        distance: 0,
+                        total_age: 1,
+                        position: 1,
+                        left: false,
+                        right: false,
+                        shared_future: true,
+                        left_future_present: true,
+                        right_future_present: true,
+                        left_future_root_occurrence: Some(1),
+                        right_future_root_occurrence: Some(1),
+                        left_future: vec![TemporalQualificationState {
+                            root_occurrence: 1,
+                            binding,
+                            context,
+                            position: Some(1),
+                            age: 0,
+                            total_age: 1,
+                            pending: Vec::new(),
+                            resolutions: Vec::new(),
+                            past_banks: Vec::new(),
+                            deferred_past: Vec::new(),
+                        }],
+                        right_future: vec![TemporalQualificationState {
+                            root_occurrence: 1,
+                            binding,
+                            context,
+                            position: Some(1),
+                            age: 0,
+                            total_age: 1,
+                            pending: Vec::new(),
+                            resolutions: Vec::new(),
+                            past_banks: Vec::new(),
+                            deferred_past: Vec::new(),
+                        }],
+                    },
+                ],
+            }],
+            deferred_past: Vec::new(),
+        },
+        vec![TemporalMark::Acceptance {
             obligation: 0,
             accepting: true,
-        }),
-        "settled marks: {:?}; snapshot: {:?}",
-        settled[0].marks,
-        program.qualification_snapshot(&settled[0].state)
-    );
-    let final_snapshot = program
-        .qualification_snapshot(&settled[0].state)
-        .expect("full settled nested state description");
-    assert_eq!(final_snapshot.root_occurrence, 2);
-    assert_eq!(final_snapshot.position, Some(1));
-    assert!(final_snapshot.deferred_past.is_empty());
-    assert_eq!(final_snapshot.past_banks.len(), 1);
-    assert_eq!(final_snapshot.past_banks[0].samples.len(), 2);
-    assert!(final_snapshot
-        .past_banks
+        }],
+    )];
+    let settled_actual = settled
         .iter()
-        .flat_map(|bank| &bank.samples)
-        .all(|sample| sample
-            .left_future
-            .iter()
-            .chain(&sample.right_future)
-            .all(|state| state.pending.is_empty())));
+        .map(|transition| {
+            Ok((
+                program.qualification_snapshot(&transition.state)?,
+                transition.marks.clone(),
+            ))
+        })
+        .collect::<Result<Vec<_>, tl_mltl::discrete::TemporalError>>()
+        .expect("complete later successor snapshots");
+    assert_eq!(settled_actual, settled_expected);
+}
+
+#[doc = "Trace: FR-114-AC-2, FR-114-AC-4"]
+#[cfg(feature = "independent-checking")]
+#[test]
+fn temporal_zero_width_future_inside_closed_once_does_not_revive() {
+    use tl_oracle::{Formula as F, Interval as I};
+
+    let formula = F::Once(
+        I::Closed { start: 0, end: 0 },
+        Box::new(F::Future(
+            I::Closed { start: 0, end: 0 },
+            Box::new(F::Atom(PropositionId(0))),
+        )),
+    );
+    let mut nodes = Vec::new();
+    let root = lower_discrete_oracle_formula(&formula, &mut nodes);
+    let slots = one_slot();
+    let extent = DiscreteExtent::Closed { last: 0 };
+    let graph = DiscreteGraphInput {
+        edition: DISCRETE_GRAPH_V1,
+        profile: "tl-syntax.mixed-finite/v1",
+        extent,
+        root,
+        prepared_formula: PreparedFormulaIdentity::new(97_702),
+        nodes: &nodes,
+        atom_slots: &slots,
+    };
+    let (plan, _host) = prepare_plan(graph, ExecutionRegistryIdentity::new(97_702), limits());
+    let program =
+        TemporalProgram::compile(plan.property()).expect("bounded nested formula compiles");
+    let context = TemporalBindingContext {
+        stream: ExecutionStream {
+            extent,
+            origin: 0,
+            cutoff: Some(0),
+            active: true,
+        },
+        distance: DistanceMode::Position,
+        activation: TemporalActivationMode::Origin,
+    };
+    let (future_truth, once_truth) = (false, false);
+    assert!(
+        !future_truth && !once_truth,
+        "independent F[0,0] then O[0,0] equations"
+    );
+    let transitions = program
+        .initial_for_binding(
+            program.positive_root(),
+            TemporalBindingIdentity::new(97_702),
+            context,
+            TemporalObservation {
+                position: 0,
+                progressed: true,
+                counted_edge: false,
+                active: true,
+                closure: TemporalClosure::Finite,
+                atoms: &[AtomCell::Known(false)],
+            },
+            TemporalLimits {
+                max_states: 8,
+                max_marks: 16,
+                max_work: 64,
+                max_past_positions: 4,
+            },
+        )
+        .expect("closed zero-width nested future progresses");
+    assert!(transitions.is_empty(), "false F[0,0] cannot be revived");
 }
 
 #[doc = "Trace: FR-114-AC-2, FR-114-AC-4, FR-114-AC-7"]

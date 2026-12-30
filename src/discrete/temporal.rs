@@ -1920,7 +1920,13 @@ impl TemporalProgram {
             && usize::try_from(root)
                 .ok()
                 .and_then(|index| self.rows.get(index))
-                .is_some_and(|row| matches!(row.kind, TemporalFormulaKind::Future { .. }))
+                .is_some_and(|row| {
+                    matches!(
+                        row.kind,
+                        TemporalFormulaKind::Future { interval, .. }
+                            if interval.end.is_none_or(|end| end > 0)
+                    )
+                })
         {
             states
                 .try_reserve(1)
