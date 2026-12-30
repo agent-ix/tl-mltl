@@ -11,8 +11,9 @@ use tl_mltl::discrete::{
     ExecutionRestoreError, ExecutionRestoreHost, ExecutionRollbackError, PreparedPropertyKey,
     TemporalActivationMode, TemporalBindingContext, TemporalBindingIdentity, TemporalCancellation,
     TemporalClosure, TemporalFormulaKind, TemporalLimits, TemporalLoopAdmission, TemporalLoopScope,
-    TemporalMark, TemporalObservation, TemporalProgram, TemporalQualificationResolution,
-    TemporalQualificationState, TemporalState,
+    TemporalMark, TemporalObservation, TemporalProgram, TemporalQualificationPastBank,
+    TemporalQualificationPastSample, TemporalQualificationResolution, TemporalQualificationState,
+    TemporalQualificationTask, TemporalState,
 };
 use tl_mltl::{
     AdvanceInput, AdvanceResult, AtomCell, AtomCellIdentity, DiscreteEvaluationLimits,
@@ -1708,6 +1709,252 @@ fn temporal_reference_derives_full_boolean_future_successors_and_marks() {
                     assert_ne!(order_mutation, expected, "order mutation is observable");
                 }
             }
+        }
+    }
+}
+
+#[doc = "Trace: FR-114-AC-2, FR-114-AC-3, FR-114-AC-7"]
+#[cfg(feature = "independent-checking")]
+#[test]
+fn temporal_reference_derives_retained_past_states_across_visits() {
+    use tl_oracle::{Formula as F, Interval as I};
+
+    let atom = || Box::new(F::Atom(PropositionId(0)));
+    let other = || Box::new(F::Atom(PropositionId(1)));
+    let bounded = I::Closed { start: 0, end: 1 };
+    let cases = [
+        (
+            F::Once(bounded, atom()),
+            vec![true, false],
+            vec![false, false],
+            1,
+        ),
+        (
+            F::Historically(bounded, atom()),
+            vec![true, true],
+            vec![false, false],
+            1,
+        ),
+        (
+            F::Since(bounded, atom(), other()),
+            vec![true, true],
+            vec![true, false],
+            2,
+        ),
+        (
+            F::Triggered(bounded, atom(), other()),
+            vec![true, true],
+            vec![true, true],
+            2,
+        ),
+        (
+            F::Not(Box::new(F::StrongPrevious(atom()))),
+            vec![false, false],
+            vec![false, false],
+            1,
+        ),
+    ];
+    let extent = DiscreteExtent::Closed { last: 1 };
+    let temporal_limits = TemporalLimits {
+        max_states: 16,
+        max_marks: 32,
+        max_work: 256,
+        max_past_positions: 8,
+    };
+
+    for (case_index, (formula, p_values, q_values, atom_count)) in cases.iter().enumerate() {
+        let mut nodes = Vec::new();
+        let graph_root = lower_discrete_oracle_formula(formula, &mut nodes);
+        let root_occurrence = match nodes[usize::try_from(graph_root).expect("root index")].kind {
+            DiscreteNodeKind::Not { operand } => {
+                nodes[usize::try_from(operand).expect("negated operand index")].occurrence_index
+            }
+            _ => nodes[usize::try_from(graph_root).expect("root index")].occurrence_index,
+        } as u64;
+        let mut slots = Vec::new();
+        for slot in 0..*atom_count {
+            slots.push(DiscreteAtomSlot::new(AtomSlotIdentity::new(
+                97_500 + case_index as u64 * 4 + slot as u64,
+            )));
+        }
+        let graph = DiscreteGraphInput {
+            edition: DISCRETE_GRAPH_V1,
+            profile: "mltl.origin-complete-history/v1",
+            extent,
+            root: graph_root,
+            prepared_formula: PreparedFormulaIdentity::new(97_500 + case_index as u64),
+            nodes: &nodes,
+            atom_slots: &slots,
+        };
+        let (plan, _host) = prepare_plan(
+            graph,
+            ExecutionRegistryIdentity::new(97_500 + case_index as u64),
+            limits(),
+        );
+        let program = TemporalProgram::compile(plan.property()).expect("past formula compiles");
+        let binding = TemporalBindingIdentity::new(97_500 + case_index as u64);
+        let context = TemporalBindingContext {
+            stream: ExecutionStream {
+                extent,
+                origin: 0,
+                cutoff: Some(1),
+                active: true,
+            },
+            distance: DistanceMode::Position,
+            activation: TemporalActivationMode::Origin,
+        };
+        let word = (0..2)
+            .map(|position| {
+                let mut cell = BTreeMap::new();
+                cell.insert(PropositionId(0), p_values[position]);
+                if *atom_count == 2 {
+                    cell.insert(PropositionId(1), q_values[position]);
+                }
+                cell
+            })
+            .collect::<Vec<_>>();
+        let reference = |position: usize| {
+            tl_oracle::evaluate_origin_complete(
+                formula,
+                &word,
+                position,
+                tl_oracle::Limits::default(),
+            )
+            .expect("origin-complete reference admits the past case")
+        };
+        let expected_bank = |position: usize| {
+            let sample = |sample_position: usize| {
+                let p = p_values[sample_position];
+                let q = if *atom_count == 2 {
+                    q_values[sample_position]
+                } else {
+                    p
+                };
+                TemporalQualificationPastSample {
+                    distance: (position - sample_position) as u64,
+                    total_age: sample_position as u64,
+                    position: sample_position as u64,
+                    left: p,
+                    right: q,
+                    shared_future: *atom_count == 1,
+                    left_future: Vec::new(),
+                    right_future: Vec::new(),
+                }
+            };
+            let mut samples = Vec::new();
+            for sample_position in (0..=position).rev() {
+                if position - sample_position <= 1 {
+                    samples.push(sample(sample_position));
+                }
+            }
+            TemporalQualificationPastBank {
+                source_occurrence: root_occurrence,
+                samples,
+            }
+        };
+        let first_atoms = if *atom_count == 2 {
+            vec![AtomCell::Known(p_values[0]), AtomCell::Known(q_values[0])]
+        } else {
+            vec![AtomCell::Known(p_values[0])]
+        };
+        let initial = program
+            .initial_for_binding(
+                program.positive_root(),
+                binding,
+                context,
+                TemporalObservation {
+                    position: 0,
+                    progressed: true,
+                    counted_edge: false,
+                    active: true,
+                    closure: TemporalClosure::Open,
+                    atoms: &first_atoms,
+                },
+                temporal_limits,
+            )
+            .expect("first source observation progresses");
+        let first_expected = if reference(0) {
+            vec![(
+                TemporalQualificationState {
+                    root_occurrence,
+                    binding,
+                    context,
+                    position: Some(0),
+                    age: 0,
+                    total_age: 0,
+                    pending: Vec::new(),
+                    resolutions: Vec::new(),
+                    past_banks: vec![expected_bank(0)],
+                    deferred_past: Vec::new(),
+                },
+                Vec::new(),
+            )]
+        } else {
+            Vec::new()
+        };
+        let first_actual = initial
+            .iter()
+            .map(|transition| {
+                Ok((
+                    program.qualification_snapshot(&transition.state)?,
+                    transition.marks.clone(),
+                ))
+            })
+            .collect::<Result<Vec<_>, tl_mltl::discrete::TemporalError>>()
+            .expect("first full state snapshots succeed");
+        assert_eq!(first_actual, first_expected, "origin state {formula:?}");
+
+        if let Some(first) = initial.first() {
+            let final_atoms = if *atom_count == 2 {
+                vec![AtomCell::Known(p_values[1]), AtomCell::Known(q_values[1])]
+            } else {
+                vec![AtomCell::Known(p_values[1])]
+            };
+            let next = program
+                .advance_for_binding(
+                    binding,
+                    &first.state,
+                    TemporalObservation {
+                        position: 1,
+                        progressed: true,
+                        counted_edge: true,
+                        active: false,
+                        closure: TemporalClosure::Finite,
+                        atoms: &final_atoms,
+                    },
+                    temporal_limits,
+                )
+                .expect("retained past bank advances");
+            let final_expected = if reference(1) {
+                vec![(
+                    TemporalQualificationState {
+                        root_occurrence,
+                        binding,
+                        context,
+                        position: Some(1),
+                        age: 1,
+                        total_age: 1,
+                        pending: Vec::new(),
+                        resolutions: Vec::new(),
+                        past_banks: vec![expected_bank(1)],
+                        deferred_past: Vec::new(),
+                    },
+                    Vec::new(),
+                )]
+            } else {
+                Vec::new()
+            };
+            let final_actual = next
+                .iter()
+                .map(|transition| {
+                    Ok((
+                        program.qualification_snapshot(&transition.state)?,
+                        transition.marks.clone(),
+                    ))
+                })
+                .collect::<Result<Vec<_>, tl_mltl::discrete::TemporalError>>()
+                .expect("later full state snapshots succeed");
+            assert_eq!(final_actual, final_expected, "later state {formula:?}");
         }
     }
 }
