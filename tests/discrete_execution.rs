@@ -2021,6 +2021,30 @@ fn temporal_negative_root_and_repeatable_identity_are_explicit() {
         tl_oracle::Limits::default(),
     )
     .expect("lasso oracle admits a two-position F case"));
+    assert_eq!(
+        program
+            .qualification_snapshot(&initial[0].state)
+            .expect("full initial liveness state description"),
+        TemporalQualificationState {
+            root_occurrence: 1,
+            binding: TemporalBindingIdentity::new(0),
+            context,
+            position: Some(0),
+            age: 0,
+            total_age: 0,
+            pending: vec![tl_mltl::discrete::TemporalQualificationTask {
+                source_occurrence: 1,
+                positive: true,
+                start: 0,
+                end: None,
+                expired: false,
+            }],
+            resolutions: Vec::new(),
+            past_banks: Vec::new(),
+            deferred_past: Vec::new(),
+        },
+        "the independent F reference retains exactly one unbounded demand"
+    );
     assert!(initial[0].marks.contains(&TemporalMark::Acceptance {
         obligation: 0,
         accepting: false,
@@ -2086,10 +2110,23 @@ fn temporal_negative_root_and_repeatable_identity_are_explicit() {
     assert!(witnessed
         .iter()
         .all(|transition| transition.marks.len() == 1));
-    assert_ne!(
-        format!("{:?}", initial[0].state),
-        format!("{:?}", witnessed[0].state),
-        "later progression changes the complete retained state description"
+    assert_eq!(
+        program
+            .qualification_snapshot(&witnessed[0].state)
+            .expect("full later liveness state description"),
+        TemporalQualificationState {
+            root_occurrence: 1,
+            binding: TemporalBindingIdentity::new(0),
+            context,
+            position: Some(1),
+            age: 0,
+            total_age: 1,
+            pending: Vec::new(),
+            resolutions: Vec::new(),
+            past_banks: Vec::new(),
+            deferred_past: Vec::new(),
+        },
+        "the independent lasso equation expects a settled witness state"
     );
 }
 
