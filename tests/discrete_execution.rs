@@ -1963,6 +1963,247 @@ fn temporal_reference_derives_retained_past_states_across_visits() {
     }
 }
 
+#[doc = "Trace: FR-114-AC-2, FR-114-AC-4, FR-114-AC-7"]
+#[cfg(feature = "independent-checking")]
+#[test]
+fn temporal_reference_derives_ordinary_and_checked_loop_states() {
+    use tl_oracle::{Formula as F, Interval as I};
+
+    let slot = one_slot();
+    let open = DiscreteExtent::Open { origin: 0 };
+    let limits = TemporalLimits {
+        max_states: 8,
+        max_marks: 16,
+        max_work: 128,
+        max_past_positions: 4,
+    };
+
+    let unbounded_nodes = [
+        DiscreteNode {
+            occurrence_index: 0,
+            subformula: PreparedSubformulaIdentity::new(97_601),
+            kind: DiscreteNodeKind::Atom { slot: 0 },
+        },
+        DiscreteNode {
+            occurrence_index: 1,
+            subformula: PreparedSubformulaIdentity::new(97_602),
+            kind: DiscreteNodeKind::Future {
+                interval: DiscreteInterval {
+                    start: 0,
+                    end: None,
+                },
+                operand: 0,
+            },
+        },
+    ];
+    let unbounded_graph = atom_graph("tl-syntax.mixed-finite/v1", open, &unbounded_nodes, &slot);
+    let (unbounded_plan, _host) = prepare_plan(
+        unbounded_graph,
+        ExecutionRegistryIdentity::new(97_601),
+        limits(),
+    );
+    let unbounded =
+        TemporalProgram::compile(unbounded_plan.property()).expect("unbounded F compiles");
+    let binding = TemporalBindingIdentity::new(97_601);
+    let context = TemporalBindingContext {
+        stream: ExecutionStream {
+            extent: open,
+            origin: 0,
+            cutoff: None,
+            active: true,
+        },
+        distance: DistanceMode::Counted,
+        activation: TemporalActivationMode::Origin,
+    };
+    let initial = unbounded
+        .initial_for_binding(
+            unbounded.positive_root(),
+            binding,
+            context,
+            TemporalObservation {
+                position: 0,
+                progressed: true,
+                counted_edge: false,
+                active: true,
+                closure: TemporalClosure::Open,
+                atoms: &[AtomCell::Known(false)],
+            },
+            limits,
+        )
+        .expect("ordinary F prefix starts");
+    let closed = unbounded
+        .advance_for_binding(
+            binding,
+            &initial[0].state,
+            TemporalObservation {
+                position: 1,
+                progressed: true,
+                counted_edge: false,
+                active: false,
+                closure: TemporalClosure::Loop {
+                    target: &initial[0].state,
+                },
+                atoms: &[AtomCell::Known(false)],
+            },
+            limits,
+        )
+        .expect("ordinary unbounded closure needs no admission loan");
+    assert_eq!(closed.len(), 1);
+    assert_eq!(
+        unbounded
+            .qualification_snapshot(&closed[0].state)
+            .expect("ordinary loop full state"),
+        TemporalQualificationState {
+            root_occurrence: 1,
+            binding,
+            context,
+            position: Some(1),
+            age: 0,
+            total_age: 0,
+            pending: vec![tl_mltl::discrete::TemporalQualificationTask {
+                source_occurrence: 1,
+                positive: true,
+                start: 0,
+                end: None,
+                expired: false,
+            }],
+            resolutions: Vec::new(),
+            past_banks: Vec::new(),
+            deferred_past: Vec::new(),
+        }
+    );
+    assert_eq!(
+        closed[0].marks,
+        vec![TemporalMark::Acceptance {
+            obligation: 0,
+            accepting: false,
+        }]
+    );
+    assert!(!tl_oracle::fixpoint::decide_complete(
+        &F::Future(
+            I::Unbounded { start: 0 },
+            Box::new(F::Atom(PropositionId(0))),
+        ),
+        &[
+            BTreeMap::from([(PropositionId(0), false)]),
+            BTreeMap::from([(PropositionId(0), false)]),
+        ],
+        0,
+        0,
+        tl_oracle::Limits::default(),
+    )
+    .expect("reference lasso settles unbounded F false"));
+
+    let bounded_nodes = [
+        DiscreteNode {
+            occurrence_index: 0,
+            subformula: PreparedSubformulaIdentity::new(97_611),
+            kind: DiscreteNodeKind::Atom { slot: 0 },
+        },
+        DiscreteNode {
+            occurrence_index: 1,
+            subformula: PreparedSubformulaIdentity::new(97_612),
+            kind: DiscreteNodeKind::Future {
+                interval: DiscreteInterval {
+                    start: 0,
+                    end: Some(0),
+                },
+                operand: 0,
+            },
+        },
+    ];
+    let bounded_graph = atom_graph("tl-syntax.mixed-finite/v1", open, &bounded_nodes, &slot);
+    let (bounded_plan, _host) = prepare_plan(
+        bounded_graph,
+        ExecutionRegistryIdentity::new(97_611),
+        limits(),
+    );
+    let bounded = TemporalProgram::compile(bounded_plan.property()).expect("bounded F compiles");
+    let bounded_binding = TemporalBindingIdentity::new(97_611);
+    let bounded_initial = bounded
+        .initial_for_binding(
+            bounded.positive_root(),
+            bounded_binding,
+            context,
+            TemporalObservation {
+                position: 0,
+                progressed: true,
+                counted_edge: false,
+                active: true,
+                closure: TemporalClosure::Open,
+                atoms: &[AtomCell::Known(false)],
+            },
+            limits,
+        )
+        .expect("bounded F open prefix retains the zero-count continuation");
+    let checked = bounded
+        .advance_checked_loop(
+            bounded_binding,
+            &bounded_initial[0].state,
+            TemporalObservation {
+                position: 1,
+                progressed: true,
+                counted_edge: false,
+                active: false,
+                closure: TemporalClosure::Loop {
+                    target: &bounded_initial[0].state,
+                },
+                atoms: &[AtomCell::Known(false)],
+            },
+            limits,
+            &ExactLoopAdmission {
+                target: bounded_initial[0].state.clone(),
+                root: bounded.positive_root(),
+                binding: bounded_binding,
+                closing_position: 1,
+                counted_edge: false,
+            },
+            None,
+        )
+        .expect("owner-admitted zero-count closure progresses");
+    assert_eq!(checked.len(), 1);
+    assert_eq!(
+        bounded
+            .qualification_snapshot(&checked[0].state)
+            .expect("checked loop full state"),
+        TemporalQualificationState {
+            root_occurrence: 1,
+            binding: bounded_binding,
+            context,
+            position: Some(1),
+            age: 0,
+            total_age: 0,
+            pending: vec![tl_mltl::discrete::TemporalQualificationTask {
+                source_occurrence: 1,
+                positive: true,
+                start: 0,
+                end: Some(0),
+                expired: false,
+            }],
+            resolutions: Vec::new(),
+            past_banks: Vec::new(),
+            deferred_past: Vec::new(),
+        }
+    );
+    assert_eq!(
+        checked[0].marks,
+        vec![TemporalMark::Acceptance {
+            obligation: 0,
+            accepting: false,
+        }]
+    );
+    assert!(!tl_oracle::evaluate_closed_trace_v1(
+        &F::Future(
+            I::Closed { start: 0, end: 0 },
+            Box::new(F::Atom(PropositionId(0))),
+        ),
+        &[BTreeMap::from([(PropositionId(0), false)])],
+        0,
+        tl_oracle::Limits::default(),
+    )
+    .expect("reference finite F0 equation settles false"));
+}
+
 #[doc = "Trace: FR-114-AC-2, FR-114-AC-7"]
 #[test]
 fn temporal_future_inside_past_matches_independent_window_equation() {
