@@ -2129,10 +2129,15 @@ fn temporal_reference_derives_deferred_future_inside_past_state() {
         (0..=1).any(|sample| (sample..=usize::min(sample + 1, 1)).any(|visit| word[visit]));
     assert!(reference);
     assert_eq!(settled.len(), 1);
-    assert!(settled[0].marks.contains(&TemporalMark::Acceptance {
-        obligation: 0,
-        accepting: true,
-    }));
+    assert!(
+        settled[0].marks.contains(&TemporalMark::Acceptance {
+            obligation: 0,
+            accepting: true,
+        }),
+        "settled marks: {:?}; snapshot: {:?}",
+        settled[0].marks,
+        program.qualification_snapshot(&settled[0].state)
+    );
     let final_snapshot = program
         .qualification_snapshot(&settled[0].state)
         .expect("full settled nested state description");
