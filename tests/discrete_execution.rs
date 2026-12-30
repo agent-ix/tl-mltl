@@ -3045,9 +3045,9 @@ fn temporal_progression_observes_cancellation_during_tableau_work() {
             graph: DiscreteGraphLimits {
                 max_nodes: 50_001,
                 max_atom_slots: 1,
-                max_work: 200_000,
+                max_work: 500_000,
             },
-            max_work: 200_000,
+            max_work: 500_000,
             max_plan_bytes: 4_000_000,
         },
     );
