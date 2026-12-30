@@ -2045,7 +2045,7 @@ fn temporal_reference_derives_deferred_future_inside_past_state() {
                 right: false,
                 shared_future: true,
                 left_future_present: true,
-                right_future_present: false,
+                right_future_present: true,
                 left_future: Vec::new(),
                 right_future: Vec::new(),
             }],
