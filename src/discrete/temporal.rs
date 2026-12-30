@@ -171,9 +171,11 @@ pub struct TemporalState {
     context: TemporalBindingContext,
     position: Option<u64>,
     age: u64,
+    total_age: u64,
     pending: Vec<TemporalTask>,
     resolutions: Vec<TemporalCellResolution>,
     past_memory: Vec<TemporalPastMemory>,
+    deferred_past: Vec<TemporalDeferredPast>,
 }
 
 impl PartialEq for TemporalState {
@@ -181,9 +183,11 @@ impl PartialEq for TemporalState {
         self.property == other.property
             && self.context == other.context
             && self.age == other.age
+            && self.total_age == other.total_age
             && self.pending == other.pending
             && self.resolutions == other.resolutions
             && self.past_memory == other.past_memory
+            && self.deferred_past == other.deferred_past
     }
 }
 
@@ -194,9 +198,11 @@ impl Hash for TemporalState {
         self.property.hash(state);
         self.context.hash(state);
         self.age.hash(state);
+        self.total_age.hash(state);
         self.pending.hash(state);
         self.resolutions.hash(state);
         self.past_memory.hash(state);
+        self.deferred_past.hash(state);
     }
 }
 
@@ -724,11 +730,22 @@ impl TemporalProgram {
                 .map_err(|_| TemporalError::Allocation)?;
             pending.push(self.task(root, true)?);
         }
+        let mut deferred_past = Vec::new();
+        deferred_past
+            .try_reserve_exact(seed.deferred_past.len())
+            .map_err(|_| TemporalError::Allocation)?;
+        deferred_past.extend(
+            seed.deferred_past
+                .iter()
+                .filter(|deferred| plans.iter().any(|plan| plan.row == deferred.task.row))
+                .copied(),
+        );
         let state = TemporalState {
             property: self.property,
             context,
             position: None,
             age: 0,
+            total_age: 0,
             pending,
             resolutions: Vec::new(),
             past_memory: self
@@ -739,6 +756,7 @@ impl TemporalProgram {
                     samples: Vec::new(),
                 })
                 .collect(),
+            deferred_past: Vec::new(),
         };
         self.progress(state, observation, limits)
     }
@@ -850,11 +868,224 @@ impl TemporalProgram {
         })
     }
 
+    fn formula_contains_future(&self, root: u64) -> Result<bool, TemporalError> {
+        let mut visited = Vec::new();
+        visited
+            .try_reserve_exact(self.rows.len())
+            .map_err(|_| TemporalError::Allocation)?;
+        visited.resize(self.rows.len(), false);
+        let mut pending = Vec::new();
+        pending
+            .try_reserve(
+                self.rows
+                    .len()
+                    .checked_mul(2)
+                    .ok_or(TemporalError::CountOverflow)?,
+            )
+            .map_err(|_| TemporalError::Allocation)?;
+        pending.push(root);
+        while let Some(row) = pending.pop() {
+            let index = usize::try_from(row).map_err(|_| TemporalError::CountOverflow)?;
+            let node = self
+                .rows
+                .get(index)
+                .ok_or(TemporalError::InvalidProgramRow)?;
+            if visited[index] {
+                continue;
+            }
+            visited[index] = true;
+            match node.kind {
+                TemporalFormulaKind::Future { operand, .. }
+                | TemporalFormulaKind::Globally { operand, .. } => return Ok(true),
+                TemporalFormulaKind::Until { left, right, .. }
+                | TemporalFormulaKind::Release { left, right, .. } => {
+                    pending.push(left);
+                    pending.push(right);
+                }
+                TemporalFormulaKind::Not { operand }
+                | TemporalFormulaKind::Once { operand, .. }
+                | TemporalFormulaKind::Historically { operand, .. }
+                | TemporalFormulaKind::StrongPrevious { operand }
+                | TemporalFormulaKind::WeakPrevious { operand } => pending.push(operand),
+                TemporalFormulaKind::And { left, right }
+                | TemporalFormulaKind::Or { left, right }
+                | TemporalFormulaKind::Since { left, right, .. }
+                | TemporalFormulaKind::Triggered { left, right, .. } => {
+                    pending.push(left);
+                    pending.push(right);
+                }
+                TemporalFormulaKind::False
+                | TemporalFormulaKind::True
+                | TemporalFormulaKind::Literal { .. } => {}
+            }
+        }
+        Ok(false)
+    }
+
+    fn past_plans_for_root(&self, root: u64) -> Result<Vec<TemporalPastPlan>, TemporalError> {
+        let mut visited = Vec::new();
+        visited
+            .try_reserve_exact(self.rows.len())
+            .map_err(|_| TemporalError::Allocation)?;
+        visited.resize(self.rows.len(), false);
+        let mut pending = Vec::new();
+        pending
+            .try_reserve(
+                self.rows
+                    .len()
+                    .checked_mul(2)
+                    .ok_or(TemporalError::CountOverflow)?,
+            )
+            .map_err(|_| TemporalError::Allocation)?;
+        pending.push(root);
+        while let Some(row) = pending.pop() {
+            let index = usize::try_from(row).map_err(|_| TemporalError::CountOverflow)?;
+            let node = self
+                .rows
+                .get(index)
+                .ok_or(TemporalError::InvalidProgramRow)?;
+            if visited[index] {
+                continue;
+            }
+            visited[index] = true;
+            match node.kind {
+                TemporalFormulaKind::Until { left, right, .. }
+                | TemporalFormulaKind::Release { left, right, .. }
+                | TemporalFormulaKind::Since { left, right, .. }
+                | TemporalFormulaKind::Triggered { left, right, .. }
+                | TemporalFormulaKind::And { left, right }
+                | TemporalFormulaKind::Or { left, right } => {
+                    pending.push(left);
+                    pending.push(right);
+                }
+                TemporalFormulaKind::Future { operand, .. }
+                | TemporalFormulaKind::Globally { operand, .. }
+                | TemporalFormulaKind::Once { operand, .. }
+                | TemporalFormulaKind::Historically { operand, .. }
+                | TemporalFormulaKind::StrongPrevious { operand }
+                | TemporalFormulaKind::WeakPrevious { operand }
+                | TemporalFormulaKind::Not { operand } => pending.push(operand),
+                TemporalFormulaKind::False
+                | TemporalFormulaKind::True
+                | TemporalFormulaKind::Literal { .. } => {}
+            }
+        }
+        let mut plans = Vec::new();
+        plans
+            .try_reserve_exact(self.past_plans.len())
+            .map_err(|_| TemporalError::Allocation)?;
+        plans.extend(
+            self.past_plans
+                .iter()
+                .filter(|plan| {
+                    usize::try_from(plan.row)
+                        .ok()
+                        .is_some_and(|index| visited.get(index).copied().unwrap_or(false))
+                })
+                .copied(),
+        );
+        Ok(plans)
+    }
+
+    fn start_future_residual(
+        &self,
+        context: TemporalBindingContext,
+        root: u64,
+        observation: TemporalObservation<'_>,
+        limits: TemporalLimits,
+        seed: &ExpansionBranch,
+    ) -> Result<TemporalFutureResidual, TemporalError> {
+        let plans = self.past_plans_for_root(root)?;
+        let mut pending = Vec::new();
+        pending
+            .try_reserve_exact(1)
+            .map_err(|_| TemporalError::Allocation)?;
+        pending.push(self.task(root, true)?);
+        let mut past_memory = Vec::new();
+        past_memory
+            .try_reserve_exact(plans.len())
+            .map_err(|_| TemporalError::Allocation)?;
+        for plan in &plans {
+            let mut memory = seed
+                .past_memory
+                .iter()
+                .find(|memory| memory.row == plan.row)
+                .cloned()
+                .unwrap_or_else(|| TemporalPastMemory {
+                    row: plan.row,
+                    samples: Vec::new(),
+                });
+            past_memory.push(memory);
+        }
+        let state = TemporalState {
+            property: self.property,
+            context,
+            position: Some(observation.position),
+            age: seed.age,
+            total_age: seed.total_age,
+            pending,
+            resolutions: seed.resolutions.clone(),
+            past_memory,
+            deferred_past,
+        };
+        let transitions = self.progress_seeded(state, observation, limits)?;
+        let mut states = Vec::new();
+        states
+            .try_reserve_exact(transitions.len())
+            .map_err(|_| TemporalError::Allocation)?;
+        states.extend(transitions.into_iter().map(|transition| transition.state));
+        Ok(TemporalFutureResidual { states })
+    }
+
+    fn advance_future_residual(
+        &self,
+        residual: &mut TemporalFutureResidual,
+        observation: TemporalObservation<'_>,
+        limits: TemporalLimits,
+    ) -> Result<(), TemporalError> {
+        let mut next = Vec::new();
+        for state in &residual.states {
+            let transitions = self.progress(state.clone(), observation, limits)?;
+            if next
+                .len()
+                .checked_add(transitions.len())
+                .ok_or(TemporalError::CountOverflow)?
+                > usize::try_from(limits.max_states).map_err(|_| TemporalError::CountOverflow)?
+            {
+                return Err(TemporalError::StateLimit);
+            }
+            next.try_reserve(transitions.len())
+                .map_err(|_| TemporalError::Allocation)?;
+            next.extend(transitions.into_iter().map(|transition| transition.state));
+        }
+        residual.states = next;
+        Ok(())
+    }
+
     fn progress(
         &self,
         state: TemporalState,
         observation: TemporalObservation<'_>,
         limits: TemporalLimits,
+    ) -> Result<Vec<TemporalTransition>, TemporalError> {
+        self.progress_inner(state, observation, limits, false)
+    }
+
+    fn progress_seeded(
+        &self,
+        state: TemporalState,
+        observation: TemporalObservation<'_>,
+        limits: TemporalLimits,
+    ) -> Result<Vec<TemporalTransition>, TemporalError> {
+        self.progress_inner(state, observation, limits, true)
+    }
+
+    fn progress_inner(
+        &self,
+        state: TemporalState,
+        observation: TemporalObservation<'_>,
+        limits: TemporalLimits,
+        already_seeded: bool,
     ) -> Result<Vec<TemporalTransition>, TemporalError> {
         let loop_target = match observation.closure {
             TemporalClosure::Loop { target } => {
@@ -869,32 +1100,70 @@ impl TemporalProgram {
             DistanceMode::Position => 1,
             DistanceMode::Counted => u64::from(observation.counted_edge),
         };
-        let age = if state.position.is_none() {
+        let mut active_plans = Vec::new();
+        active_plans
+            .try_reserve_exact(self.past_plans.len())
+            .map_err(|_| TemporalError::Allocation)?;
+        active_plans.extend(
+            self.past_plans
+                .iter()
+                .filter(|plan| {
+                    state
+                        .past_memory
+                        .iter()
+                        .any(|memory| memory.row == plan.row)
+                })
+                .copied(),
+        );
+        let age = if already_seeded {
+            state.age
+        } else if state.position.is_none() {
             0
         } else {
-            next_age(state.age, delta, &self.past_plans)?
+            next_age(state.age, delta, &active_plans)?
+        };
+        let total_age = if already_seeded {
+            state.total_age
+        } else if state.position.is_none() {
+            0
+        } else {
+            state
+                .total_age
+                .checked_add(delta)
+                .ok_or(TemporalError::CountOverflow)?
         };
         let initial = ExpansionBranch {
             work: state.pending,
             next: Vec::new(),
-            resolutions: Vec::new(),
+            resolutions: if already_seeded {
+                state.resolutions
+            } else {
+                Vec::new()
+            },
             past_memory: state.past_memory,
+            deferred_past: state.deferred_past,
             age,
+            total_age,
         };
         let mut work = 0_u64;
         let mut complete = Vec::new();
         let mut stack = Vec::new();
         push_branch(&mut stack, initial, limits)?;
-        stack = seed_past_memory(
-            stack,
-            &self.past_plans,
-            &self.rows,
-            &self.read_order,
-            &observation,
-            delta,
-            limits,
-            &mut work,
-        )?;
+        if !already_seeded {
+            stack = seed_past_memory(
+                self,
+                stack,
+                &active_plans,
+                &self.rows,
+                &self.read_order,
+                state.context,
+                &observation,
+                delta,
+                limits,
+                &mut work,
+            )?;
+        }
+        stack = settle_deferred_past(self, stack, limits, &mut work)?;
         while let Some(mut branch) = stack.pop() {
             work = work.checked_add(1).ok_or(TemporalError::CountOverflow)?;
             if work > limits.max_work {
@@ -927,9 +1196,11 @@ impl TemporalProgram {
                     context: state.context,
                     position: Some(observation.position),
                     age,
+                    total_age,
                     pending: branch.next,
                     resolutions: branch.resolutions,
                     past_memory: branch.past_memory,
+                    deferred_past: branch.deferred_past,
                 };
                 marks.sort_by_key(mark_order);
                 complete.push(TemporalTransition {
@@ -1101,8 +1372,27 @@ impl TemporalProgram {
                     .iter()
                     .find(|plan| plan.row == task.row)
                     .ok_or(TemporalError::PastProgressionUnavailable)?;
-                if evaluate_past(plan, memory, task.positive, branch.age) {
-                    push_branch(stack, branch, limits)?;
+                match evaluate_past(
+                    plan,
+                    memory,
+                    task.positive,
+                    branch.total_age,
+                    observation.position,
+                ) {
+                    TemporalTruth::True => push_branch(stack, branch, limits)?,
+                    TemporalTruth::False => {}
+                    TemporalTruth::Pending => {
+                        branch
+                            .deferred_past
+                            .try_reserve(1)
+                            .map_err(|_| TemporalError::Allocation)?;
+                        branch.deferred_past.push(TemporalDeferredPast {
+                            task,
+                            anchor_age: branch.total_age,
+                            anchor_position: observation.position,
+                        });
+                        push_branch(stack, branch, limits)?;
+                    }
                 }
                 Ok(())
             }
@@ -1194,7 +1484,17 @@ struct ExpansionBranch {
     next: Vec<TemporalTask>,
     resolutions: Vec<TemporalCellResolution>,
     past_memory: Vec<TemporalPastMemory>,
+    deferred_past: Vec<TemporalDeferredPast>,
     age: u64,
+    total_age: u64,
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+/// A signed past obligation kept alive until anchored future samples settle.
+struct TemporalDeferredPast {
+    task: TemporalTask,
+    anchor_age: u64,
+    anchor_position: u64,
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -1216,11 +1516,162 @@ struct TemporalPastPlan {
     right: Option<u64>,
 }
 
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+/// One historical operand sample with its own anchored future progress.
 struct TemporalPastSample {
     distance: u64,
+    total_age: u64,
+    position: u64,
     left: bool,
     right: bool,
+    shared_future: bool,
+    left_future: Option<Box<TemporalFutureResidual>>,
+    right_future: Option<Box<TemporalFutureResidual>>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+enum TemporalTruth {
+    False,
+    True,
+    Pending,
+}
+
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+/// Branch-local tableau frontier for a future formula at one past sample.
+struct TemporalFutureResidual {
+    states: Vec<TemporalState>,
+}
+
+fn branch_for_future_residual(
+    branch: ExpansionBranch,
+    residual: TemporalFutureResidual,
+) -> Result<Vec<(ExpansionBranch, Box<TemporalFutureResidual>)>, TemporalError> {
+    let mut branches = Vec::new();
+    if residual.states.is_empty() {
+        branches
+            .try_reserve_exact(1)
+            .map_err(|_| TemporalError::Allocation)?;
+        branches.push((branch, Box::new(residual)));
+        return Ok(branches);
+    }
+    branches
+        .try_reserve(residual.states.len())
+        .map_err(|_| TemporalError::Allocation)?;
+    for state in residual.states {
+        let mut next = branch.clone();
+        if merge_resolutions(&mut next, &state.resolutions)? {
+            let mut states = Vec::new();
+            states
+                .try_reserve_exact(1)
+                .map_err(|_| TemporalError::Allocation)?;
+            states.push(state);
+            branches.push((next, Box::new(TemporalFutureResidual { states })));
+        }
+    }
+    Ok(branches)
+}
+
+fn merge_resolutions(
+    branch: &mut ExpansionBranch,
+    resolutions: &[TemporalCellResolution],
+) -> Result<bool, TemporalError> {
+    for resolution in resolutions {
+        if let Some(existing) = branch.resolutions.iter().find(|existing| {
+            existing.slot == resolution.slot && existing.identity == resolution.identity
+        }) {
+            if existing.value != resolution.value || existing.missing != resolution.missing {
+                return Ok(false);
+            }
+        } else {
+            branch
+                .resolutions
+                .try_reserve(1)
+                .map_err(|_| TemporalError::Allocation)?;
+            branch.resolutions.push(*resolution);
+        }
+    }
+    Ok(true)
+}
+
+fn constrain_memory_residual(
+    choices: Vec<(ExpansionBranch, TemporalPastMemory)>,
+    sample_index: usize,
+    left: bool,
+    limits: TemporalLimits,
+) -> Result<Vec<(ExpansionBranch, TemporalPastMemory)>, TemporalError> {
+    let mut constrained = Vec::new();
+    for (branch, memory) in choices {
+        let sample = memory
+            .samples
+            .get(sample_index)
+            .ok_or(TemporalError::InvalidProgramRow)?;
+        let residual = if left {
+            sample.left_future.as_deref()
+        } else {
+            sample.right_future.as_deref()
+        };
+        let Some(residual) = residual else {
+            constrained.push((branch, memory));
+            continue;
+        };
+        if residual.states.is_empty() {
+            constrained.push((branch, memory));
+            continue;
+        }
+        for state in &residual.states {
+            if constrained.len()
+                >= usize::try_from(limits.max_states).map_err(|_| TemporalError::CountOverflow)?
+            {
+                return Err(TemporalError::StateLimit);
+            }
+            let mut next_branch = branch.clone();
+            if !merge_resolutions(&mut next_branch, &state.resolutions)? {
+                continue;
+            }
+            let mut next_memory = memory.clone();
+            let sample = next_memory
+                .samples
+                .get_mut(sample_index)
+                .ok_or(TemporalError::InvalidProgramRow)?;
+            let mut states = Vec::new();
+            states
+                .try_reserve_exact(1)
+                .map_err(|_| TemporalError::Allocation)?;
+            states.push(state.clone());
+            if left {
+                sample
+                    .left_future
+                    .as_mut()
+                    .ok_or(TemporalError::InvalidProgramRow)?
+                    .states = states.clone();
+                if sample.shared_future {
+                    sample
+                        .right_future
+                        .as_mut()
+                        .ok_or(TemporalError::InvalidProgramRow)?
+                        .states = states;
+                }
+            } else {
+                sample
+                    .right_future
+                    .as_mut()
+                    .ok_or(TemporalError::InvalidProgramRow)?
+                    .states = states.clone();
+                if sample.shared_future {
+                    sample
+                        .left_future
+                        .as_mut()
+                        .ok_or(TemporalError::InvalidProgramRow)?
+                        .states = states;
+                }
+            }
+            constrained
+                .try_reserve(1)
+                .map_err(|_| TemporalError::Allocation)?;
+            constrained.push((next_branch, next_memory));
+        }
+    }
+    Ok(constrained)
 }
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
@@ -1229,11 +1680,72 @@ struct TemporalPastMemory {
     samples: Vec<TemporalPastSample>,
 }
 
+fn settle_deferred_past(
+    program: &TemporalProgram,
+    branches: Vec<ExpansionBranch>,
+    limits: TemporalLimits,
+    work: &mut u64,
+) -> Result<Vec<ExpansionBranch>, TemporalError> {
+    let mut settled = Vec::new();
+    for mut branch in branches {
+        *work = work.checked_add(1).ok_or(TemporalError::CountOverflow)?;
+        if *work > limits.max_work {
+            return Err(TemporalError::WorkLimit);
+        }
+        let mut retained = Vec::new();
+        retained
+            .try_reserve_exact(branch.deferred_past.len())
+            .map_err(|_| TemporalError::Allocation)?;
+        let mut viable = true;
+        for deferred in branch.deferred_past.drain(..) {
+            let plan = program
+                .past_plans
+                .iter()
+                .find(|plan| plan.row == deferred.task.row)
+                .ok_or(TemporalError::PastProgressionUnavailable)?;
+            let memory = branch
+                .past_memory
+                .iter()
+                .find(|memory| memory.row == deferred.task.row)
+                .ok_or(TemporalError::PastProgressionUnavailable)?;
+            match evaluate_past(
+                plan,
+                memory,
+                deferred.task.positive,
+                deferred.anchor_age,
+                deferred.anchor_position,
+            ) {
+                TemporalTruth::True => {}
+                TemporalTruth::False => {
+                    viable = false;
+                    break;
+                }
+                TemporalTruth::Pending => retained.push(deferred),
+            }
+        }
+        if viable {
+            branch.deferred_past = retained;
+            if settled.len()
+                >= usize::try_from(limits.max_states).map_err(|_| TemporalError::CountOverflow)?
+            {
+                return Err(TemporalError::StateLimit);
+            }
+            settled
+                .try_reserve(1)
+                .map_err(|_| TemporalError::Allocation)?;
+            settled.push(branch);
+        }
+    }
+    Ok(settled)
+}
+
 fn seed_past_memory(
+    program: &TemporalProgram,
     mut branches: Vec<ExpansionBranch>,
     plans: &[TemporalPastPlan],
     rows: &[TemporalFormulaRow],
     read_order: &[u64],
+    context: TemporalBindingContext,
     observation: &TemporalObservation<'_>,
     delta: u64,
     limits: TemporalLimits,
@@ -1246,21 +1758,66 @@ fn seed_past_memory(
             if *work > limits.max_work {
                 return Err(TemporalError::WorkLimit);
             }
-            let left_branches = resolve_formula(
-                branch,
-                plan.left,
-                plans,
-                rows,
-                read_order,
-                observation,
-                limits,
-                0,
-            )?;
-            for (left_branch, left_value) in left_branches {
-                let right_branches = if let Some(right) = plan.right {
+            let mut memory = branch
+                .past_memory
+                .iter()
+                .find(|memory| memory.row == plan.row)
+                .cloned()
+                .ok_or(TemporalError::InvalidProgramRow)?;
+            for sample in &mut memory.samples {
+                sample.distance = sample
+                    .distance
+                    .checked_add(delta)
+                    .ok_or(TemporalError::CountOverflow)?;
+                if let Some(residual) = &mut sample.left_future {
+                    program.advance_future_residual(residual, *observation, limits)?;
+                }
+                if let Some(residual) = &mut sample.right_future {
+                    program.advance_future_residual(residual, *observation, limits)?;
+                }
+            }
+            memory.samples.retain(|sample| {
+                plan.interval.end.is_none_or(|end| sample.distance <= end)
+                    || branch.deferred_past.iter().any(|deferred| {
+                        deferred.task.row == plan.row
+                            && sample.position <= deferred.anchor_position
+                            && deferred.anchor_age >= sample.total_age
+                            && deferred.anchor_age - sample.total_age >= plan.interval.start
+                            && plan
+                                .interval
+                                .end
+                                .is_none_or(|end| deferred.anchor_age - sample.total_age <= end)
+                    })
+            });
+            let mut choices = Vec::new();
+            choices
+                .try_reserve_exact(1)
+                .map_err(|_| TemporalError::Allocation)?;
+            choices.push((branch, memory));
+            let sample_count = choices
+                .first()
+                .map_or(0, |(_, memory)| memory.samples.len());
+            for sample_index in 0..sample_count {
+                choices = constrain_memory_residual(choices, sample_index, true, limits)?;
+                choices = constrain_memory_residual(choices, sample_index, false, limits)?;
+            }
+            for (branch, memory) in choices {
+                let left_branches = if program.formula_contains_future(plan.left)? {
+                    let residual = program.start_future_residual(
+                        context,
+                        plan.left,
+                        *observation,
+                        limits,
+                        &branch,
+                    )?;
+                    branch_for_future_residual(branch, residual)?
+                        .into_iter()
+                        .map(|(branch, residual)| (branch, false, Some(residual)))
+                        .collect()
+                } else {
                     resolve_formula(
-                        left_branch,
-                        right,
+                        branch,
+                        plan.left,
                         plans,
                         rows,
                         read_order,
@@ -1268,57 +1825,93 @@ fn seed_past_memory(
                         limits,
                         0,
                     )?
-                } else {
-                    let mut only = Vec::new();
-                    only.try_reserve_exact(1)
-                        .map_err(|_| TemporalError::Allocation)?;
-                    only.push((left_branch, left_value));
-                    only
+                    .into_iter()
+                    .map(|(branch, value)| (branch, value, None))
+                    .collect()
                 };
-                for (mut branch, right_value) in right_branches {
-                    let right_value = plan.right.map_or(left_value, |_| right_value);
-                    let memory = branch
-                        .past_memory
-                        .iter_mut()
-                        .find(|memory| memory.row == plan.row)
-                        .ok_or(TemporalError::InvalidProgramRow)?;
-                    for sample in &mut memory.samples {
-                        sample.distance = sample
-                            .distance
-                            .checked_add(delta)
-                            .ok_or(TemporalError::CountOverflow)?;
+                for (left_branch, left_value, left_future) in left_branches {
+                    let right_branches = if let Some(right) = plan.right {
+                        if right == plan.left {
+                            let mut only = Vec::new();
+                            only.try_reserve_exact(1)
+                                .map_err(|_| TemporalError::Allocation)?;
+                            only.push((left_branch, left_value, left_future.clone()));
+                            only
+                        } else if program.formula_contains_future(right)? {
+                            let residual = program.start_future_residual(
+                                context,
+                                right,
+                                *observation,
+                                limits,
+                                &left_branch,
+                            )?;
+                            branch_for_future_residual(left_branch, residual)?
+                                .into_iter()
+                                .map(|(branch, residual)| (branch, false, Some(residual)))
+                                .collect()
+                        } else {
+                            resolve_formula(
+                                left_branch,
+                                right,
+                                plans,
+                                rows,
+                                read_order,
+                                observation,
+                                limits,
+                                0,
+                            )?
+                            .into_iter()
+                            .map(|(branch, value)| (branch, value, None))
+                            .collect()
+                        }
+                    } else {
+                        let mut only = Vec::new();
+                        only.try_reserve_exact(1)
+                            .map_err(|_| TemporalError::Allocation)?;
+                        only.push((left_branch, left_value, None));
+                        only
+                    };
+                    for (mut branch, right_value, right_future) in right_branches {
+                        let mut branch_memory = branch
+                            .past_memory
+                            .iter_mut()
+                            .find(|memory| memory.row == plan.row)
+                            .ok_or(TemporalError::InvalidProgramRow)?;
+                        *branch_memory = memory.clone();
+                        branch_memory
+                            .samples
+                            .try_reserve(1)
+                            .map_err(|_| TemporalError::Allocation)?;
+                        branch_memory.samples.insert(
+                            0,
+                            TemporalPastSample {
+                                distance: 0,
+                                total_age: branch.total_age,
+                                position: observation.position,
+                                left: left_value,
+                                right: right_value,
+                                shared_future: plan.right == Some(plan.left),
+                                left_future,
+                                right_future,
+                            },
+                        );
+                        if branch_memory.samples.len()
+                            > usize::try_from(limits.max_past_positions)
+                                .map_err(|_| TemporalError::CountOverflow)?
+                        {
+                            return Err(TemporalError::PastMemoryLimit);
+                        }
+                        if updated.len()
+                            >= usize::try_from(limits.max_states)
+                                .map_err(|_| TemporalError::CountOverflow)?
+                        {
+                            return Err(TemporalError::StateLimit);
+                        }
+                        updated
+                            .try_reserve(1)
+                            .map_err(|_| TemporalError::Allocation)?;
+                        updated.push(branch);
                     }
-                    memory.samples.retain(|sample| {
-                        plan.interval.end.is_none_or(|end| sample.distance <= end)
-                    });
-                    memory
-                        .samples
-                        .try_reserve(1)
-                        .map_err(|_| TemporalError::Allocation)?;
-                    memory.samples.insert(
-                        0,
-                        TemporalPastSample {
-                            distance: 0,
-                            left: left_value,
-                            right: right_value,
-                        },
-                    );
-                    if memory.samples.len()
-                        > usize::try_from(limits.max_past_positions)
-                            .map_err(|_| TemporalError::CountOverflow)?
-                    {
-                        return Err(TemporalError::PastMemoryLimit);
-                    }
-                    if updated.len()
-                        >= usize::try_from(limits.max_states)
-                            .map_err(|_| TemporalError::CountOverflow)?
-                    {
-                        return Err(TemporalError::StateLimit);
-                    }
-                    updated
-                        .try_reserve(1)
-                        .map_err(|_| TemporalError::Allocation)?;
-                    updated.push(branch);
                 }
             }
         }
@@ -1482,12 +2075,16 @@ fn resolve_formula(
                 .iter()
                 .find(|memory| memory.row == row_id)
                 .ok_or(TemporalError::PastProgressionUnavailable)?;
-            let value = evaluate_past(plan, memory, true, branch.age);
+            let value = evaluate_past(plan, memory, true, branch.total_age, observation.position);
             let mut result = Vec::new();
             result
                 .try_reserve_exact(1)
                 .map_err(|_| TemporalError::Allocation)?;
-            result.push((branch, value));
+            match value {
+                TemporalTruth::True => result.push((branch, true)),
+                TemporalTruth::False => result.push((branch, false)),
+                TemporalTruth::Pending => return Err(TemporalError::PastProgressionUnavailable),
+            }
             Ok(result)
         }
         _ => Err(TemporalError::PastProgressionUnavailable),
@@ -1498,108 +2095,224 @@ fn evaluate_past(
     plan: &TemporalPastPlan,
     memory: &TemporalPastMemory,
     positive: bool,
-    age: u64,
-) -> bool {
-    let in_interval = |sample: &&TemporalPastSample| {
-        sample.distance >= plan.interval.start
-            && plan.interval.end.is_none_or(|end| sample.distance <= end)
+    anchor_age: u64,
+    anchor_position: u64,
+) -> TemporalTruth {
+    let sample_distance = |sample: &TemporalPastSample| {
+        (sample.position <= anchor_position && sample.total_age <= anchor_age)
+            .then_some(anchor_age - sample.total_age)
     };
-    match plan.kind {
+    let in_interval = |sample: &TemporalPastSample| {
+        sample_distance(sample).is_some_and(|distance| {
+            distance >= plan.interval.start && plan.interval.end.is_none_or(|end| distance <= end)
+        })
+    };
+    let right = |sample: &TemporalPastSample| {
+        sample
+            .right_future
+            .as_deref()
+            .map_or_else(|| bool_truth(sample.right), residual_truth)
+    };
+    let left = |sample: &TemporalPastSample| {
+        sample
+            .left_future
+            .as_deref()
+            .map_or_else(|| bool_truth(sample.left), residual_truth)
+    };
+    let value = match plan.kind {
         TemporalPastKind::Once => {
-            let witnessed = memory
+            let values = memory
                 .samples
                 .iter()
-                .filter(in_interval)
-                .any(|sample| sample.right);
-            if positive {
-                witnessed
-            } else {
-                !witnessed
-            }
+                .filter(|sample| in_interval(sample))
+                .map(right);
+            existential_truth(values)
         }
         TemporalPastKind::Historically => {
-            let pre_origin_offset = plan.interval.end.is_none_or(|end| end > age);
-            let held = !pre_origin_offset
-                && memory
-                    .samples
-                    .iter()
-                    .filter(in_interval)
-                    .all(|sample| sample.right);
-            if positive {
-                held
+            let pre_origin_offset = plan.interval.end.is_none_or(|end| end > anchor_age);
+            if pre_origin_offset {
+                TemporalTruth::False
             } else {
-                !held
+                universal_truth(
+                    memory
+                        .samples
+                        .iter()
+                        .filter(|sample| in_interval(sample))
+                        .map(right),
+                )
             }
         }
         TemporalPastKind::StrongPrevious => {
-            let previous = memory
+            let values = memory
                 .samples
                 .iter()
-                .filter(|sample| sample.distance == 1)
-                .any(|sample| sample.right);
-            if positive {
-                previous
-            } else {
-                !previous
-            }
+                .filter(|sample| sample_distance(sample) == Some(1))
+                .map(right);
+            existential_truth(values)
         }
         TemporalPastKind::WeakPrevious => {
-            let previous_samples = memory.samples.iter().filter(|sample| sample.distance == 1);
-            let mut found = false;
-            let mut previous = false;
-            for sample in previous_samples {
-                found = true;
-                previous |= sample.right;
-            }
-            if positive {
-                !found || previous
+            let values: Vec<_> = memory
+                .samples
+                .iter()
+                .filter(|sample| sample_distance(sample) == Some(1))
+                .map(right)
+                .collect();
+            if values.is_empty() {
+                TemporalTruth::True
             } else {
-                found && !previous
+                universal_truth(values)
             }
         }
-        TemporalPastKind::Since => {
-            let since = since_value(memory, plan.interval, false, false);
-            if positive {
-                since
-            } else {
-                !since
-            }
-        }
-        TemporalPastKind::Triggered => {
-            let triggered = !since_value(memory, plan.interval, true, true);
-            if positive {
-                triggered
-            } else {
-                !triggered
-            }
-        }
+        TemporalPastKind::Since => since_truth(
+            memory,
+            plan.interval,
+            anchor_age,
+            anchor_position,
+            false,
+            false,
+        ),
+        TemporalPastKind::Triggered => truth_not(since_truth(
+            memory,
+            plan.interval,
+            anchor_age,
+            anchor_position,
+            true,
+            true,
+        )),
+    };
+    if positive {
+        value
+    } else {
+        truth_not(value)
     }
 }
 
-fn since_value(
+fn bool_truth(value: bool) -> TemporalTruth {
+    if value {
+        TemporalTruth::True
+    } else {
+        TemporalTruth::False
+    }
+}
+
+fn residual_truth(residual: &TemporalFutureResidual) -> TemporalTruth {
+    if residual
+        .states
+        .iter()
+        .any(|state| state.pending.is_empty() && state.deferred_past.is_empty())
+    {
+        TemporalTruth::True
+    } else if residual.states.is_empty() {
+        TemporalTruth::False
+    } else {
+        TemporalTruth::Pending
+    }
+}
+
+fn truth_not(value: TemporalTruth) -> TemporalTruth {
+    match value {
+        TemporalTruth::False => TemporalTruth::True,
+        TemporalTruth::True => TemporalTruth::False,
+        TemporalTruth::Pending => TemporalTruth::Pending,
+    }
+}
+
+fn existential_truth(values: impl IntoIterator<Item = TemporalTruth>) -> TemporalTruth {
+    let mut pending = false;
+    for value in values {
+        match value {
+            TemporalTruth::True => return TemporalTruth::True,
+            TemporalTruth::Pending => pending = true,
+            TemporalTruth::False => {}
+        }
+    }
+    if pending {
+        TemporalTruth::Pending
+    } else {
+        TemporalTruth::False
+    }
+}
+
+fn universal_truth(values: impl IntoIterator<Item = TemporalTruth>) -> TemporalTruth {
+    let mut pending = false;
+    for value in values {
+        match value {
+            TemporalTruth::False => return TemporalTruth::False,
+            TemporalTruth::Pending => pending = true,
+            TemporalTruth::True => {}
+        }
+    }
+    if pending {
+        TemporalTruth::Pending
+    } else {
+        TemporalTruth::True
+    }
+}
+
+fn since_truth(
     memory: &TemporalPastMemory,
     interval: DiscreteInterval,
+    anchor_age: u64,
+    anchor_position: u64,
     negate_left: bool,
     negate_right: bool,
-) -> bool {
+) -> TemporalTruth {
+    let distance = |sample: &TemporalPastSample| {
+        (sample.position <= anchor_position && sample.total_age <= anchor_age)
+            .then_some(anchor_age - sample.total_age)
+    };
+    let mut pending_candidate = false;
     for (candidate_index, candidate) in memory.samples.iter().enumerate() {
-        if candidate.distance < interval.start
-            || interval.end.is_some_and(|end| candidate.distance > end)
-            || (candidate.right == negate_right)
+        let Some(candidate_distance) = distance(candidate) else {
+            continue;
+        };
+        if candidate_distance < interval.start
+            || interval.end.is_some_and(|end| candidate_distance > end)
         {
             continue;
         }
-        let guard_holds = memory.samples[..candidate_index]
+        let candidate_right = candidate
+            .right_future
+            .as_deref()
+            .map_or_else(|| bool_truth(candidate.right), residual_truth);
+        let candidate_right = if negate_right {
+            truth_not(candidate_right)
+        } else {
+            candidate_right
+        };
+        if candidate_right == TemporalTruth::False {
+            continue;
+        }
+        let guards = memory.samples[..candidate_index]
             .iter()
             .filter(|sample| {
-                sample.distance >= interval.start && sample.distance <= candidate.distance
+                distance(sample).is_some_and(|sample_distance| {
+                    sample_distance >= interval.start && sample_distance <= candidate_distance
+                })
             })
-            .all(|sample| sample.left != negate_left);
-        if guard_holds {
-            return true;
+            .map(|sample| {
+                let value = sample
+                    .left_future
+                    .as_deref()
+                    .map_or_else(|| bool_truth(sample.left), residual_truth);
+                if negate_left {
+                    truth_not(value)
+                } else {
+                    value
+                }
+            });
+        let guard = universal_truth(guards);
+        match (candidate_right, guard) {
+            (TemporalTruth::True, TemporalTruth::True) => return TemporalTruth::True,
+            (TemporalTruth::False, _) | (_, TemporalTruth::False) => {}
+            _ => pending_candidate = true,
         }
     }
-    false
+    if pending_candidate {
+        TemporalTruth::Pending
+    } else {
+        TemporalTruth::False
+    }
 }
 
 fn push_branch(
@@ -1678,7 +2391,20 @@ fn branch_marks(
         let accepting = !branch
             .next
             .iter()
-            .any(|task| task.row == obligation.formula_row);
+            .any(|task| task.row == obligation.formula_row)
+            && !branch.past_memory.iter().any(|memory| {
+                memory.samples.iter().any(|sample| {
+                    sample.left_future.as_deref().is_some_and(|residual| {
+                        residual.states.iter().any(|state| {
+                            temporal_state_has_pending_row(state, obligation.formula_row)
+                        })
+                    }) || sample.right_future.as_deref().is_some_and(|residual| {
+                        residual.states.iter().any(|state| {
+                            temporal_state_has_pending_row(state, obligation.formula_row)
+                        })
+                    })
+                })
+            });
         marks.push(TemporalMark::Acceptance {
             obligation: obligation.id,
             accepting,
@@ -1696,6 +2422,25 @@ fn branch_marks(
             }),
     );
     Ok(marks)
+}
+
+fn temporal_state_has_pending_row(state: &TemporalState, row: u64) -> bool {
+    state.pending.iter().any(|task| task.row == row)
+        || state.past_memory.iter().any(|memory| {
+            memory.samples.iter().any(|sample| {
+                sample.left_future.as_deref().is_some_and(|residual| {
+                    residual
+                        .states
+                        .iter()
+                        .any(|state| temporal_state_has_pending_row(state, row))
+                }) || sample.right_future.as_deref().is_some_and(|residual| {
+                    residual
+                        .states
+                        .iter()
+                        .any(|state| temporal_state_has_pending_row(state, row))
+                })
+            })
+        })
 }
 
 fn mark_order(mark: &TemporalMark) -> (u8, u64, u64, bool) {

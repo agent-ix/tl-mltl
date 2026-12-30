@@ -656,6 +656,126 @@ fn temporal_nested_and_dual_acceptance_marks_follow_short_word_equations() {
     assert_eq!(dual_true_marks, BTreeSet::from([false]));
 }
 
+#[doc = "Trace: FR-114-AC-3, FR-114-AC-4, FR-114-AC-7"]
+#[test]
+fn temporal_deferred_past_future_preserves_unknown_cell_correlation() {
+    let nodes = [
+        DiscreteNode {
+            occurrence_index: 0,
+            subformula: PreparedSubformulaIdentity::new(361),
+            kind: DiscreteNodeKind::Atom { slot: 0 },
+        },
+        DiscreteNode {
+            occurrence_index: 1,
+            subformula: PreparedSubformulaIdentity::new(362),
+            kind: DiscreteNodeKind::Future {
+                interval: DiscreteInterval {
+                    start: 0,
+                    end: None,
+                },
+                operand: 0,
+            },
+        },
+        DiscreteNode {
+            occurrence_index: 2,
+            subformula: PreparedSubformulaIdentity::new(363),
+            kind: DiscreteNodeKind::Once {
+                interval: DiscreteInterval {
+                    start: 0,
+                    end: None,
+                },
+                operand: 1,
+            },
+        },
+        DiscreteNode {
+            occurrence_index: 3,
+            subformula: PreparedSubformulaIdentity::new(364),
+            kind: DiscreteNodeKind::Not { operand: 0 },
+        },
+        DiscreteNode {
+            occurrence_index: 4,
+            subformula: PreparedSubformulaIdentity::new(365),
+            kind: DiscreteNodeKind::And { left: 2, right: 3 },
+        },
+        DiscreteNode {
+            occurrence_index: 5,
+            subformula: PreparedSubformulaIdentity::new(366),
+            kind: DiscreteNodeKind::Globally {
+                interval: DiscreteInterval {
+                    start: 0,
+                    end: None,
+                },
+                operand: 4,
+            },
+        },
+    ];
+    let slots = one_slot();
+    let extent = DiscreteExtent::Open { origin: 0 };
+    let graph = atom_graph("tl-syntax.mixed-finite/v1", extent, &nodes, &slots);
+    let (plan, _host) = prepare_plan(graph, ExecutionRegistryIdentity::new(361), limits());
+    let program = TemporalProgram::compile(plan.property()).expect("admitted graph compiles");
+    let context = TemporalBindingContext {
+        stream: ExecutionStream {
+            extent,
+            origin: 0,
+            cutoff: None,
+            active: true,
+        },
+        distance: DistanceMode::Position,
+        activation: TemporalActivationMode::Origin,
+    };
+    let temporal_limits = TemporalLimits {
+        max_states: 16,
+        max_marks: 16,
+        max_work: 128,
+        max_past_positions: 8,
+    };
+    let first = program
+        .initial(
+            context,
+            TemporalObservation {
+                position: 0,
+                progressed: true,
+                counted_edge: true,
+                active: true,
+                closure: TemporalClosure::Open,
+                atoms: &[AtomCell::Missing(AtomCellIdentity::new(3610))],
+            },
+            temporal_limits,
+        )
+        .expect("pending anchored future retains one compatible branch");
+    assert_eq!(first.len(), 1);
+    assert!(first[0]
+        .marks
+        .contains(&tl_mltl::discrete::TemporalMark::CellResolution {
+            slot: 0,
+            identity: 3610,
+            missing: true,
+            value: false,
+        }));
+    assert!(first[0]
+        .marks
+        .contains(&tl_mltl::discrete::TemporalMark::Acceptance {
+            obligation: 0,
+            accepting: false,
+        }));
+    let next = program
+        .advance(
+            &first[0].state,
+            TemporalObservation {
+                position: 1,
+                progressed: true,
+                counted_edge: true,
+                active: false,
+                closure: TemporalClosure::Open,
+                atoms: &[AtomCell::Known(true)],
+            },
+            temporal_limits,
+        )
+        .expect("anchored future residual advances with its original branch");
+    assert!(next.is_empty());
+}
+
 #[doc = "Trace: FR-114-AC-2"]
 #[test]
 fn temporal_once_progression_uses_bounded_past_memory() {
