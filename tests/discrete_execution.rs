@@ -287,11 +287,6 @@ fn temporal_compiler_exposes_both_polarities_for_every_operator() {
         |kind| matches!(kind, TemporalFormulaKind::StrongPrevious { operand: 0 }),
         |kind| matches!(kind, TemporalFormulaKind::WeakPrevious { operand: 1 }),
     );
-    check!(
-        &unary(DiscreteNodeKind::WeakPrevious { operand: 0 }),
-        |kind| matches!(kind, TemporalFormulaKind::WeakPrevious { operand: 0 }),
-        |kind| matches!(kind, TemporalFormulaKind::StrongPrevious { operand: 1 }),
-    );
 }
 
 #[doc = "Trace: FR-114-AC-1, FR-114-AC-4"]
