@@ -1319,7 +1319,7 @@ fn temporal_ordered_transition_marks_match_independent_operator_oracle() {
                 }
             }
             let close = close.expect("resolution list is balanced");
-            description.replace_range(field..=close, "resolutions: []");
+            description.replace_range(field..=close, "resolutions: <omitted>");
         }
         description
     }
