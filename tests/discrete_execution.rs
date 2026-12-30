@@ -1394,7 +1394,10 @@ fn temporal_ordered_transition_marks_match_independent_operator_oracle() {
                     result
                 })
                 .collect();
-            let expected = if expected_values.len() == 2 && root == program.negative_root() {
+            let expected = if expected_values.len() == 2
+                && root == program.negative_root()
+                && matches!(formula, F::And(_, _))
+            {
                 vec![false, true]
             } else {
                 expected_values
@@ -2067,12 +2070,13 @@ fn temporal_same_program_states_keep_binding_local_past_history() {
         DiscreteNode {
             occurrence_index: 2,
             subformula: PreparedSubformulaIdentity::new(99_003),
-            kind: DiscreteNodeKind::True,
-        },
-        DiscreteNode {
-            occurrence_index: 3,
-            subformula: PreparedSubformulaIdentity::new(99_004),
-            kind: DiscreteNodeKind::Or { left: 2, right: 1 },
+            kind: DiscreteNodeKind::Future {
+                interval: DiscreteInterval {
+                    start: 0,
+                    end: Some(1),
+                },
+                operand: 1,
+            },
         },
     ];
     let slots = one_slot();
@@ -2115,7 +2119,7 @@ fn temporal_same_program_states_keep_binding_local_past_history() {
         )
     };
     let left = start(left_binding, false).expect("first binding starts independently");
-    let right = start(right_binding, false).expect("second binding starts independently");
+    let right = start(right_binding, true).expect("second binding starts independently");
     assert_ne!(left[0].state, right[0].state);
     assert!(!left[0].state.same_repeatable_identity(&right[0].state));
     let advance = |binding, state: &tl_mltl::discrete::TemporalState| {
@@ -2133,11 +2137,22 @@ fn temporal_same_program_states_keep_binding_local_past_history() {
             limits,
         )
     };
-    let left_next = advance(left_binding, &left[0].state).expect("first binding advances");
-    let right_next = advance(right_binding, &right[0].state).expect("second binding advances");
-    assert_eq!(left_next.len(), 1);
-    assert_eq!(right_next.len(), 1);
-    assert_ne!(left_next[0].state, right_next[0].state);
+    let left_next = left
+        .iter()
+        .flat_map(|transition| advance(left_binding, &transition.state).expect("left advances"))
+        .collect::<Vec<_>>();
+    let right_next = right
+        .iter()
+        .flat_map(|transition| advance(right_binding, &transition.state).expect("right advances"))
+        .collect::<Vec<_>>();
+    assert!(
+        left_next.is_empty(),
+        "false retained history rejects F[0,1] O p"
+    );
+    assert!(
+        !right_next.is_empty(),
+        "true retained history satisfies the anchored past sample"
+    );
     assert_eq!(
         program.advance_for_binding(
             left_binding,
@@ -3042,6 +3057,82 @@ fn temporal_equivalent_boolean_branches_dedupe_before_state_limit() {
         )
         .expect("duplicate branches collapse before state limit");
     assert_eq!(transitions.len(), 1);
+
+    let nested_nodes = [
+        DiscreteNode {
+            occurrence_index: 0,
+            subformula: PreparedSubformulaIdentity::new(91_141),
+            kind: DiscreteNodeKind::Atom { slot: 0 },
+        },
+        DiscreteNode {
+            occurrence_index: 1,
+            subformula: PreparedSubformulaIdentity::new(91_142),
+            kind: DiscreteNodeKind::Not { operand: 0 },
+        },
+        DiscreteNode {
+            occurrence_index: 2,
+            subformula: PreparedSubformulaIdentity::new(91_143),
+            kind: DiscreteNodeKind::Or { left: 0, right: 1 },
+        },
+        DiscreteNode {
+            occurrence_index: 3,
+            subformula: PreparedSubformulaIdentity::new(91_144),
+            kind: DiscreteNodeKind::Or { left: 2, right: 0 },
+        },
+    ];
+    let nested_graph = atom_graph("tl-syntax.mixed-finite/v1", extent, &nested_nodes, &slots);
+    let (nested_plan, _host) = prepare_plan(
+        nested_graph,
+        ExecutionRegistryIdentity::new(91_141),
+        limits(),
+    );
+    let nested_program =
+        TemporalProgram::compile(nested_plan.property()).expect("nested overlap compiles");
+    let nested = nested_program
+        .initial(
+            TemporalBindingContext {
+                stream: ExecutionStream {
+                    extent,
+                    origin: 0,
+                    cutoff: Some(0),
+                    active: true,
+                },
+                distance: DistanceMode::Position,
+                activation: TemporalActivationMode::Origin,
+            },
+            TemporalObservation {
+                position: 0,
+                progressed: true,
+                counted_edge: false,
+                active: true,
+                closure: TemporalClosure::Finite,
+                atoms: &[AtomCell::Conflicting(AtomCellIdentity::new(91_141))],
+            },
+            TemporalLimits {
+                max_states: 4,
+                max_marks: 8,
+                max_work: 64,
+                max_past_positions: 2,
+            },
+        )
+        .expect("nested unknown-cell branches fit");
+    assert_eq!(
+        nested
+            .iter()
+            .map(|transition| {
+                transition
+                    .marks
+                    .iter()
+                    .find_map(|mark| match mark {
+                        TemporalMark::CellResolution { value, .. } => Some(*value),
+                        TemporalMark::Acceptance { .. } => None,
+                    })
+                    .expect("branch keeps its cell choice")
+            })
+            .collect::<Vec<_>>(),
+        vec![true, false],
+        "later duplicate is promoted to its first NNF traversal priority"
+    );
 }
 
 #[doc = "Trace: FR-114-AC-5, FR-114-AC-6"]
@@ -3230,6 +3321,20 @@ fn temporal_machine_refusals_are_typed_and_leave_states_reusable() {
         2,
         "witness and continue branches remain ordered"
     );
+    let active = AtomicBool::new(false);
+    assert_eq!(
+        program
+            .advance_for_binding_cancellable(
+                TemporalBindingIdentity::new(0),
+                &frontier[0].state,
+                next_observation,
+                base_limits,
+                &active,
+            )
+            .expect("owner validation composes with cancellation polling")
+            .len(),
+        2
+    );
     assert_eq!(
         program.advance_cancellable(
             &frontier[0].state,
@@ -3335,45 +3440,50 @@ fn temporal_machine_refusals_are_typed_and_leave_states_reusable() {
     );
 }
 
+#[doc = "Trace: FR-114-AC-5, SR-027-FND-002"]
+#[test]
+fn malformed_prepared_graph_refuses_before_host_observation() {
+    let nodes = [DiscreteNode {
+        occurrence_index: 0,
+        subformula: PreparedSubformulaIdentity::new(98_021),
+        kind: DiscreteNodeKind::Atom { slot: 1 },
+    }];
+    let slots = one_slot();
+    let extent = DiscreteExtent::Closed { last: 0 };
+    let graph = atom_graph("mltl.closed-trace/v1", extent, &nodes, &slots);
+    let mut host = TestHost::default();
+    assert!(PreparedPlan::prepare(
+        graph,
+        ExecutionRegistryIdentity::new(98_021),
+        limits(),
+        &mut host,
+    )
+    .is_err());
+    assert_eq!(host.reads, 0);
+    assert_eq!(host.availability_reads, 0);
+}
+
 #[doc = "Trace: FR-114-AC-5"]
 #[test]
 fn temporal_progression_observes_cancellation_during_tableau_work() {
-    use std::{sync::Arc, thread, time::Duration};
-
-    let mut nodes = Vec::new();
-    nodes.reserve(50_001);
-    nodes.push(DiscreteNode {
-        occurrence_index: 0,
-        subformula: PreparedSubformulaIdentity::new(98_001),
-        kind: DiscreteNodeKind::Atom { slot: 0 },
-    });
-    for index in 1..=50_000_u64 {
-        nodes.push(DiscreteNode {
-            occurrence_index: index,
-            subformula: PreparedSubformulaIdentity::new(98_001 + index),
-            kind: DiscreteNodeKind::And {
-                left: index - 1,
-                right: 0,
-            },
-        });
+    struct CancelOnFirstWorkVisit(AtomicU64);
+    impl TemporalCancellation for CancelOnFirstWorkVisit {
+        fn cancelled_at(&self, work_visit: u64) -> bool {
+            if work_visit > 0 {
+                self.0.store(work_visit, Ordering::Release);
+                true
+            } else {
+                false
+            }
+        }
     }
+
+    let nodes = one_atom_nodes();
     let slots = one_slot();
     let extent = DiscreteExtent::Open { origin: 0 };
     let graph = atom_graph("tl-syntax.mixed-finite/v1", extent, &nodes, &slots);
-    let (plan, _host) = prepare_plan(
-        graph,
-        ExecutionRegistryIdentity::new(98_001),
-        PreparationLimits {
-            graph: DiscreteGraphLimits {
-                max_nodes: 50_001,
-                max_atom_slots: 1,
-                max_work: 500_000,
-            },
-            max_work: 500_000,
-            max_plan_bytes: 4_000_000,
-        },
-    );
-    let program = TemporalProgram::compile(plan.property()).expect("large conjunction compiles");
+    let (plan, _host) = prepare_plan(graph, ExecutionRegistryIdentity::new(98_001), limits());
+    let program = TemporalProgram::compile(plan.property()).expect("atom formula compiles");
     let context = TemporalBindingContext {
         stream: ExecutionStream {
             extent,
@@ -3384,14 +3494,11 @@ fn temporal_progression_observes_cancellation_during_tableau_work() {
         distance: DistanceMode::Position,
         activation: TemporalActivationMode::Origin,
     };
-    let cancelled = Arc::new(AtomicBool::new(false));
-    let cancel_worker = Arc::clone(&cancelled);
-    let worker = thread::spawn(move || {
-        thread::sleep(Duration::from_millis(1));
-        cancel_worker.store(true, Ordering::Release);
-    });
-    let result = program.initial_with_root_cancellable(
+    let cancelled = CancelOnFirstWorkVisit(AtomicU64::new(0));
+    let binding = TemporalBindingIdentity::new(98_001);
+    let result = program.initial_for_binding_cancellable(
         program.positive_root(),
+        binding,
         context,
         TemporalObservation {
             position: 0,
@@ -3404,13 +3511,13 @@ fn temporal_progression_observes_cancellation_during_tableau_work() {
         TemporalLimits {
             max_states: 1,
             max_marks: 1,
-            max_work: 200_000,
+            max_work: 16,
             max_past_positions: 1,
         },
         &cancelled,
     );
-    worker.join().expect("cancellation worker joins");
     assert_eq!(result, Err(tl_mltl::discrete::TemporalError::Cancelled));
+    assert_eq!(cancelled.0.load(Ordering::Acquire), 1);
 }
 
 #[doc = "Trace: FR-114-AC-2, FR-114-AC-3, FR-114-AC-7"]

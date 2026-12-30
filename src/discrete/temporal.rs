@@ -219,6 +219,19 @@ pub trait TemporalLoopAdmission {
     fn admits(&self, scope: &TemporalLoopScope<'_>) -> bool;
 }
 
+/// Cancellation probe called at semantic work visits before results publish.
+pub trait TemporalCancellation {
+    /// Reports cancellation for the current completed tableau work visit.
+    /// Zero identifies admission before the first work visit.
+    fn cancelled_at(&self, work_visit: u64) -> bool;
+}
+
+impl TemporalCancellation for AtomicBool {
+    fn cancelled_at(&self, _work_visit: u64) -> bool {
+        self.load(Ordering::Acquire)
+    }
+}
+
 /// One complete TL-level observation for an initial or advance step.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct TemporalObservation<'a> {
@@ -948,7 +961,7 @@ impl TemporalProgram {
         context: TemporalBindingContext,
         observation: TemporalObservation<'_>,
         limits: TemporalLimits,
-        cancelled: &AtomicBool,
+        cancelled: &dyn TemporalCancellation,
     ) -> Result<Vec<TemporalTransition>, TemporalError> {
         self.initial_with_root_controlled(
             root,
@@ -967,9 +980,9 @@ impl TemporalProgram {
         context: TemporalBindingContext,
         observation: TemporalObservation<'_>,
         limits: TemporalLimits,
-        cancelled: Option<&AtomicBool>,
+        cancelled: Option<&dyn TemporalCancellation>,
     ) -> Result<Vec<TemporalTransition>, TemporalError> {
-        check_cancellation(cancelled)?;
+        check_cancellation(cancelled, 0)?;
         if context.stream.extent != self.extent {
             return Err(TemporalError::StreamExtentMismatch);
         }
@@ -1037,7 +1050,7 @@ impl TemporalProgram {
         context: TemporalBindingContext,
         observation: TemporalObservation<'_>,
         limits: TemporalLimits,
-        cancelled: &AtomicBool,
+        cancelled: &dyn TemporalCancellation,
     ) -> Result<Vec<TemporalTransition>, TemporalError> {
         self.initial_with_root_controlled(
             root,
@@ -1076,7 +1089,7 @@ impl TemporalProgram {
         state: &TemporalState,
         observation: TemporalObservation<'_>,
         limits: TemporalLimits,
-        cancelled: &AtomicBool,
+        cancelled: &dyn TemporalCancellation,
     ) -> Result<Vec<TemporalTransition>, TemporalError> {
         self.advance_controlled(state, None, observation, limits, Some(cancelled), None)
     }
@@ -1088,7 +1101,7 @@ impl TemporalProgram {
         state: &TemporalState,
         observation: TemporalObservation<'_>,
         limits: TemporalLimits,
-        cancelled: &AtomicBool,
+        cancelled: &dyn TemporalCancellation,
     ) -> Result<Vec<TemporalTransition>, TemporalError> {
         self.advance_controlled(
             state,
@@ -1108,7 +1121,7 @@ impl TemporalProgram {
         observation: TemporalObservation<'_>,
         limits: TemporalLimits,
         admission: &dyn TemporalLoopAdmission,
-        cancelled: Option<&AtomicBool>,
+        cancelled: Option<&dyn TemporalCancellation>,
     ) -> Result<Vec<TemporalTransition>, TemporalError> {
         if !matches!(observation.closure, TemporalClosure::Loop { .. }) {
             return Err(TemporalError::InvalidClosure);
@@ -1129,10 +1142,10 @@ impl TemporalProgram {
         expected_binding: Option<TemporalBindingIdentity>,
         observation: TemporalObservation<'_>,
         limits: TemporalLimits,
-        cancelled: Option<&AtomicBool>,
+        cancelled: Option<&dyn TemporalCancellation>,
         admission: Option<&dyn TemporalLoopAdmission>,
     ) -> Result<Vec<TemporalTransition>, TemporalError> {
-        check_cancellation(cancelled)?;
+        check_cancellation(cancelled, 0)?;
         if expected_binding.is_some_and(|binding| binding != state.binding) {
             return Err(TemporalError::BindingMismatch);
         }
@@ -1442,7 +1455,7 @@ impl TemporalProgram {
         limits: TemporalLimits,
         seed: &ExpansionBranch,
         used_work: &mut u64,
-        cancelled: Option<&AtomicBool>,
+        cancelled: Option<&dyn TemporalCancellation>,
     ) -> Result<TemporalFutureResidual, TemporalError> {
         let plans = self.past_plans_for_root(root)?;
         let mut pending = Vec::new();
@@ -1513,11 +1526,11 @@ impl TemporalProgram {
         limits: TemporalLimits,
         checked_loop: bool,
         used_work: &mut u64,
-        cancelled: Option<&AtomicBool>,
+        cancelled: Option<&dyn TemporalCancellation>,
     ) -> Result<(), TemporalError> {
         let mut next = Vec::new();
         for state in &residual.states {
-            check_cancellation(cancelled)?;
+            check_cancellation(cancelled, *used_work)?;
             let transitions = self.progress_inner(
                 state.try_clone_state()?,
                 observation,
@@ -1549,7 +1562,7 @@ impl TemporalProgram {
         observation: TemporalObservation<'_>,
         limits: TemporalLimits,
         checked_loop: bool,
-        cancelled: Option<&AtomicBool>,
+        cancelled: Option<&dyn TemporalCancellation>,
     ) -> Result<Vec<TemporalTransition>, TemporalError> {
         let mut used_work = 0;
         self.progress_inner(
@@ -1570,7 +1583,7 @@ impl TemporalProgram {
         limits: TemporalLimits,
         checked_loop: bool,
         used_work: &mut u64,
-        cancelled: Option<&AtomicBool>,
+        cancelled: Option<&dyn TemporalCancellation>,
     ) -> Result<Vec<TemporalTransition>, TemporalError> {
         self.progress_inner(
             state,
@@ -1591,9 +1604,9 @@ impl TemporalProgram {
         already_seeded: bool,
         checked_loop: bool,
         used_work: &mut u64,
-        cancelled: Option<&AtomicBool>,
+        cancelled: Option<&dyn TemporalCancellation>,
     ) -> Result<Vec<TemporalTransition>, TemporalError> {
-        check_cancellation(cancelled)?;
+        check_cancellation(cancelled, *used_work)?;
         let loop_target = match observation.closure {
             TemporalClosure::Loop { target } => {
                 if !checked_loop {
@@ -1702,8 +1715,8 @@ impl TemporalProgram {
         }
         stack = settle_deferred_past(stack, &active_plans, limits, &mut work, cancelled)?;
         while let Some(mut branch) = stack.pop() {
-            check_cancellation(cancelled)?;
             work = work.checked_add(1).ok_or(TemporalError::CountOverflow)?;
+            check_cancellation(cancelled, work)?;
             if work > limits.max_work {
                 return Err(TemporalError::WorkLimit);
             }
@@ -1811,7 +1824,7 @@ impl TemporalProgram {
             };
             let mut next = Vec::new();
             for transition in frontier {
-                check_cancellation(cancelled)?;
+                check_cancellation(cancelled, *used_work)?;
                 let successors = self.progress_inner(
                     transition.state,
                     synthetic,
@@ -2484,12 +2497,12 @@ fn settle_deferred_past(
     past_plans: &[TemporalPastPlan],
     limits: TemporalLimits,
     work: &mut u64,
-    cancelled: Option<&AtomicBool>,
+    cancelled: Option<&dyn TemporalCancellation>,
 ) -> Result<Vec<ExpansionBranch>, TemporalError> {
     let mut settled = Vec::new();
     for mut branch in branches {
-        check_cancellation(cancelled)?;
         *work = work.checked_add(1).ok_or(TemporalError::CountOverflow)?;
+        check_cancellation(cancelled, *work)?;
         if *work > limits.max_work {
             return Err(TemporalError::WorkLimit);
         }
@@ -2552,14 +2565,14 @@ fn seed_past_memory(
     delta: u64,
     limits: TemporalLimits,
     work: &mut u64,
-    cancelled: Option<&AtomicBool>,
+    cancelled: Option<&dyn TemporalCancellation>,
 ) -> Result<Vec<ExpansionBranch>, TemporalError> {
     for plan in plans {
-        check_cancellation(cancelled)?;
+        check_cancellation(cancelled, *work)?;
         let mut updated = Vec::new();
         for branch in branches {
-            check_cancellation(cancelled)?;
             *work = work.checked_add(1).ok_or(TemporalError::CountOverflow)?;
+            check_cancellation(cancelled, *work)?;
             if *work > limits.max_work {
                 return Err(TemporalError::WorkLimit);
             }
@@ -3356,15 +3369,20 @@ fn temporal_can_continue(
     closure: TemporalClosure<'_>,
     checked_loop: bool,
 ) -> bool {
-    if task.expired || matches!(closure, TemporalClosure::Finite) {
+    if task.expired {
         return false;
     }
-    if matches!(closure, TemporalClosure::Loop { .. }) && !checked_loop {
-        return false;
-    }
-    match distance {
-        DistanceMode::Position => task.end.is_none_or(|end| end > 0),
-        DistanceMode::Counted => temporal_has_next(task, 0),
+    match closure {
+        TemporalClosure::Finite => task.end.is_none_or(|end| end > 0),
+        TemporalClosure::Loop { .. } if checked_loop => match distance {
+            DistanceMode::Position => task.end.is_none_or(|end| end > 0),
+            DistanceMode::Counted => temporal_has_next(task, 0),
+        },
+        TemporalClosure::Loop { .. } => false,
+        TemporalClosure::Open => match distance {
+            DistanceMode::Position => task.end.is_none_or(|end| end > 0),
+            DistanceMode::Counted => temporal_has_next(task, 0),
+        },
     }
 }
 
@@ -3380,8 +3398,11 @@ fn next_age(age: u64, delta: u64, plans: &[TemporalPastPlan]) -> Result<u64, Tem
     Ok(age.saturating_add(delta).min(cap))
 }
 
-fn check_cancellation(cancelled: Option<&AtomicBool>) -> Result<(), TemporalError> {
-    if cancelled.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+fn check_cancellation(
+    cancelled: Option<&dyn TemporalCancellation>,
+    work_visit: u64,
+) -> Result<(), TemporalError> {
+    if cancelled.is_some_and(|probe| probe.cancelled_at(work_visit)) {
         Err(TemporalError::Cancelled)
     } else {
         Ok(())

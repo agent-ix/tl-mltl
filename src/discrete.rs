@@ -6,8 +6,8 @@ use std::mem::size_of;
 mod temporal;
 pub use temporal::{
     TemporalAcceptanceObligation, TemporalActivationMode, TemporalBindingContext,
-    TemporalBindingIdentity, TemporalClosure, TemporalCompileError, TemporalError,
-    TemporalFormulaKind, TemporalFormulaRow, TemporalLimits, TemporalLoopAdmission,
+    TemporalBindingIdentity, TemporalCancellation, TemporalClosure, TemporalCompileError,
+    TemporalError, TemporalFormulaKind, TemporalFormulaRow, TemporalLimits, TemporalLoopAdmission,
     TemporalLoopScope, TemporalMark, TemporalObservation, TemporalProgram, TemporalState,
     TemporalTransition,
 };
