@@ -1289,6 +1289,164 @@ fn temporal_machine_matches_independent_oracle_for_admitted_operator_families() 
     }
 }
 
+#[doc = "Trace: FR-114-AC-1, FR-114-AC-2, FR-114-AC-7"]
+#[cfg(feature = "independent-checking")]
+#[test]
+fn temporal_ordered_transition_marks_match_independent_operator_oracle() {
+    use tl_oracle::{Formula as F, Interval as I};
+
+    let atom = || Box::new(F::Atom(PropositionId(0)));
+    let neg_atom = || Box::new(F::Not(atom()));
+    let interval = I::Closed { start: 0, end: 0 };
+    let formulas = [
+        F::Atom(PropositionId(0)),
+        F::Not(atom()),
+        F::And(atom(), neg_atom()),
+        F::Or(atom(), neg_atom()),
+        F::Future(interval, atom()),
+        F::Globally(interval, atom()),
+        F::Until(interval, atom(), neg_atom()),
+        F::Release(interval, atom(), neg_atom()),
+        F::Once(interval, atom()),
+        F::Historically(interval, atom()),
+        F::Since(interval, atom(), neg_atom()),
+        F::Triggered(interval, atom(), neg_atom()),
+        F::StrongPrevious(atom()),
+        F::Not(Box::new(F::StrongPrevious(atom()))),
+    ];
+    let slots = one_slot();
+    let extent = DiscreteExtent::Closed { last: 0 };
+    let temporal_limits = TemporalLimits {
+        max_states: 32,
+        max_marks: 64,
+        max_work: 256,
+        max_past_positions: 4,
+    };
+    for (formula_index, formula) in formulas.iter().enumerate() {
+        let mut nodes = Vec::new();
+        let root = lower_discrete_oracle_formula(formula, &mut nodes);
+        let has_past = nodes.iter().any(|node| {
+            matches!(
+                node.kind,
+                DiscreteNodeKind::Once { .. }
+                    | DiscreteNodeKind::Historically { .. }
+                    | DiscreteNodeKind::Since { .. }
+                    | DiscreteNodeKind::Triggered { .. }
+                    | DiscreteNodeKind::StrongPrevious { .. }
+            )
+        });
+        let profile = if has_past {
+            "mltl.origin-complete-history/v1"
+        } else {
+            "mltl.closed-trace/v1"
+        };
+        let graph = DiscreteGraphInput {
+            edition: DISCRETE_GRAPH_V1,
+            profile,
+            extent,
+            root,
+            prepared_formula: PreparedFormulaIdentity::new(94_000 + formula_index as u64),
+            nodes: &nodes,
+            atom_slots: &slots,
+        };
+        let (plan, _host) = prepare_plan(
+            graph,
+            ExecutionRegistryIdentity::new(94_000 + formula_index as u64),
+            limits(),
+        );
+        let program = TemporalProgram::compile(plan.property()).expect("formula compiles");
+        let context = TemporalBindingContext {
+            stream: ExecutionStream {
+                extent,
+                origin: 0,
+                cutoff: Some(0),
+                active: true,
+            },
+            distance: DistanceMode::Position,
+            activation: TemporalActivationMode::Origin,
+        };
+        let dual = F::Not(Box::new(formula.clone()));
+        for (root, oracle_formula) in [
+            (program.positive_root(), formula),
+            (program.negative_root(), &dual),
+        ] {
+            let expected: Vec<bool> = [true, false]
+                .into_iter()
+                .filter(|value| {
+                    let word = [BTreeMap::from([(PropositionId(0), *value)])];
+                    let result = if has_past {
+                        tl_oracle::evaluate_origin_complete(
+                            oracle_formula,
+                            &word,
+                            0,
+                            tl_oracle::Limits::default(),
+                        )
+                    } else {
+                        tl_oracle::evaluate_closed_trace_v1(
+                            oracle_formula,
+                            &word,
+                            0,
+                            tl_oracle::Limits::default(),
+                        )
+                    }
+                    .expect("single-cell oracle case is admitted");
+                    result
+                })
+                .collect();
+            let actual: Vec<bool> = program
+                .initial_with_root(
+                    root,
+                    context,
+                    TemporalObservation {
+                        position: 0,
+                        progressed: true,
+                        counted_edge: false,
+                        active: true,
+                        closure: TemporalClosure::Finite,
+                        atoms: &[AtomCell::Conflicting(AtomCellIdentity::new(94_001))],
+                    },
+                    temporal_limits,
+                )
+                .expect("typed unknown-cell branches progress")
+                .iter()
+                .map(|transition| {
+                    transition
+                        .marks
+                        .iter()
+                        .find_map(|mark| match mark {
+                            TemporalMark::CellResolution { value, .. } => Some(*value),
+                            TemporalMark::Acceptance { .. } => None,
+                        })
+                        .expect("each branch retains its cell resolution")
+                })
+                .collect();
+            assert_eq!(actual, expected, "formula={formula:?} root={root}");
+            let mut substituted = actual.clone();
+            if let Some(first) = substituted.first_mut() {
+                *first = !*first;
+                assert_ne!(substituted, expected, "substitution mutation: {formula:?}");
+            }
+            let mut omitted = actual.clone();
+            omitted.pop();
+            if !actual.is_empty() {
+                assert_ne!(omitted, expected, "omission mutation: {formula:?}");
+            }
+            let mut added = actual.clone();
+            if let Some(first) = actual.first() {
+                added.push(*first);
+            } else {
+                added.push(true);
+            }
+            assert_ne!(added, expected, "addition mutation: {formula:?}");
+            if actual.len() > 1 {
+                let mut reordered = actual.clone();
+                reordered.reverse();
+                assert_ne!(reordered, expected, "reorder mutation: {formula:?}");
+            }
+        }
+    }
+}
+
 #[doc = "Trace: FR-114-AC-2, FR-114-AC-7"]
 #[test]
 fn temporal_future_inside_past_matches_independent_window_equation() {
