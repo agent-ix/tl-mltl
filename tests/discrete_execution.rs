@@ -11,7 +11,8 @@ use tl_mltl::discrete::{
     ExecutionRestoreError, ExecutionRestoreHost, ExecutionRollbackError, PreparedPropertyKey,
     ResidualCheckpointHeader, ResidualCheckpointInput, ResidualDetail, ResidualError,
     ResidualExecution, ResidualInstruction, ResidualLimits, ResidualProgram, ResidualRestoreError,
-    ResidualRestoreHost, ResidualRestoreRequest, RESIDUAL_PROGRAM_V1,
+    ResidualRestoreHost, ResidualRestoreRequest, TemporalFormulaKind, TemporalProgram,
+    RESIDUAL_PROGRAM_V1,
 };
 use tl_mltl::{
     AdvanceInput, AdvanceResult, AtomCell, AtomCellIdentity, DiscreteEvaluationLimits,
@@ -51,6 +52,44 @@ fn limits() -> PreparationLimits {
         max_work: 128,
         max_plan_bytes: 16_384,
     }
+}
+
+#[doc = "Trace: FR-114-AC-1"]
+#[test]
+fn temporal_program_compiles_implication_to_deterministic_nnf() {
+    let nodes = [
+        DiscreteNode {
+            occurrence_index: 0,
+            subformula: PreparedSubformulaIdentity::new(301),
+            kind: DiscreteNodeKind::Atom { slot: 0 },
+        },
+        DiscreteNode {
+            occurrence_index: 1,
+            subformula: PreparedSubformulaIdentity::new(302),
+            kind: DiscreteNodeKind::Not { operand: 0 },
+        },
+        DiscreteNode {
+            occurrence_index: 2,
+            subformula: PreparedSubformulaIdentity::new(303),
+            kind: DiscreteNodeKind::Implies { left: 1, right: 0 },
+        },
+    ];
+    let slots = one_slot();
+    let graph = atom_graph(
+        "mltl.finite/v1",
+        DiscreteExtent::Closed { last: 0 },
+        &nodes,
+        &slots,
+    );
+    let (plan, _host) = prepare_plan(graph, ExecutionRegistryIdentity::new(301), limits());
+    let program = TemporalProgram::compile(plan.property()).expect("admitted graph compiles");
+    let root = usize::try_from(program.positive_root()).expect("small row index");
+    assert_eq!(
+        program.rows()[root].kind,
+        TemporalFormulaKind::Or { left: 0, right: 0 }
+    );
+    assert_eq!(program.property_key(), plan.property().key());
+    assert_eq!(program.rows().len(), 4);
 }
 
 #[cfg(feature = "infinite-trace")]

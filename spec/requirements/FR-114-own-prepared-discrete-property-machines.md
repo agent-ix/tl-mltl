@@ -1,6 +1,6 @@
 ---
 id: FR-114
-title: Own prepared discrete property machines
+title: Own prepared discrete temporal property machines
 type: FR
 relationships:
   - target: ix://agent-ix/tl-mltl/StR-001
@@ -11,95 +11,103 @@ relationships:
     type: depends_on
 ---
 
-# FR-114: Own prepared discrete property machines
+# FR-114: Own prepared discrete temporal property machines
 
 ## Description
 
-Apache TL owns the immutable machine description and semantic transitions for
-the first supported property classes. A carried evaluation and an ordered
-successor consumer SHALL bind the same original FR-043 prepared property and
-use the existing TL reductions. The first lowering covers a single direct
-atom at the original origin with positional distance. It extends the existing
-carried semantics to ordered successors without creating a separate evaluator.
+TL SHALL compile an admitted prepared discrete property into one immutable,
+model-independent temporal program and expose a bounded state machine for its
+temporal semantics. The machine SHALL represent Boolean and temporal structure
+in negation-normal form, retain bounded future and past memory, expose safety
+and generalized-Büchi acceptance obligations, and produce ordered zero-or-more
+successors for each admitted observation. The same program description SHALL
+be shareable by independent bindings while states remain binding-local semantic
+values. The FSL C5 consumer owns product state, model exploration, search,
+fairness scheduling, and witnesses.
 
-## Admission
+## Binding and observation
 
-| Selector | Supported binding |
-| --- | --- |
-| Bounded `Future[a,b] atom` | An admitted bounded-future profile with a representable inclusive finite interval, an observed open input that may be explicitly closed, and the original origin. |
-| Open safety `Globally[0,∞) atom` | An admitted `InfiniteTraceV1` open prefix with the infinite-trace capability enabled, the original origin, and no history cutoff. |
+A binding supplies a TL/Syntax-owned semantic context: stream origin and
+extent, positional or counted distance, activation mode, and temporal closure
+semantics. An observation identifies the current semantic position, whether an
+adjacent transition progressed, whether that edge contributes counted
+distance, whether the binding is active, closure kind, and an explicit TL
+semantic target state when closing a loop,
+and the ordered atom cells in the prepared read order. It contains no FSL
+product identity, producer-specific step reference, or model object.
 
-When selecting a machine, TL SHALL refuse an incompatible profile, illegal
-interval, unsupported selector, or foreign property or binding before a host
-atom read or successor publication. The first selectors exclude each
-activation, counted distance, lasso, shifted or bounded safety, unbounded
-existential future, past and mixed temporal nesting, and compound operands.
-Existing profile admission continues to apply to direct evaluation, including
-its lasso and past rules. Acceptance in a direct evaluator does not supply
-authority for an unsupported machine selector.
+The program's `initial` and `advance` operations SHALL return an ordered list
+of zero or more structural states with deterministic semantic marks. A refusal
+or resource-bound result SHALL be typed and SHALL publish no partial successor.
+The machine SHALL preserve the distinction between an unobserved open suffix,
+finite closure, and loop closure; it SHALL not infer a transition from progress
+without an admitted visit. Past memory is binding-local and bounded by the
+program's declared past reach. Infinite future obligations are represented as
+acceptance marks/sets for the consumer; TL SHALL NOT run product search,
+schedule fairness, or own witness reconstruction. Each missing or conflicting
+atom observation SHALL preserve its variant and owner-assigned semantic cell
+identity in transition input and deterministic successor identity. All uses of
+one cell identity within an observation SHALL share one completion choice.
+TL SHALL not infer recurrence from a cursor or visit ordinal. C5 compares the
+complete row and property product identity and evaluates generalized-Büchi
+acceptance over the repeatable product run.
 
 ## Behavior
 
-- Preparation SHALL retain the original admitted property, root, single slot,
-  interval, profile and positional mode. Compatible uses may share its
-  immutable machine description. Each bound use SHALL retain its own cursor,
-  atom keys, opaque activation identity and residual state. Independently
-  admitted equal graphs SHALL remain distinct owners.
-- A real adjacent visit increments positional distance by one, including a
-  visit whose host count marker is zero. Progress without an admitted visit
-  SHALL create neither a position nor an activation. TL SHALL use the supplied
-  origin and retain unavailable history as such.
-- Bounded future SHALL reduce the inclusive window in visit order and
-  preserve the first decisive witness and original atom reason. Open
-  evaluation SHALL preserve pending or unknown results. Explicit finite
-  closure uses the admitted synthetic false extension without a host read
-  or new activation. For open safety, each successfully committed visit
-  whose observed atom is known false SHALL report that visit's concrete
-  breach under its original position and atom key. A true, unavailable or
-  conflicting cell conveys no concrete breach for that visit. Open
-  settlement SHALL retain the first concrete false witness; a later
-  concrete breach does not replace it. A passing prefix never certifies
-  an unclosed suffix. A nonvisit or rolled-back operation publishes no
-  concrete breach or successor. A retry of an identical rolled-back visit
-  evaluates against the restored state.
-- The ordered successor view SHALL expose the same reduction's resulting
-  structural state and semantic marks in admitted traversal order. A single
-  admitted next visit has at most one successful continuation for these
-  selectors. Any optional support SHALL identify original keys in their
-  original order. TL SHALL retain detailed support only when explicit
-  checking requests it. An opt-in qualification check SHALL derive the
-  languages, shortest rejecting prefixes and complete ordered sequence of
-  successors, structural states and marks independently from the profile
-  equations and original admitted inputs. Qualification SHALL compare
-  semantic outcomes, decisive witnesses and requested support against that
-  independent result without using the production reduction as the oracle.
-- Each route SHALL enforce its own real state, scratch and retention ceilings
-  before publishing a continuation that needs them. A local refusal or
-  interruption retains its typed cause and the previous committed state.
-  Matching another route's resource charges, poll counts or interruption
-  position is outside the semantic equivalence contract.
-
-TL receives only admitted generic property data, positions, atom cells and
-opaque binding and activation identities. FSL owns model and protocol
-transitions, predicate and capture admission, product exploration, fairness,
-canonical witnesses and evidence, and settlement. The TL structural view does
-not confer any of those authorities.
+- Compilation SHALL validate the exact prepared property and retain its root,
+  atom read order, interval bounds, profile, and semantic identity. TL SHALL
+  reject a foreign property or incompatible binding before atom reads or
+  successor publication. Equal formula structure from another preparation is
+  not the same owner.
+- Compilation SHALL normalize all admitted Boolean operators and temporal
+  duals into a deterministic NNF/tableau representation. Each temporal
+  subformula SHALL have stable local identity; structurally equal occurrences
+  may share immutable compiled data without merging their binding state.
+- When TL processes a real observation, bounded shifts SHALL account for positional or
+  counted distance according to the binding context, with checked arithmetic.
+  Bounded future and past operators SHALL obey inclusive interval endpoints,
+  origin boundaries, and the admitted closure semantics. Missing/conflicting
+  atom cells SHALL retain their typed semantic uncertainty instead of being
+  converted into a Boolean value.
+- Tableau progression SHALL emit every eligible successor in deterministic
+  traversal order, including zero successors for an impossible observation.
+  The output SHALL be independent of hash iteration order. TL SHALL check
+  local state, marks, and past-memory limits before publication.
+- Finite safety obligations SHALL remain viable while an open suffix can
+  satisfy them and become rejecting only when the observed or closed semantics
+  proves a violation. Unbounded future obligations SHALL expose generalized
+  Büchi acceptance sets and deterministic marks sufficient for a downstream
+  C5 product consumer to evaluate acceptance. TL SHALL not choose a fair run.
+- Repeated transitions from equal semantic state and equal observation SHALL
+  produce equal ordered successors and marks. A transition refusal leaves the
+  previous state usable. Progress without a visit produces no position or
+  activation. Loop closure uses the supplied loop target and does not fabricate
+  host observations.
+- Each route SHALL enforce caller-supplied state, mark, past-position, and
+  progression-work limits before TL returns a continuation. TL SHALL check
+  the work limit before expanding a tableau branch. Exceeding any limit,
+  checked overflow, allocation failure, or interruption produces its distinct
+  typed refusal, leaves the previous state usable, and publishes no partial
+  result. Default operation SHALL retain no detailed support; independent
+  checking and qualification evidence remain opt-in.
 
 ## Acceptance Criteria
 
 | ID | Criteria | Verification |
 | --- | --- | --- |
-| FR-114-AC-1 | Carry and ordered successors share one machine description from an original prepared property. Two compatible bindings preserve distinct original atoms and activation identities. A structurally equal foreign property or foreign use is refused before a host read or publication. | Test |
-| FR-114-AC-2 | For origin-anchored bounded unary future, carry and ordered successors retain the same truth, ordered decisive witness and typed atom reason on inclusive endpoints, a zero-count real visit, an open prefix and explicit finite closure. Closure introduces no host read. Progress without a visit introduces no position. | Test |
-| FR-114-AC-3 | For admitted open unary safety, run false, true, missing and later false at four distinct original positions. The first and last successful advances each report their own concrete breach; true and missing advance without a concrete breach. Open settlement retains the first breach. A passing or unknown prefix does not certify the suffix. Insert progress without a visit and stage then roll back the later false visit: neither publishes a successor or breach, and settlement retains the first. Retry the same later false visit and obtain its original key once on commit. | Test |
-| FR-114-AC-4 | Unsupported profile and selector controls include counted distance, each activation, lasso and compound operand. Selector refusal reads no atom and publishes no successor. An admitted bounded-future use that needs unavailable history produces its typed non-verdict rather than a synthetic false cell. | Test |
-| FR-114-AC-5 | Exact-fit local capacity permits the continuation. A short local bound or interruption publishes nothing and leaves the previous state usable. Default evaluation retains no detailed support. An explicitly requested independent check compares ordered original support and detects a substituted or reordered key. | Test |
-| FR-114-AC-6 | Under opt-in qualification, independently enumerate short words and their prefixes for both supported selectors from the admitted equations. Compare accepted languages, shortest rejecting prefixes and complete ordered successor sequences including structural states and marks, using an oracle that does not call the production reduction. Separate controls remove one eligible successor, insert an extra successor, and reorder two distinct visit/state/mark records. The oracle comparison rejects all three mutations. | Test |
+| FR-114-AC-1 | Compile a prepared graph containing constants, atoms, negation, conjunction, disjunction, implication, equivalence, and every future/past operator. Inspect the deterministic NNF/tableau and verify each positive/dual operator mapping and stable occurrence identity. A malformed or foreign prepared property is refused before observation access. | Test |
+| FR-114-AC-2 | For positional and counted contexts, exercise bounded future and past at inclusive lower/upper endpoints, zero-count and positive-count real visits, origin boundaries, missing/conflicting cells, finite closure, and loop closure. Compare ordered transitions and semantic results with an independent bounded-word oracle. | Test |
+| FR-114-AC-3 | For Boolean branching and nested temporal formulas, enumerate short observations and verify all eligible ordered successor states, zero-successor rejection, deterministic marks, and equal replay for equal state/observation pairs. Mutations that remove, add, or reorder a successor are detected by opt-in qualification. | Test |
+| FR-114-AC-4 | For open safety and unbounded existential/until formulas, verify viable prefixes, rejecting prefixes, generalized-Büchi obligation/mark progression, and that acceptance data does not itself select a product run or fairness schedule. | Test |
+| FR-114-AC-5 | Check exact-fit and one-short state, mark, past-memory, and progression-work limits. Exact fit publishes the complete successor list; one-short, checked position/count overflow, injected interruption, and allocation refusal return distinct typed errors and leave the previous state usable with no partial output. Verify the work limit is checked before tableau branch expansion. | Test |
+| FR-114-AC-6 | Bind one immutable program to two independent contexts and verify state isolation, distinct activation/atom identity, and rejection of a foreign state or incompatible binding before reads/publication. Reuse immutable compiled structure without sharing mutable past memory. | Test |
+| FR-114-AC-7 | Under opt-in independent checking, derive short-word outcomes and acceptance obligations directly from FR-044 equations, without calling production NNF compilation or progression. Compare complete ordered successor/mark sequences across all operator families and detect a substituted, omitted, extra, or reordered result. Default operation performs no qualification-only retention. | Test |
 
 ## Dependencies
 
 [FR-043](./FR-043-prepare-the-wide-discrete-execution-plan.md) supplies the
-original prepared property, binding inputs and caller resource boundary.
-[FR-044](./FR-044-evaluate-discrete-words-at-anchors.md) supplies the discrete
-evaluation semantics and original ordered outcomes. The bridge and FSL
-apply their existing caller authority to the TL result.
+original prepared property, atom order, binding inputs, and caller resource
+boundary. [FR-044](./FR-044-evaluate-discrete-words-at-anchors.md) supplies
+the discrete word semantics and ordered outcomes. C5 consumes the semantic
+states, ordered successors, and acceptance obligations while retaining all
+product and model authority downstream.
