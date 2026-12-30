@@ -388,7 +388,7 @@ fn temporal_future_progression_emits_witness_and_continue_successors_in_order() 
         distance: DistanceMode::Position,
         activation: TemporalActivationMode::Origin,
     };
-    let limits = TemporalLimits {
+    let temporal_limits = TemporalLimits {
         max_states: 8,
         max_marks: 16,
         max_work: 64,
@@ -405,7 +405,7 @@ fn temporal_future_progression_emits_witness_and_continue_successors_in_order() 
                 closure: TemporalClosure::Open,
                 atoms: &[AtomCell::Known(false)],
             },
-            limits,
+            temporal_limits,
         )
         .expect("first observation creates the delayed obligation");
     assert_eq!(first.len(), 1);
@@ -2537,7 +2537,7 @@ fn temporal_zero_count_bounded_future_recurs_only_with_owner_admission() {
         distance: DistanceMode::Counted,
         activation: TemporalActivationMode::Origin,
     };
-    let limits = TemporalLimits {
+    let temporal_limits = TemporalLimits {
         max_states: 4,
         max_marks: 8,
         max_work: 64,
@@ -2556,7 +2556,7 @@ fn temporal_zero_count_bounded_future_recurs_only_with_owner_admission() {
                 closure: TemporalClosure::Open,
                 atoms: &[AtomCell::Known(false)],
             },
-            limits,
+            temporal_limits,
         )
         .expect("initial counted position progresses");
     let closure = TemporalObservation {
@@ -2570,7 +2570,7 @@ fn temporal_zero_count_bounded_future_recurs_only_with_owner_admission() {
         atoms: &[AtomCell::Known(false)],
     };
     assert_eq!(
-        program.advance_for_binding(binding, &first[0].state, closure, limits),
+        program.advance_for_binding(binding, &first[0].state, closure, temporal_limits),
         Err(tl_mltl::discrete::TemporalError::InvalidClosure),
         "ordinary loop closure has no owner-issued admission"
     );
@@ -2579,7 +2579,7 @@ fn temporal_zero_count_bounded_future_recurs_only_with_owner_admission() {
             binding,
             &first[0].state,
             closure,
-            limits,
+            temporal_limits,
             &ExactLoopAdmission {
                 target: first[0].state.clone(),
                 root: program.positive_root(),
@@ -2621,7 +2621,7 @@ fn temporal_zero_count_bounded_future_recurs_only_with_owner_admission() {
                 closure: TemporalClosure::Finite,
                 atoms: &[AtomCell::Known(false)],
             },
-            limits,
+            temporal_limits,
         )
         .expect("counted finite endpoint settles");
     assert!(
