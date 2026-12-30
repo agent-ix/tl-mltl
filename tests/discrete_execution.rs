@@ -3224,11 +3224,11 @@ fn temporal_mixed_bounded_unbounded_loop_keeps_declared_obligation_ids() {
         .expect("stable mixed recurrence mapping");
     let bounded = obligations
         .iter()
-        .find(|obligation| obligation.source_occurrence == 98_303)
+        .find(|obligation| obligation.source_occurrence == 2)
         .expect("bounded F has a declared recurrence identity");
     let unbounded = obligations
         .iter()
-        .find(|obligation| obligation.source_occurrence == 98_304)
+        .find(|obligation| obligation.source_occurrence == 3)
         .expect("unbounded F has a declared recurrence identity");
     assert_ne!(bounded.id, unbounded.id);
     let binding = TemporalBindingIdentity::new(98_301);
