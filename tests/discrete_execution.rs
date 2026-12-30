@@ -309,6 +309,91 @@ fn each_activation_state_advances_only_its_own_lane() {
 
 #[doc = "Trace: FR-114-AC-2"]
 #[test]
+fn finite_closure_settles_future_intervals_without_synthetic_observations() {
+    let extent = DiscreteExtent::Closed { last: 0 };
+    let slots = one_slot();
+    let limits = TemporalLimits {
+        max_states: 8,
+        max_marks: 8,
+        max_work: 32,
+        max_past_positions: 4,
+    };
+    let context = TemporalBindingContext {
+        stream: ExecutionStream {
+            extent,
+            origin: 0,
+            cutoff: Some(0),
+            active: true,
+        },
+        distance: DistanceMode::Position,
+        activation: TemporalActivationMode::Origin,
+    };
+    let observation = |atoms: &[AtomCell]| TemporalObservation {
+        position: 0,
+        progressed: true,
+        counted_edge: true,
+        active: true,
+        closure: TemporalClosure::Finite,
+        atoms,
+    };
+    let nodes = [
+        DiscreteNode {
+            occurrence_index: 0,
+            subformula: PreparedSubformulaIdentity::new(331),
+            kind: DiscreteNodeKind::Atom { slot: 0 },
+        },
+        DiscreteNode {
+            occurrence_index: 1,
+            subformula: PreparedSubformulaIdentity::new(332),
+            kind: DiscreteNodeKind::Future {
+                interval: DiscreteInterval {
+                    start: 1,
+                    end: Some(2),
+                },
+                operand: 0,
+            },
+        },
+    ];
+    let graph = atom_graph("mltl.finite/v1", extent, &nodes, &slots);
+    let (plan, _host) = prepare_plan(graph, ExecutionRegistryIdentity::new(331), limits());
+    let future = TemporalProgram::compile(plan.property()).expect("admitted graph compiles");
+    assert!(future
+        .initial(context, observation(&[AtomCell::Known(true)]), limits,)
+        .expect("finite closure rejects an unsatisfied future witness")
+        .is_empty());
+
+    let nodes = [
+        DiscreteNode {
+            occurrence_index: 0,
+            subformula: PreparedSubformulaIdentity::new(333),
+            kind: DiscreteNodeKind::Atom { slot: 0 },
+        },
+        DiscreteNode {
+            occurrence_index: 1,
+            subformula: PreparedSubformulaIdentity::new(334),
+            kind: DiscreteNodeKind::Globally {
+                interval: DiscreteInterval {
+                    start: 1,
+                    end: Some(2),
+                },
+                operand: 0,
+            },
+        },
+    ];
+    let graph = atom_graph("mltl.finite/v1", extent, &nodes, &slots);
+    let (plan, _host) = prepare_plan(graph, ExecutionRegistryIdentity::new(333), limits());
+    let globally = TemporalProgram::compile(plan.property()).expect("admitted graph compiles");
+    assert_eq!(
+        globally
+            .initial(context, observation(&[AtomCell::Known(false)]), limits,)
+            .expect("finite closure settles an empty universal interval")
+            .len(),
+        1
+    );
+}
+
+#[doc = "Trace: FR-114-AC-2"]
+#[test]
 fn temporal_once_progression_uses_bounded_past_memory() {
     let nodes = [
         DiscreteNode {

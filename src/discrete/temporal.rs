@@ -107,7 +107,7 @@ pub struct TemporalProgram {
 pub enum TemporalActivationMode {
     /// The formula starts once at the binding origin.
     Origin,
-    /// The owner marks each observation that starts a fresh activation.
+    /// Each active `initial` call starts one independent activation lane.
     Each,
 }
 
@@ -142,7 +142,8 @@ pub struct TemporalObservation<'a> {
     pub progressed: bool,
     /// Whether the traversed edge contributes counted distance.
     pub counted_edge: bool,
-    /// Whether this observation activates the binding.
+    /// Whether this observation starts a lane for `initial`; `advance` progresses
+    /// only its supplied lane and does not create another activation.
     pub active: bool,
     /// Open, finite-close, or loop-close semantics at this observation.
     pub closure: TemporalClosure<'a>,
@@ -245,8 +246,6 @@ pub enum TemporalError {
     InvalidNonvisit,
     /// A loop target belongs to a different property or binding context.
     LoopTargetMismatch,
-    /// Finite false-extension settlement needs synthetic progression support.
-    FiniteClosureUnsupported,
     /// A reachable past operator needs memory support not present in this state.
     PastProgressionUnavailable,
     /// Retained past samples exceed the caller's memory-position limit.
@@ -1049,10 +1048,8 @@ impl TemporalProgram {
                 let existential =
                     matches!(row.kind, TemporalFormulaKind::Future { .. }) == task.positive;
                 let continuation = temporal_continuation(task, delta);
-                let can_continue = temporal_has_next(task, delta);
-                if can_continue && matches!(observation.closure, TemporalClosure::Finite) {
-                    return Err(TemporalError::FiniteClosureUnsupported);
-                }
+                let can_continue = temporal_has_next(task, delta)
+                    && !matches!(observation.closure, TemporalClosure::Finite);
                 if existential {
                     if can_continue {
                         let mut continuing = branch.clone();
@@ -1127,21 +1124,19 @@ impl TemporalProgram {
             let mut witness = branch.clone();
             push_task(&mut witness.work, self.task(right, task.positive)?)?;
             let continuation = temporal_continuation(task, delta);
-            if temporal_has_next(task, delta) {
-                if !matches!(observation.closure, TemporalClosure::Finite) {
-                    push_task(&mut branch.work, self.task(left, task.positive)?)?;
-                    push_task(&mut branch.next, continuation)?;
-                    push_branch(stack, branch, limits)?;
-                }
+            if temporal_has_next(task, delta)
+                && !matches!(observation.closure, TemporalClosure::Finite)
+            {
+                push_task(&mut branch.work, self.task(left, task.positive)?)?;
+                push_task(&mut branch.next, continuation)?;
+                push_branch(stack, branch, limits)?;
             }
             push_branch(stack, witness, limits)?;
             return Ok(());
         }
         let continuation = temporal_continuation(task, delta);
-        let can_continue = temporal_has_next(task, delta);
-        if can_continue && matches!(observation.closure, TemporalClosure::Finite) {
-            return Err(TemporalError::FiniteClosureUnsupported);
-        }
+        let can_continue = temporal_has_next(task, delta)
+            && !matches!(observation.closure, TemporalClosure::Finite);
         if can_continue {
             push_task(&mut branch.work, self.task(left, task.positive)?)?;
             push_task(&mut branch.next, continuation)?;
@@ -1164,10 +1159,8 @@ impl TemporalProgram {
         if task.start == 0 {
             push_task(&mut branch.work, self.task(right, task.positive)?)?;
             let continuation = temporal_continuation(task, delta);
-            let can_continue = temporal_has_next(task, delta);
-            if can_continue && matches!(observation.closure, TemporalClosure::Finite) {
-                return Err(TemporalError::FiniteClosureUnsupported);
-            }
+            let can_continue = temporal_has_next(task, delta)
+                && !matches!(observation.closure, TemporalClosure::Finite);
             if can_continue {
                 let mut left_branch = branch.clone();
                 push_task(&mut left_branch.work, self.task(left, task.positive)?)?;
@@ -1182,10 +1175,8 @@ impl TemporalProgram {
         }
 
         let continuation = temporal_continuation(task, delta);
-        let can_continue = temporal_has_next(task, delta);
-        if can_continue && matches!(observation.closure, TemporalClosure::Finite) {
-            return Err(TemporalError::FiniteClosureUnsupported);
-        }
+        let can_continue = temporal_has_next(task, delta)
+            && !matches!(observation.closure, TemporalClosure::Finite);
         if can_continue {
             let mut continuation_branch = branch.clone();
             push_task(&mut continuation_branch.next, continuation)?;
