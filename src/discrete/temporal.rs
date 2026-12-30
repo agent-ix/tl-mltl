@@ -1567,6 +1567,7 @@ impl TemporalProgram {
                 task,
                 &observation,
                 delta,
+                state.context.distance,
                 &active_plans,
                 limits,
                 branch,
@@ -1666,6 +1667,7 @@ impl TemporalProgram {
         task: TemporalTask,
         observation: &TemporalObservation<'_>,
         delta: u64,
+        distance: DistanceMode,
         past_plans: &[TemporalPastPlan],
         limits: TemporalLimits,
         mut branch: ExpansionBranch,
@@ -1795,7 +1797,7 @@ impl TemporalProgram {
                     matches!(row.kind, TemporalFormulaKind::Future { .. }) == task.positive;
                 let continuation = temporal_continuation(task, 0);
                 let can_continue = !task.expired
-                    && match state.context.distance {
+                    && match distance {
                         DistanceMode::Position => task.end.is_none_or(|end| end > 0),
                         DistanceMode::Counted => true,
                     };
