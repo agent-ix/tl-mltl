@@ -737,7 +737,16 @@ impl TemporalProgram {
             .get(root_index)
             .ok_or(TemporalCompileError::InvalidPreparedGraph)?;
         let acceptance = acceptance_obligations(&rows, root[0])?;
-        let past_plans = past_plans(&rows, root[0])?;
+        let mut past_plans = past_plans(&rows, root[0])?;
+        let negative_past_plans = past_plans(&rows, root[1])?;
+        past_plans
+            .try_reserve_exact(negative_past_plans.len())
+            .map_err(|_| TemporalCompileError::Allocation)?;
+        for plan in negative_past_plans {
+            if !past_plans.iter().any(|existing| existing.row == plan.row) {
+                past_plans.push(plan);
+            }
+        }
         Ok(Self {
             property: property.key(),
             extent: graph.extent(),

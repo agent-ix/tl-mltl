@@ -497,7 +497,7 @@ fn temporal_each_activation_state_advances_only_its_own_lane() {
                 counted_edge: true,
                 active: true,
                 closure: TemporalClosure::Open,
-                atoms: &[AtomCell::Known(true)],
+                atoms: &[AtomCell::Known(false)],
             },
             limits,
         )
@@ -512,7 +512,7 @@ fn temporal_each_activation_state_advances_only_its_own_lane() {
                 counted_edge: true,
                 active: true,
                 closure: TemporalClosure::Open,
-                atoms: &[AtomCell::Known(false)],
+                atoms: &[AtomCell::Known(true)],
             },
             limits,
         )
@@ -1926,7 +1926,7 @@ fn temporal_binding_extent_and_loop_target_are_checked_before_publication() {
                 counted_edge: false,
                 active: true,
                 closure: TemporalClosure::Open,
-                atoms: &[AtomCell::Known(false)],
+                atoms: &[AtomCell::Known(true)],
             },
             limits,
         )
@@ -1940,7 +1940,7 @@ fn temporal_binding_extent_and_loop_target_are_checked_before_publication() {
                 counted_edge: false,
                 active: true,
                 closure: TemporalClosure::Open,
-                atoms: &[AtomCell::Known(false)],
+                atoms: &[AtomCell::Known(true)],
             },
             limits,
         )
