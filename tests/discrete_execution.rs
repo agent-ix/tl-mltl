@@ -1832,13 +1832,14 @@ fn temporal_negative_root_and_repeatable_identity_are_explicit() {
         BTreeMap::from([(PropositionId(0), false)]),
         BTreeMap::from([(PropositionId(0), false)]),
     ];
-    assert!(!tl_oracle::evaluate_closed_trace_v1(
+    assert!(!tl_oracle::fixpoint::decide_complete(
         &oracle_formula,
         &no_witness,
+        1,
         0,
         tl_oracle::Limits::default(),
     )
-    .expect("finite oracle admits a two-position F case"));
+    .expect("lasso oracle admits a two-position F case"));
     assert!(initial[0].marks.contains(&TemporalMark::Acceptance {
         obligation: 0,
         accepting: false,
@@ -1890,16 +1891,17 @@ fn temporal_negative_root_and_repeatable_identity_are_explicit() {
             accepting: true,
         })
     }));
-    assert!(tl_oracle::evaluate_closed_trace_v1(
+    assert!(tl_oracle::fixpoint::decide_complete(
         &oracle_formula,
         &[
             BTreeMap::from([(PropositionId(0), false)]),
             BTreeMap::from([(PropositionId(0), true)]),
         ],
+        1,
         0,
         tl_oracle::Limits::default(),
     )
-    .expect("finite oracle admits a later witness"));
+    .expect("lasso oracle admits a later witness"));
     assert!(witnessed
         .iter()
         .all(|transition| transition.marks.len() == 1));
