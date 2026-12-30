@@ -210,6 +210,9 @@ impl<P> std::ops::Deref for ResidualSettlement<P> {
     }
 }
 
+/// A closed settlement and its undo, if closure was committed.
+pub type ResidualCloseOutcome<P> = (ResidualSettlement<P>, Option<ResidualUndo>);
+
 /// Refusal to admit, stage or close a residual.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ResidualError<P> {
@@ -446,8 +449,7 @@ impl<'plan, 'graph, Activation> ResidualExecution<'plan, 'graph, Activation> {
         closure: ExecutionClosure,
         limits: DiscreteEvaluationLimits,
         host: &mut H,
-    ) -> Result<(ResidualSettlement<H::Payload>, Option<ResidualUndo>), ResidualError<H::Payload>>
-    {
+    ) -> Result<ResidualCloseOutcome<H::Payload>, ResidualError<H::Payload>> {
         if self.instruction.is_open_prefix() {
             return Err(ExecutionCloseError::NotFiniteOpen.into());
         }
