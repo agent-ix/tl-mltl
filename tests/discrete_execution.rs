@@ -13,7 +13,7 @@ use tl_mltl::discrete::{
     TemporalClosure, TemporalFormulaKind, TemporalLimits, TemporalLoopAdmission, TemporalLoopScope,
     TemporalMark, TemporalObservation, TemporalProgram, TemporalQualificationPastBank,
     TemporalQualificationPastSample, TemporalQualificationResolution, TemporalQualificationState,
-    TemporalQualificationTask, TemporalState,
+    TemporalState,
 };
 use tl_mltl::{
     AdvanceInput, AdvanceResult, AtomCell, AtomCellIdentity, DiscreteEvaluationLimits,
@@ -1824,7 +1824,11 @@ fn temporal_reference_derives_retained_past_states_across_visits() {
         };
         let expected_bank = |position: usize| {
             let sample = |sample_position: usize| {
-                let p = p_values[sample_position];
+                let p = if matches!(formula, F::Not(_)) {
+                    !p_values[sample_position]
+                } else {
+                    p_values[sample_position]
+                };
                 let q = if *atom_count == 2 {
                     q_values[sample_position]
                 } else {
