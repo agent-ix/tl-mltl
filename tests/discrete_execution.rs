@@ -328,14 +328,6 @@ fn finite_closure_settles_future_intervals_without_synthetic_observations() {
         distance: DistanceMode::Position,
         activation: TemporalActivationMode::Origin,
     };
-    let observation = |atoms: &[AtomCell]| TemporalObservation {
-        position: 0,
-        progressed: true,
-        counted_edge: true,
-        active: true,
-        closure: TemporalClosure::Finite,
-        atoms,
-    };
     let nodes = [
         DiscreteNode {
             occurrence_index: 0,
@@ -360,7 +352,14 @@ fn finite_closure_settles_future_intervals_without_synthetic_observations() {
     assert!(future
         .initial(
             context,
-            observation(&[AtomCell::Known(true)]),
+            TemporalObservation {
+                position: 0,
+                progressed: true,
+                counted_edge: true,
+                active: true,
+                closure: TemporalClosure::Finite,
+                atoms: &[AtomCell::Known(true)],
+            },
             temporal_limits,
         )
         .expect("finite closure rejects an unsatisfied future witness")
@@ -391,7 +390,14 @@ fn finite_closure_settles_future_intervals_without_synthetic_observations() {
         globally
             .initial(
                 context,
-                observation(&[AtomCell::Known(false)]),
+                TemporalObservation {
+                    position: 0,
+                    progressed: true,
+                    counted_edge: true,
+                    active: true,
+                    closure: TemporalClosure::Finite,
+                    atoms: &[AtomCell::Known(false)],
+                },
                 temporal_limits,
             )
             .expect("finite closure settles an empty universal interval")
@@ -2546,7 +2552,7 @@ fn handoff_restores_wrapped_carry_and_checks_owner_limits_before_replay() {
                 property,
                 binding,
                 stream,
-                temporal_limits,
+                limits,
                 mutated,
                 &mut restored_host
             )
