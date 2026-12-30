@@ -522,8 +522,12 @@ fn acceptance_obligations(
         .map_err(|_| TemporalCompileError::Allocation)?;
     visited.resize(rows.len(), false);
     let mut pending = Vec::new();
+    let pending_capacity = rows
+        .len()
+        .checked_mul(2)
+        .ok_or(TemporalCompileError::CountOverflow)?;
     pending
-        .try_reserve_exact(rows.len())
+        .try_reserve_exact(pending_capacity)
         .map_err(|_| TemporalCompileError::Allocation)?;
     pending.push(root);
     let mut result = Vec::new();
