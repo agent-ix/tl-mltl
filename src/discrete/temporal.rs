@@ -243,11 +243,15 @@ impl TemporalState {
 
 fn try_clone_vec<T: Clone>(source: &[T]) -> Result<Vec<T>, TemporalError> {
     let mut cloned = Vec::new();
-    cloned
-        .try_reserve_exact(source.len())
-        .map_err(|_| TemporalError::Allocation)?;
+    try_reserve_capacity(&mut cloned, source.len())?;
     cloned.extend(source.iter().cloned());
     Ok(cloned)
+}
+
+fn try_reserve_capacity<T>(items: &mut Vec<T>, additional: usize) -> Result<(), TemporalError> {
+    items
+        .try_reserve_exact(additional)
+        .map_err(|_| TemporalError::Allocation)
 }
 
 fn try_map_vec<T, U>(source: Vec<T>, mut map: impl FnMut(T) -> U) -> Result<Vec<U>, TemporalError> {
@@ -3336,5 +3340,28 @@ fn false_completion(
         TemporalFormulaKind::Since { right, .. } => child(right),
         TemporalFormulaKind::Triggered { right, .. } => child(right),
         _ => Ok(None),
+    }
+}
+
+#[cfg(test)]
+mod capacity_tests {
+    use super::{next_age, try_reserve_capacity, TemporalError};
+
+    #[test]
+    fn temporal_capacity_overflow_maps_to_typed_allocation_refusal() {
+        let mut items = Vec::<u8>::new();
+        assert_eq!(
+            try_reserve_capacity(&mut items, usize::MAX),
+            Err(TemporalError::Allocation),
+        );
+        assert!(items.is_empty(), "failed reservation publishes no elements");
+    }
+
+    #[test]
+    fn temporal_age_overflow_maps_to_typed_count_refusal() {
+        assert_eq!(
+            next_age(u64::MAX, 1, &[]),
+            Err(TemporalError::CountOverflow)
+        );
     }
 }

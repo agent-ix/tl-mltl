@@ -84,6 +84,216 @@ fn temporal_program_compiles_implication_to_deterministic_nnf() {
     assert_eq!(program.rows().len(), 4);
 }
 
+#[doc = "Trace: FR-114-AC-1"]
+#[test]
+fn temporal_compiler_exposes_both_polarities_for_every_operator() {
+    let extent = DiscreteExtent::Open { origin: 0 };
+    let slots = one_slot();
+    let interval = DiscreteInterval {
+        start: 1,
+        end: Some(2),
+    };
+    let compile = |nodes: &[DiscreteNode]| {
+        let graph = atom_graph("tl-syntax.mixed-finite/v1", extent, nodes, &slots);
+        let (plan, _host) = prepare_plan(graph, ExecutionRegistryIdentity::new(91_201), limits());
+        TemporalProgram::compile(plan.property()).expect("NNF graph compiles")
+    };
+    let atom = DiscreteNode {
+        occurrence_index: 0,
+        subformula: PreparedSubformulaIdentity::new(91_201),
+        kind: DiscreteNodeKind::Atom { slot: 0 },
+    };
+
+    macro_rules! check {
+        ($nodes:expr, $positive:expr, $negative:expr) => {{
+            let nodes = $nodes;
+            let program = compile(nodes);
+            let positive_root = program.rows()[program.positive_root() as usize];
+            let negative_root = program.rows()[program.negative_root() as usize];
+            assert_eq!(positive_root.source_occurrence, nodes.len() as u64 - 1);
+            assert_eq!(negative_root.source_occurrence, nodes.len() as u64 - 1);
+            assert!(
+                ($positive)(positive_root.kind),
+                "positive root: {positive_root:?}"
+            );
+            assert!(
+                ($negative)(negative_root.kind),
+                "negative root: {negative_root:?}"
+            );
+        }};
+    }
+
+    let negated = compile(&[
+        atom,
+        DiscreteNode {
+            occurrence_index: 1,
+            subformula: PreparedSubformulaIdentity::new(91_202),
+            kind: DiscreteNodeKind::Not { operand: 0 },
+        },
+    ]);
+    assert_eq!(
+        negated.rows()[negated.positive_root() as usize].source_occurrence,
+        0
+    );
+    assert_eq!(
+        negated.rows()[negated.negative_root() as usize].source_occurrence,
+        0
+    );
+    assert!(matches!(
+        negated.rows()[negated.positive_root() as usize].kind,
+        TemporalFormulaKind::Literal {
+            slot: 0,
+            positive: false
+        }
+    ));
+    assert!(matches!(
+        negated.rows()[negated.negative_root() as usize].kind,
+        TemporalFormulaKind::Literal {
+            slot: 0,
+            positive: true
+        }
+    ));
+
+    check!(
+        &[DiscreteNode {
+            occurrence_index: 0,
+            subformula: PreparedSubformulaIdentity::new(91_205),
+            kind: DiscreteNodeKind::False,
+        }],
+        |kind| matches!(kind, TemporalFormulaKind::False),
+        |kind| matches!(kind, TemporalFormulaKind::True),
+    );
+    check!(
+        &[DiscreteNode {
+            occurrence_index: 0,
+            subformula: PreparedSubformulaIdentity::new(91_206),
+            kind: DiscreteNodeKind::True,
+        }],
+        |kind| matches!(kind, TemporalFormulaKind::True),
+        |kind| matches!(kind, TemporalFormulaKind::False),
+    );
+
+    let binary = |kind| {
+        [
+            atom,
+            DiscreteNode {
+                occurrence_index: 1,
+                subformula: PreparedSubformulaIdentity::new(91_203),
+                kind,
+            },
+        ]
+    };
+    check!(
+        &binary(DiscreteNodeKind::And { left: 0, right: 0 }),
+        |kind| matches!(kind, TemporalFormulaKind::And { left: 0, right: 0 }),
+        |kind| matches!(kind, TemporalFormulaKind::Or { left: 1, right: 1 }),
+    );
+    check!(
+        &binary(DiscreteNodeKind::Or { left: 0, right: 0 }),
+        |kind| matches!(kind, TemporalFormulaKind::Or { left: 0, right: 0 }),
+        |kind| matches!(kind, TemporalFormulaKind::And { left: 1, right: 1 }),
+    );
+    check!(
+        &binary(DiscreteNodeKind::Implies { left: 0, right: 0 }),
+        |kind| matches!(kind, TemporalFormulaKind::Or { left: 1, right: 0 }),
+        |kind| matches!(kind, TemporalFormulaKind::And { left: 0, right: 1 }),
+    );
+    check!(
+        &binary(DiscreteNodeKind::Equivalent { left: 0, right: 0 }),
+        |kind| matches!(kind, TemporalFormulaKind::Or { left: 2, right: 3 }),
+        |kind| matches!(kind, TemporalFormulaKind::Or { left: 4, right: 5 }),
+    );
+    check!(
+        &binary(DiscreteNodeKind::Until {
+            interval,
+            left: 0,
+            right: 0,
+        }),
+        |kind| matches!(kind, TemporalFormulaKind::Until { interval: got, left: 0, right: 0 } if got == interval),
+        |kind| matches!(kind, TemporalFormulaKind::Release { interval: got, left: 1, right: 1 } if got == interval),
+    );
+    check!(
+        &binary(DiscreteNodeKind::Release {
+            interval,
+            left: 0,
+            right: 0,
+        }),
+        |kind| matches!(kind, TemporalFormulaKind::Release { interval: got, left: 0, right: 0 } if got == interval),
+        |kind| matches!(kind, TemporalFormulaKind::Until { interval: got, left: 1, right: 1 } if got == interval),
+    );
+    check!(
+        &binary(DiscreteNodeKind::Since {
+            interval,
+            left: 0,
+            right: 0,
+        }),
+        |kind| matches!(kind, TemporalFormulaKind::Since { interval: got, left: 0, right: 0 } if got == interval),
+        |kind| matches!(kind, TemporalFormulaKind::Triggered { interval: got, left: 1, right: 1 } if got == interval),
+    );
+    check!(
+        &binary(DiscreteNodeKind::Triggered {
+            interval,
+            left: 0,
+            right: 0,
+        }),
+        |kind| matches!(kind, TemporalFormulaKind::Triggered { interval: got, left: 0, right: 0 } if got == interval),
+        |kind| matches!(kind, TemporalFormulaKind::Since { interval: got, left: 1, right: 1 } if got == interval),
+    );
+
+    let unary = |kind| {
+        [
+            atom,
+            DiscreteNode {
+                occurrence_index: 1,
+                subformula: PreparedSubformulaIdentity::new(91_204),
+                kind,
+            },
+        ]
+    };
+    check!(
+        &unary(DiscreteNodeKind::Future {
+            interval,
+            operand: 0,
+        }),
+        |kind| matches!(kind, TemporalFormulaKind::Future { interval: got, operand: 0 } if got == interval),
+        |kind| matches!(kind, TemporalFormulaKind::Globally { interval: got, operand: 1 } if got == interval),
+    );
+    check!(
+        &unary(DiscreteNodeKind::Globally {
+            interval,
+            operand: 0,
+        }),
+        |kind| matches!(kind, TemporalFormulaKind::Globally { interval: got, operand: 0 } if got == interval),
+        |kind| matches!(kind, TemporalFormulaKind::Future { interval: got, operand: 1 } if got == interval),
+    );
+    check!(
+        &unary(DiscreteNodeKind::Once {
+            interval,
+            operand: 0,
+        }),
+        |kind| matches!(kind, TemporalFormulaKind::Once { interval: got, operand: 0 } if got == interval),
+        |kind| matches!(kind, TemporalFormulaKind::Historically { interval: got, operand: 1 } if got == interval),
+    );
+    check!(
+        &unary(DiscreteNodeKind::Historically {
+            interval,
+            operand: 0,
+        }),
+        |kind| matches!(kind, TemporalFormulaKind::Historically { interval: got, operand: 0 } if got == interval),
+        |kind| matches!(kind, TemporalFormulaKind::Once { interval: got, operand: 1 } if got == interval),
+    );
+    check!(
+        &unary(DiscreteNodeKind::StrongPrevious { operand: 0 }),
+        |kind| matches!(kind, TemporalFormulaKind::StrongPrevious { operand: 0 }),
+        |kind| matches!(kind, TemporalFormulaKind::WeakPrevious { operand: 1 }),
+    );
+    check!(
+        &unary(DiscreteNodeKind::WeakPrevious { operand: 0 }),
+        |kind| matches!(kind, TemporalFormulaKind::WeakPrevious { operand: 0 }),
+        |kind| matches!(kind, TemporalFormulaKind::StrongPrevious { operand: 1 }),
+    );
+}
+
 #[doc = "Trace: FR-114-AC-1, FR-114-AC-4"]
 #[test]
 fn temporal_program_extracts_reachable_unbounded_future_obligations() {
@@ -986,6 +1196,23 @@ fn temporal_machine_matches_independent_oracle_for_admitted_operator_families() 
                     )
                 }
                 .expect("bounded short formula is admitted by oracle");
+                let negated = F::Not(Box::new(formula.clone()));
+                let expected_negative = if has_past {
+                    tl_oracle::evaluate_origin_complete(
+                        &negated,
+                        &oracle_word,
+                        0,
+                        tl_oracle::Limits::default(),
+                    )
+                } else {
+                    tl_oracle::evaluate_closed_trace_v1(
+                        &negated,
+                        &oracle_word,
+                        0,
+                        tl_oracle::Limits::default(),
+                    )
+                }
+                .expect("bounded dual formula is admitted by oracle");
                 let context = TemporalBindingContext {
                     stream: ExecutionStream {
                         extent,
@@ -996,60 +1223,71 @@ fn temporal_machine_matches_independent_oracle_for_admitted_operator_families() 
                     distance: DistanceMode::Position,
                     activation: TemporalActivationMode::Origin,
                 };
-                let mut frontier = program
-                    .initial(
-                        context,
-                        TemporalObservation {
-                            position: 0,
-                            progressed: true,
-                            counted_edge: false,
-                            active: true,
-                            closure: if len == 1 {
-                                TemporalClosure::Finite
-                            } else {
-                                TemporalClosure::Open
+                let run_root = |root| {
+                    let mut frontier = program
+                        .initial_with_root(
+                            root,
+                            context,
+                            TemporalObservation {
+                                position: 0,
+                                progressed: true,
+                                counted_edge: false,
+                                active: true,
+                                closure: if len == 1 {
+                                    TemporalClosure::Finite
+                                } else {
+                                    TemporalClosure::Open
+                                },
+                                atoms: &atom_cells,
                             },
-                            atoms: &atom_cells,
-                        },
-                        temporal_limits,
-                    )
-                    .expect("initial progression succeeds");
-                for position in 1..len {
-                    let closure = if position + 1 == len {
-                        TemporalClosure::Finite
-                    } else {
-                        TemporalClosure::Open
-                    };
-                    let observed_atoms = if atom_cells.is_empty() {
-                        Vec::new()
-                    } else {
-                        vec![AtomCell::Known(values[position as usize])]
-                    };
-                    let mut next = Vec::new();
-                    for transition in frontier {
-                        next.extend(
-                            program
-                                .advance(
-                                    &transition.state,
-                                    TemporalObservation {
-                                        position: u64::from(position),
-                                        progressed: true,
-                                        counted_edge: true,
-                                        active: false,
-                                        closure,
-                                        atoms: &observed_atoms,
-                                    },
-                                    temporal_limits,
-                                )
-                                .expect("ordered progression succeeds"),
-                        );
+                            temporal_limits,
+                        )
+                        .expect("selected root initializes");
+                    for position in 1..len {
+                        let closure = if position + 1 == len {
+                            TemporalClosure::Finite
+                        } else {
+                            TemporalClosure::Open
+                        };
+                        let observed_atoms = if atom_cells.is_empty() {
+                            Vec::new()
+                        } else {
+                            vec![AtomCell::Known(values[position as usize])]
+                        };
+                        let mut next = Vec::new();
+                        for transition in frontier {
+                            next.extend(
+                                program
+                                    .advance(
+                                        &transition.state,
+                                        TemporalObservation {
+                                            position: u64::from(position),
+                                            progressed: true,
+                                            counted_edge: true,
+                                            active: false,
+                                            closure,
+                                            atoms: &observed_atoms,
+                                        },
+                                        temporal_limits,
+                                    )
+                                    .expect("ordered progression succeeds"),
+                            );
+                        }
+                        frontier = next;
                     }
-                    frontier = next;
-                }
+                    frontier
+                };
+                let frontier = run_root(program.positive_root());
                 assert_eq!(
                     !frontier.is_empty(),
                     expected,
                     "formula={formula:?} word={values:?}"
+                );
+                let negative_frontier = run_root(program.negative_root());
+                assert_eq!(
+                    !negative_frontier.is_empty(),
+                    expected_negative,
+                    "dual formula={formula:?} word={values:?}"
                 );
             }
         }
@@ -1631,6 +1869,107 @@ fn temporal_same_program_states_keep_binding_local_past_history() {
     assert_ne!(left_next[0].state, right_next[0].state);
 }
 
+#[doc = "Trace: FR-114-AC-6"]
+#[test]
+fn temporal_binding_extent_and_loop_target_are_checked_before_publication() {
+    let nodes = one_atom_nodes();
+    let slots = one_slot();
+    let extent = DiscreteExtent::Open { origin: 0 };
+    let graph = atom_graph("tl-syntax.mixed-finite/v1", extent, &nodes, &slots);
+    let (plan, _host) = prepare_plan(graph, ExecutionRegistryIdentity::new(99_101), limits());
+    let program = TemporalProgram::compile(plan.property()).expect("atom program compiles");
+    let positional_context = TemporalBindingContext {
+        stream: ExecutionStream {
+            extent,
+            origin: 0,
+            cutoff: None,
+            active: true,
+        },
+        distance: DistanceMode::Position,
+        activation: TemporalActivationMode::Origin,
+    };
+    let limits = TemporalLimits {
+        max_states: 8,
+        max_marks: 8,
+        max_work: 32,
+        max_past_positions: 2,
+    };
+    assert_eq!(
+        program.initial(
+            TemporalBindingContext {
+                stream: ExecutionStream {
+                    extent: DiscreteExtent::Closed { last: 0 },
+                    origin: 0,
+                    cutoff: Some(0),
+                    active: true,
+                },
+                ..positional_context
+            },
+            TemporalObservation {
+                position: 0,
+                progressed: true,
+                counted_edge: false,
+                active: true,
+                closure: TemporalClosure::Open,
+                atoms: &[],
+            },
+            limits,
+        ),
+        Err(tl_mltl::discrete::TemporalError::StreamExtentMismatch),
+        "incompatible context is rejected before atom shape is inspected"
+    );
+
+    let counted = program
+        .initial(
+            TemporalBindingContext {
+                distance: DistanceMode::Counted,
+                ..positional_context
+            },
+            TemporalObservation {
+                position: 0,
+                progressed: true,
+                counted_edge: false,
+                active: true,
+                closure: TemporalClosure::Open,
+                atoms: &[AtomCell::Known(false)],
+            },
+            limits,
+        )
+        .expect("second context owns a distinct state");
+    let positional = program
+        .initial(
+            positional_context,
+            TemporalObservation {
+                position: 0,
+                progressed: true,
+                counted_edge: false,
+                active: true,
+                closure: TemporalClosure::Open,
+                atoms: &[AtomCell::Known(false)],
+            },
+            limits,
+        )
+        .expect("first context owns a distinct state");
+    assert_eq!(
+        program.advance(
+            &positional[0].state,
+            TemporalObservation {
+                position: 1,
+                progressed: true,
+                counted_edge: false,
+                active: false,
+                closure: TemporalClosure::Loop {
+                    target: &counted[0].state,
+                },
+                atoms: &[AtomCell::Known(false)],
+            },
+            limits,
+        ),
+        Err(tl_mltl::discrete::TemporalError::LoopTargetMismatch),
+        "another binding context cannot supply this loop target"
+    );
+}
+
 #[doc = "Trace: FR-114-AC-2, FR-114-AC-3"]
 #[test]
 fn temporal_machine_keeps_counted_distance_and_loop_closure_explicit() {
@@ -1752,23 +2091,26 @@ fn temporal_machine_keeps_counted_distance_and_loop_closure_explicit() {
             temporal_limits,
         )
         .expect("bounded prefix initializes");
-    assert_eq!(
-        program.advance(
-            &bounded_origin[0].state,
-            TemporalObservation {
-                position: 1,
-                progressed: true,
-                counted_edge: true,
-                active: false,
-                closure: TemporalClosure::Loop {
-                    target: &bounded_origin[0].state,
+    for counted_edge in [false, true] {
+        assert_eq!(
+            program.advance(
+                &bounded_origin[0].state,
+                TemporalObservation {
+                    position: 1,
+                    progressed: true,
+                    counted_edge,
+                    active: false,
+                    closure: TemporalClosure::Loop {
+                        target: &bounded_origin[0].state,
+                    },
+                    atoms: &[AtomCell::Known(false)],
                 },
-                atoms: &[AtomCell::Known(false)],
-            },
-            temporal_limits,
-        ),
-        Err(tl_mltl::discrete::TemporalError::InvalidClosure)
-    );
+                temporal_limits,
+            ),
+            Err(tl_mltl::discrete::TemporalError::InvalidClosure),
+            "bounded lasso refuses regardless of closing-edge count"
+        );
+    }
 
     let loop_extent = DiscreteExtent::Open { origin: 0 };
     let loop_nodes = [
@@ -1840,6 +2182,272 @@ fn temporal_machine_keeps_counted_distance_and_loop_closure_explicit() {
     assert!(looped
         .iter()
         .all(|transition| { transition.loop_target.as_ref() == Some(&first[0].state) }));
+}
+
+#[doc = "Trace: FR-114-AC-2"]
+#[test]
+fn temporal_counted_future_checks_inclusive_lower_and_upper_distances() {
+    let nodes = [
+        DiscreteNode {
+            occurrence_index: 0,
+            subformula: PreparedSubformulaIdentity::new(91_101),
+            kind: DiscreteNodeKind::Atom { slot: 0 },
+        },
+        DiscreteNode {
+            occurrence_index: 1,
+            subformula: PreparedSubformulaIdentity::new(91_102),
+            kind: DiscreteNodeKind::Future {
+                interval: DiscreteInterval {
+                    start: 2,
+                    end: Some(3),
+                },
+                operand: 0,
+            },
+        },
+    ];
+    let slots = one_slot();
+    let extent = DiscreteExtent::Closed { last: 4 };
+    let graph = atom_graph("tl-syntax.mixed-finite/v1", extent, &nodes, &slots);
+    let (plan, _host) = prepare_plan(graph, ExecutionRegistryIdentity::new(91_101), limits());
+    let program = TemporalProgram::compile(plan.property()).expect("bounded formula compiles");
+    let temporal_limits = TemporalLimits {
+        max_states: 16,
+        max_marks: 32,
+        max_work: 256,
+        max_past_positions: 8,
+    };
+
+    let run = |distance, samples: &[(bool, bool)]| {
+        let context = TemporalBindingContext {
+            stream: ExecutionStream {
+                extent,
+                origin: 0,
+                cutoff: Some(4),
+                active: true,
+            },
+            distance,
+            activation: TemporalActivationMode::Origin,
+        };
+        let mut frontier = program
+            .initial(
+                context,
+                TemporalObservation {
+                    position: 0,
+                    progressed: true,
+                    counted_edge: false,
+                    active: true,
+                    closure: TemporalClosure::Open,
+                    atoms: &[AtomCell::Known(false)],
+                },
+                temporal_limits,
+            )
+            .expect("origin starts the bounded obligation");
+        for (offset, (value, counted_edge)) in samples.iter().copied().enumerate() {
+            let position = u64::try_from(offset + 1).expect("short word position");
+            let closure = if position == 4 {
+                TemporalClosure::Finite
+            } else {
+                TemporalClosure::Open
+            };
+            let mut next = Vec::new();
+            for transition in frontier {
+                next.extend(
+                    program
+                        .advance(
+                            &transition.state,
+                            TemporalObservation {
+                                position,
+                                progressed: true,
+                                counted_edge,
+                                active: false,
+                                closure,
+                                atoms: &[AtomCell::Known(value)],
+                            },
+                            temporal_limits,
+                        )
+                        .expect("bounded step stays within limits"),
+                );
+            }
+            frontier = next;
+        }
+        !frontier.is_empty()
+    };
+
+    assert!(
+        run(
+            DistanceMode::Counted,
+            &[(false, true), (true, true), (false, true), (false, true)]
+        ),
+        "the lower endpoint at counted distance two is included"
+    );
+    assert!(
+        run(
+            DistanceMode::Counted,
+            &[(false, true), (false, true), (true, true), (false, true)]
+        ),
+        "the upper endpoint at counted distance three is included"
+    );
+    assert!(
+        !run(
+            DistanceMode::Counted,
+            &[(true, true), (false, true), (false, true), (false, true)]
+        ),
+        "a witness before the lower endpoint does not satisfy the interval"
+    );
+    assert!(
+        !run(
+            DistanceMode::Counted,
+            &[(false, true), (false, true), (false, true), (true, true)]
+        ),
+        "a witness beyond the upper endpoint does not satisfy the interval"
+    );
+    assert!(run(
+        DistanceMode::Position,
+        &[
+            (false, false),
+            (true, false),
+            (false, false),
+            (false, false)
+        ]
+    ));
+    assert!(run(
+        DistanceMode::Position,
+        &[
+            (false, false),
+            (false, false),
+            (true, false),
+            (false, false)
+        ]
+    ));
+    assert!(!run(
+        DistanceMode::Position,
+        &[
+            (true, false),
+            (false, false),
+            (false, false),
+            (false, false)
+        ]
+    ));
+    assert!(!run(
+        DistanceMode::Position,
+        &[
+            (false, false),
+            (false, false),
+            (false, false),
+            (true, false)
+        ]
+    ));
+}
+
+#[doc = "Trace: FR-114-AC-5"]
+#[test]
+fn temporal_progression_work_limit_covers_all_anchored_samples() {
+    let nodes = [
+        DiscreteNode {
+            occurrence_index: 0,
+            subformula: PreparedSubformulaIdentity::new(91_111),
+            kind: DiscreteNodeKind::Atom { slot: 0 },
+        },
+        DiscreteNode {
+            occurrence_index: 1,
+            subformula: PreparedSubformulaIdentity::new(91_112),
+            kind: DiscreteNodeKind::Future {
+                interval: DiscreteInterval {
+                    start: 0,
+                    end: None,
+                },
+                operand: 0,
+            },
+        },
+        DiscreteNode {
+            occurrence_index: 2,
+            subformula: PreparedSubformulaIdentity::new(91_113),
+            kind: DiscreteNodeKind::Once {
+                interval: DiscreteInterval {
+                    start: 0,
+                    end: Some(1),
+                },
+                operand: 1,
+            },
+        },
+    ];
+    let slots = one_slot();
+    let extent = DiscreteExtent::Open { origin: 0 };
+    let graph = atom_graph("tl-syntax.mixed-finite/v1", extent, &nodes, &slots);
+    let (plan, _host) = prepare_plan(graph, ExecutionRegistryIdentity::new(91_111), limits());
+    let program = TemporalProgram::compile(plan.property()).expect("nested formula compiles");
+    let context = TemporalBindingContext {
+        stream: ExecutionStream {
+            extent,
+            origin: 0,
+            cutoff: None,
+            active: true,
+        },
+        distance: DistanceMode::Position,
+        activation: TemporalActivationMode::Origin,
+    };
+    let origin_observation = TemporalObservation {
+        position: 0,
+        progressed: true,
+        counted_edge: false,
+        active: true,
+        closure: TemporalClosure::Open,
+        atoms: &[AtomCell::Known(false)],
+    };
+    let broad_limits = TemporalLimits {
+        max_states: 64,
+        max_marks: 64,
+        max_work: 512,
+        max_past_positions: 8,
+    };
+    let initial = program
+        .initial(context, origin_observation, broad_limits)
+        .expect("origin creates the first anchored residual");
+    assert!(!initial.is_empty());
+    let advance_observation = TemporalObservation {
+        position: 1,
+        progressed: true,
+        counted_edge: true,
+        active: false,
+        closure: TemporalClosure::Open,
+        atoms: &[AtomCell::Known(false)],
+    };
+    let exact_work = (1..=512)
+        .find(|max_work| {
+            program
+                .advance(
+                    &initial[0].state,
+                    advance_observation,
+                    TemporalLimits {
+                        max_work: *max_work,
+                        ..broad_limits
+                    },
+                )
+                .is_ok()
+        })
+        .expect("nested anchored progression has a finite work bound");
+    assert_eq!(
+        program.advance(
+            &initial[0].state,
+            advance_observation,
+            TemporalLimits {
+                max_work: exact_work - 1,
+                ..broad_limits
+            }
+        ),
+        Err(tl_mltl::discrete::TemporalError::WorkLimit),
+        "all anchored sample work shares one operation limit"
+    );
+    assert!(program
+        .advance(
+            &initial[0].state,
+            advance_observation,
+            TemporalLimits {
+                max_work: exact_work,
+                ..broad_limits
+            }
+        )
+        .is_ok());
 }
 
 #[doc = "Trace: FR-114-AC-5, FR-114-AC-6"]
@@ -1925,6 +2533,42 @@ fn temporal_machine_refusals_are_typed_and_leave_states_reusable() {
         ),
         Err(tl_mltl::discrete::TemporalError::WorkLimit)
     );
+    let exact_work = (1..=128)
+        .find(|max_work| {
+            program
+                .initial(
+                    context,
+                    initial_observation,
+                    TemporalLimits {
+                        max_work: *max_work,
+                        ..base_limits
+                    },
+                )
+                .is_ok()
+        })
+        .expect("small formula has a finite exact work bound");
+    assert_eq!(
+        program.initial(
+            context,
+            initial_observation,
+            TemporalLimits {
+                max_work: exact_work - 1,
+                ..base_limits
+            }
+        ),
+        Err(tl_mltl::discrete::TemporalError::WorkLimit),
+        "one unit below exact work refuses atomically"
+    );
+    assert!(program
+        .initial(
+            context,
+            initial_observation,
+            TemporalLimits {
+                max_work: exact_work,
+                ..base_limits
+            }
+        )
+        .is_ok());
     assert_eq!(
         program.initial(
             context,
@@ -2001,6 +2645,12 @@ fn temporal_machine_refusals_are_typed_and_leave_states_reusable() {
         ),
         Err(tl_mltl::discrete::TemporalError::Cancelled)
     );
+    assert!(
+        program
+            .advance(&frontier[0].state, next_observation, base_limits)
+            .is_ok(),
+        "cancelled operation leaves its input state usable"
+    );
     assert_eq!(
         program.advance(
             &frontier[0].state,
@@ -2034,7 +2684,14 @@ fn temporal_machine_refusals_are_typed_and_leave_states_reusable() {
     let other_program =
         TemporalProgram::compile(other_plan.property()).expect("foreign program compiles");
     assert_eq!(
-        other_program.advance(&frontier[0].state, next_observation, base_limits),
+        other_program.advance(
+            &frontier[0].state,
+            TemporalObservation {
+                atoms: &[],
+                ..next_observation
+            },
+            base_limits,
+        ),
         Err(tl_mltl::discrete::TemporalError::PropertyMismatch)
     );
 
@@ -2139,19 +2796,39 @@ fn temporal_machine_keeps_conflicting_atom_completions_distinct_and_ordered() {
         )
         .expect("unknown cell completions remain possible");
     assert_eq!(transitions.len(), 2);
-    let resolved_values: Vec<_> = transitions
+    assert_ne!(transitions[0].state, transitions[1].state);
+    let transition_marks: Vec<_> = transitions
         .iter()
-        .flat_map(|transition| transition.marks.iter())
-        .filter_map(|mark| match mark {
-            tl_mltl::discrete::TemporalMark::CellResolution {
-                value,
-                missing: false,
-                ..
-            } => Some(*value),
-            _ => None,
-        })
+        .map(|transition| transition.marks.clone())
         .collect();
-    assert_eq!(resolved_values, [true, false]);
+    let oracle_marks = vec![
+        vec![tl_mltl::discrete::TemporalMark::CellResolution {
+            slot: 0,
+            identity: 93_001,
+            missing: false,
+            value: true,
+        }],
+        vec![tl_mltl::discrete::TemporalMark::CellResolution {
+            slot: 0,
+            identity: 93_001,
+            missing: false,
+            value: false,
+        }],
+    ];
+    assert_eq!(transition_marks, oracle_marks);
+
+    let mut omitted = transition_marks.clone();
+    omitted.pop();
+    assert_ne!(omitted, oracle_marks, "oracle detects an omitted successor");
+    let mut added = transition_marks.clone();
+    added.push(transition_marks[0].clone());
+    assert_ne!(added, oracle_marks, "oracle detects an added successor");
+    let mut reordered = transition_marks;
+    reordered.reverse();
+    assert_ne!(
+        reordered, oracle_marks,
+        "oracle detects successor reordering"
+    );
 }
 
 #[cfg(feature = "infinite-trace")]
