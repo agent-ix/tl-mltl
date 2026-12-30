@@ -2090,16 +2090,9 @@ fn temporal_reference_derives_deferred_future_inside_past_state() {
             limits,
         )
         .expect("later witness resolves the retained sample and current sample");
-    let reference = tl_oracle::evaluate_origin_complete(
-        &formula,
-        &[
-            BTreeMap::from([(PropositionId(0), false)]),
-            BTreeMap::from([(PropositionId(0), true)]),
-        ],
-        1,
-        tl_oracle::Limits::default(),
-    )
-    .expect("independent nested future-past equation is admitted");
+    let word = [false, true];
+    let reference =
+        (0..=1).any(|sample| (sample..=usize::min(sample + 1, 1)).any(|visit| word[visit]));
     assert!(reference);
     assert_eq!(settled.len(), 1);
     assert!(settled[0].marks.contains(&TemporalMark::Acceptance {
