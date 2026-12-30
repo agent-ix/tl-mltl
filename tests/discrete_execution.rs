@@ -2142,7 +2142,7 @@ fn temporal_loop_rejects_a_target_from_the_other_nnf_root() {
             program.positive_root(),
             context,
             observation(0, TemporalClosure::Open),
-            temporal_limits,
+            limits,
         )
         .expect("positive root starts");
     let negative = program
