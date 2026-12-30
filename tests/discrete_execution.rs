@@ -229,6 +229,91 @@ fn temporal_future_progression_emits_witness_and_continue_successors_in_order() 
     assert_eq!(next.len(), 2);
 }
 
+#[doc = "Trace: FR-114-AC-2"]
+#[test]
+fn temporal_once_progression_uses_bounded_past_memory() {
+    let nodes = [
+        DiscreteNode {
+            occurrence_index: 0,
+            subformula: PreparedSubformulaIdentity::new(331),
+            kind: DiscreteNodeKind::Atom { slot: 0 },
+        },
+        DiscreteNode {
+            occurrence_index: 1,
+            subformula: PreparedSubformulaIdentity::new(332),
+            kind: DiscreteNodeKind::Once {
+                interval: DiscreteInterval {
+                    start: 0,
+                    end: Some(1),
+                },
+                operand: 0,
+            },
+        },
+        DiscreteNode {
+            occurrence_index: 2,
+            subformula: PreparedSubformulaIdentity::new(333),
+            kind: DiscreteNodeKind::Globally {
+                interval: DiscreteInterval {
+                    start: 0,
+                    end: Some(1),
+                },
+                operand: 1,
+            },
+        },
+    ];
+    let slots = one_slot();
+    let extent = DiscreteExtent::Open { origin: 0 };
+    let graph = atom_graph("mltl.finite/v1", extent, &nodes, &slots);
+    let (plan, _host) = prepare_plan(graph, ExecutionRegistryIdentity::new(331), limits());
+    let program = TemporalProgram::compile(plan.property()).expect("admitted graph compiles");
+    let context = TemporalBindingContext {
+        stream: ExecutionStream {
+            extent,
+            origin: 0,
+            cutoff: None,
+            active: true,
+        },
+        distance: DistanceMode::Position,
+        activation: TemporalActivationMode::Origin,
+    };
+    let limits = TemporalLimits {
+        max_states: 8,
+        max_marks: 16,
+        max_work: 64,
+        max_past_positions: 2,
+    };
+    let first = program
+        .initial(
+            context,
+            TemporalObservation {
+                position: 0,
+                progressed: true,
+                counted_edge: true,
+                active: true,
+                closure: TemporalClosure::Open,
+                atoms: &[AtomCell::Known(true)],
+            },
+            limits,
+        )
+        .expect("origin sample satisfies once");
+    assert_eq!(first.len(), 1);
+    let second = program
+        .advance(
+            &first[0].state,
+            TemporalObservation {
+                position: 1,
+                progressed: true,
+                counted_edge: true,
+                active: false,
+                closure: TemporalClosure::Open,
+                atoms: &[AtomCell::Known(false)],
+            },
+            limits,
+        )
+        .expect("retained origin truth satisfies the bounded past window");
+    assert_eq!(second.len(), 1);
+}
+
 #[cfg(feature = "infinite-trace")]
 #[doc = "Trace: FR-044-AC-5"]
 #[test]
