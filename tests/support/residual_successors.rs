@@ -1,4 +1,5 @@
-//! Opt-in qualification against direct equations over short total words.
+//! Opt-in successor checks against closed bounded-future and open-safety
+//! equations over short total words. Bounded-future open truth is unqualified.
 
 use super::*;
 use tl_mltl::AtomCellKey;
@@ -54,7 +55,7 @@ impl Selector {
         }
     }
 
-    fn direct_prefix(self, word: &[bool]) -> (DiscreteEvaluationPossibilities, Option<usize>) {
+    fn direct_settlement(self, word: &[bool]) -> (DiscreteEvaluationPossibilities, Option<usize>) {
         use DiscreteEvaluationPossibilities::{False, True};
         match self {
             Self::Future => {
@@ -83,7 +84,7 @@ impl Selector {
             }
     }
 
-    fn settle(
+    fn settle_for_qualification(
         self,
         state: &mut State<'_, '_>,
         position: u64,
@@ -91,6 +92,8 @@ impl Selector {
     ) -> DiscreteEvaluationPossibilities {
         let result = match self {
             Self::Future => {
+                // A separate explicitly closed word at this prefix. This
+                // comparison makes no assertion about an open Future verdict.
                 let (settled, undo) = state
                     .close(closure_at(position), EVALUATION_LIMITS, host)
                     .unwrap();
@@ -178,9 +181,9 @@ fn check_word(
             first: view.first_witness.map(|key| key.position),
             mark: advance.concrete_breach.map(|key| key.position),
         });
-        actual_language.push(selector.settle(&mut state, position, &mut host));
+        actual_language.push(selector.settle_for_qualification(&mut state, position, &mut host));
 
-        let (truth, first) = selector.direct_prefix(&word[..=offset]);
+        let (truth, first) = selector.direct_settlement(&word[..=offset]);
         expected_language.push(truth);
         expected.push(View {
             position: tl_mltl::CarriedPosition {
@@ -225,34 +228,36 @@ fn assert_bad_streams_detected(mut actual: Vec<View>, expected: &[View]) {
     assert_ne!(actual, expected, "reordered successors");
 }
 
-#[doc = "Trace: FR-114-AC-1, FR-114-AC-2, FR-114-AC-6"]
 #[test]
-fn ordered_successors_and_languages_match_independent_words() {
-    let selectors = [
-        Selector::Future,
-        #[cfg(feature = "infinite-trace")]
-        Selector::Safety,
-    ];
+fn bounded_future_successors_match_independent_closed_prefixes() {
+    check_selector_words(Selector::Future);
+}
+
+#[cfg(feature = "infinite-trace")]
+#[test]
+fn safety_successors_match_independent_open_prefixes() {
+    check_selector_words(Selector::Safety);
+}
+
+fn check_selector_words(selector: Selector) {
     let slots = one_slot();
-    for selector in selectors {
-        let nodes = nodes(selector);
-        let graph = atom_graph(
-            selector.profile(),
-            DiscreteExtent::Open { origin: 0 },
-            &nodes,
-            &slots,
+    let nodes = nodes(selector);
+    let graph = atom_graph(
+        selector.profile(),
+        DiscreteExtent::Open { origin: 0 },
+        &nodes,
+        &slots,
+    );
+    let (plan, _) = prepare_plan(graph, ExecutionRegistryIdentity::new(114), limits());
+    for bits in 0..(1_u8 << WORD_POSITIONS.len()) {
+        let word = std::array::from_fn(|index| bits & (1 << index) != 0);
+        check_word(
+            selector,
+            plan.property(),
+            ExecutionBindingIdentity::new(u64::from(bits)),
+            slots[0].identity(),
+            word,
         );
-        let (plan, _) = prepare_plan(graph, ExecutionRegistryIdentity::new(114), limits());
-        for bits in 0..(1_u8 << WORD_POSITIONS.len()) {
-            let word = std::array::from_fn(|index| bits & (1 << index) != 0);
-            check_word(
-                selector,
-                plan.property(),
-                ExecutionBindingIdentity::new(u64::from(bits)),
-                slots[0].identity(),
-                word,
-            );
-        }
     }
 }
 
@@ -367,7 +372,6 @@ fn open_safety_retry_replays_only_the_current_visit_breach() {
     );
 }
 
-#[doc = "Trace: FR-114-AC-4"]
 #[test]
 fn unsupported_compound_selector_refuses_before_the_host() {
     let slots = one_slot();
@@ -410,4 +414,105 @@ fn unsupported_compound_selector_refuses_before_the_host() {
     );
     assert!(matches!(rejected, Err(ResidualError::UnsupportedProperty)));
     assert_eq!((host.reads, host.availability_reads, host.polls), (0, 0, 0));
+}
+
+#[test]
+fn bounded_future_has_no_open_settlement_entry_point() {
+    let slots = one_slot();
+    let nodes = nodes(Selector::Future);
+    let graph = atom_graph(
+        Selector::Future.profile(),
+        DiscreteExtent::Open { origin: 0 },
+        &nodes,
+        &slots,
+    );
+    let (plan, _) = prepare_plan(graph, ExecutionRegistryIdentity::new(118), limits());
+    let mut host = TestHost::default();
+    let mut state = start(
+        plan.property(),
+        ExecutionBindingIdentity::new(118),
+        &mut host,
+    );
+    host.cell = Some(AtomCell::Known(false));
+    let (advance, undo) = state
+        .advance_with_breach(transition_input(0), &mut host)
+        .unwrap();
+    assert!(advance.successor.is_some());
+    drop(undo.unwrap());
+    let before = carry_data(state.execution());
+    let callbacks = host_callbacks(&host);
+    assert_eq!(
+        state.settle_open(EVALUATION_LIMITS, &mut host),
+        Err(ResidualError::UnsupportedProperty)
+    );
+    assert_eq!(
+        state.settle_closed(EVALUATION_LIMITS, &mut host),
+        Err(ResidualError::StillOpen)
+    );
+    assert_eq!(host_callbacks(&host), callbacks);
+    assert_eq!(carry_data(state.execution()), before);
+    assert_eq!(state.execution().closure(), None);
+}
+
+fn host_callbacks(host: &TestHost) -> (u64, u64, u64) {
+    (host.reads, host.availability_reads, host.polls)
+}
+
+#[test]
+fn equal_property_and_binding_views_do_not_authorize_foreign_operations() {
+    let slots = one_slot();
+    let nodes = nodes(Selector::Future);
+    let graph = || {
+        atom_graph(
+            Selector::Future.profile(),
+            DiscreteExtent::Open { origin: 0 },
+            &nodes,
+            &slots,
+        )
+    };
+    let registry = ExecutionRegistryIdentity::new(119);
+    let (first, _) = prepare_plan(graph(), registry, limits());
+    let (foreign, _) = prepare_plan(graph(), registry, limits());
+    let property = first.property();
+    let foreign_property = foreign.property();
+    let binding = ExecutionBindingIdentity::new(119);
+    assert_eq!(property.key(), foreign_property.key());
+    let mut host = TestHost::default();
+    let mut execution = ExecutionState::new(
+        property,
+        binding,
+        execution_stream(property),
+        execution_limits(1),
+        &mut host,
+    )
+    .unwrap();
+    let before = carry_data(&execution);
+    let callbacks = host_callbacks(&host);
+    let input = transition_input(0);
+    assert_eq!(
+        execution.advance(foreign_property, input, &mut host),
+        Err(ExecutionError::PropertyMismatch)
+    );
+    assert_eq!(host_callbacks(&host), callbacks);
+    assert_eq!(carry_data(&execution), before);
+
+    let mut owner = start(property, binding, &mut host);
+    let (original, undo) = owner.advance_with_breach(input, &mut host).unwrap();
+    let mut undo = undo.unwrap();
+    for borrowed in [property, foreign_property] {
+        let mut other = start(borrowed, binding, &mut host);
+        let (collision, other_undo) = other.advance_with_breach(input, &mut host).unwrap();
+        assert_eq!(collision.successor, original.successor);
+        let before = carry_data(other.execution());
+        let callbacks = host_callbacks(&host);
+        assert_eq!(
+            other.rollback(&mut undo),
+            Err(ExecutionRollbackError::ForeignState)
+        );
+        assert_eq!(host_callbacks(&host), callbacks);
+        assert_eq!(carry_data(other.execution()), before);
+        other.rollback(&mut other_undo.unwrap()).unwrap();
+    }
+    owner.rollback(&mut undo).unwrap();
+    assert_eq!(owner.execution().carried_len(), 0);
 }

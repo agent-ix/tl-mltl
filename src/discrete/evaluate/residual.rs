@@ -217,7 +217,8 @@ pub type ResidualCloseOutcome<P> = (ResidualSettlement<P>, Option<ResidualUndo>)
 ///
 /// Witness fields use the selected instruction's existential polarity: a
 /// true observation for bounded future, a false observation for open safety.
-/// The view does not authorize execution or settle a property.
+/// The property and binding keys identify this view for diagnostics. Scalar
+/// key equality does not authorize execution, rollback or settlement.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub struct ResidualSuccessor {
@@ -402,7 +403,7 @@ impl<'plan, 'graph, Activation> ResidualExecution<'plan, 'graph, Activation> {
 
     /// Stages one visit and reports its known-false open-safety observation.
     ///
-    /// Implements: FR-044-AC-16, FR-114-AC-1, FR-114-AC-2, FR-114-AC-3
+    /// Implements: FR-044-AC-16, FR-114-AC-3
     pub fn advance_with_breach<H: ExecutionHost>(
         &mut self,
         input: AdvanceInput,
