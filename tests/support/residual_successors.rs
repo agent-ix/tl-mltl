@@ -1,6 +1,7 @@
 //! Opt-in qualification against direct equations over short total words.
 
 use super::*;
+use tl_mltl::AtomCellKey;
 
 const WORD_POSITIONS: [u64; 4] = [0, 3, 6, 9];
 const EVALUATION_LIMITS: DiscreteEvaluationLimits = DiscreteEvaluationLimits {
