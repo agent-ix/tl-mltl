@@ -1843,6 +1843,8 @@ fn temporal_reference_derives_retained_past_states_across_visits() {
                     shared_future: *atom_count == 1,
                     left_future_present: false,
                     right_future_present: false,
+                    left_future_root_occurrence: None,
+                    right_future_root_occurrence: None,
                     left_future: Vec::new(),
                     right_future: Vec::new(),
                 }
@@ -2046,6 +2048,8 @@ fn temporal_reference_derives_deferred_future_inside_past_state() {
                 shared_future: true,
                 left_future_present: true,
                 right_future_present: true,
+                left_future_root_occurrence: Some(1),
+                right_future_root_occurrence: Some(1),
                 left_future: Vec::new(),
                 right_future: Vec::new(),
             }],

@@ -365,6 +365,10 @@ pub struct TemporalQualificationPastSample {
     pub left_future_present: bool,
     /// Whether the right operand has an anchored residual, including an empty one.
     pub right_future_present: bool,
+    /// Root occurrence whose progression is retained by the left residual.
+    pub left_future_root_occurrence: Option<u64>,
+    /// Root occurrence whose progression is retained by the right residual.
+    pub right_future_root_occurrence: Option<u64>,
     /// Full states retained by the left anchored future residual.
     pub left_future: Vec<TemporalQualificationState>,
     /// Full states retained by the right anchored future residual.
@@ -1087,6 +1091,16 @@ impl TemporalProgram {
                     shared_future: sample.shared_future,
                     left_future_present: sample.left_future.is_some(),
                     right_future_present: sample.right_future.is_some(),
+                    left_future_root_occurrence: sample
+                        .left_future
+                        .as_ref()
+                        .map(|residual| source_occurrence(residual.root))
+                        .transpose()?,
+                    right_future_root_occurrence: sample
+                        .right_future
+                        .as_ref()
+                        .map(|residual| source_occurrence(residual.root))
+                        .transpose()?,
                     left_future,
                     right_future,
                 });
@@ -1827,7 +1841,7 @@ impl TemporalProgram {
             .try_reserve_exact(transitions.len())
             .map_err(|_| TemporalError::Allocation)?;
         states.extend(transitions.into_iter().map(|transition| transition.state));
-        Ok(TemporalFutureResidual { states })
+        Ok(TemporalFutureResidual { root, states })
     }
 
     fn advance_future_residual(
@@ -2614,6 +2628,7 @@ enum TemporalTruth {
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 /// Branch-local tableau frontier for a future formula at one past sample.
 struct TemporalFutureResidual {
+    root: u64,
     states: Vec<TemporalState>,
 }
 
@@ -2627,7 +2642,10 @@ fn try_clone_future_residual(
     for state in &source.states {
         states.push(state.try_clone_state()?);
     }
-    Ok(TemporalFutureResidual { states })
+    Ok(TemporalFutureResidual {
+        root: source.root,
+        states,
+    })
 }
 
 fn try_clone_past_sample(source: &TemporalPastSample) -> Result<TemporalPastSample, TemporalError> {
@@ -2688,7 +2706,13 @@ fn branch_for_future_residual(
                 .try_reserve_exact(1)
                 .map_err(|_| TemporalError::Allocation)?;
             states.push(state);
-            branches.push((next, TemporalFutureResidual { states }));
+            branches.push((
+                next,
+                TemporalFutureResidual {
+                    root: residual.root,
+                    states,
+                },
+            ));
         }
     }
     Ok(branches)
@@ -3750,13 +3774,9 @@ fn branch_marks(
             && !branch.past_memory.iter().any(|memory| {
                 memory.samples.iter().any(|sample| {
                     sample.left_future.as_ref().is_some_and(|residual| {
-                        residual.states.iter().any(|state| {
-                            temporal_state_has_pending_row(state, obligation.formula_row)
-                        })
+                        temporal_residual_has_pending_row(residual, obligation.formula_row)
                     }) || sample.right_future.as_ref().is_some_and(|residual| {
-                        residual.states.iter().any(|state| {
-                            temporal_state_has_pending_row(state, obligation.formula_row)
-                        })
+                        temporal_residual_has_pending_row(residual, obligation.formula_row)
                     })
                 })
             });
@@ -3783,19 +3803,24 @@ fn temporal_state_has_pending_row(state: &TemporalState, row: u64) -> bool {
     state.pending.iter().any(|task| task.row == row)
         || state.past_memory.iter().any(|memory| {
             memory.samples.iter().any(|sample| {
-                sample.left_future.as_ref().is_some_and(|residual| {
-                    residual
-                        .states
-                        .iter()
-                        .any(|state| temporal_state_has_pending_row(state, row))
-                }) || sample.right_future.as_ref().is_some_and(|residual| {
-                    residual
-                        .states
-                        .iter()
-                        .any(|state| temporal_state_has_pending_row(state, row))
-                })
+                sample
+                    .left_future
+                    .as_ref()
+                    .is_some_and(|residual| temporal_residual_has_pending_row(residual, row))
+                    || sample
+                        .right_future
+                        .as_ref()
+                        .is_some_and(|residual| temporal_residual_has_pending_row(residual, row))
             })
         })
+}
+
+fn temporal_residual_has_pending_row(residual: &TemporalFutureResidual, row: u64) -> bool {
+    (residual.root == row && residual.states.is_empty())
+        || residual
+            .states
+            .iter()
+            .any(|state| temporal_state_has_pending_row(state, row))
 }
 
 fn mark_order(mark: &TemporalMark) -> (u8, u64, u64, bool) {
