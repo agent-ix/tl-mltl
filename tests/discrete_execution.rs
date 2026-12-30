@@ -77,7 +77,7 @@ fn temporal_program_compiles_implication_to_deterministic_nnf() {
     ];
     let slots = one_slot();
     let graph = atom_graph(
-        "mltl.finite/v1",
+        "tl-syntax.mixed-finite/v1",
         DiscreteExtent::Closed { last: 0 },
         &nodes,
         &slots,
@@ -141,7 +141,7 @@ fn temporal_program_extracts_reachable_unbounded_future_obligations() {
         DiscreteAtomSlot::new(AtomSlotIdentity::new(512)),
     ];
     let graph = atom_graph(
-        "mltl.finite/v1",
+        "tl-syntax.mixed-finite/v1",
         DiscreteExtent::Open { origin: 0 },
         &nodes,
         &slots,
@@ -178,7 +178,7 @@ fn temporal_future_progression_emits_witness_and_continue_successors_in_order() 
     ];
     let slots = one_slot();
     let extent = DiscreteExtent::Open { origin: 0 };
-    let graph = atom_graph("mltl.finite/v1", extent, &nodes, &slots);
+    let graph = atom_graph("tl-syntax.mixed-finite/v1", extent, &nodes, &slots);
     let (plan, _host) = prepare_plan(graph, ExecutionRegistryIdentity::new(321), limits());
     let program = TemporalProgram::compile(plan.property()).expect("admitted graph compiles");
     let context = TemporalBindingContext {
@@ -239,7 +239,7 @@ fn temporal_each_activation_state_advances_only_its_own_lane() {
     }];
     let slots = one_slot();
     let extent = DiscreteExtent::Open { origin: 0 };
-    let graph = atom_graph("mltl.finite/v1", extent, &nodes, &slots);
+    let graph = atom_graph("tl-syntax.mixed-finite/v1", extent, &nodes, &slots);
     let (plan, _host) = prepare_plan(graph, ExecutionRegistryIdentity::new(329), limits());
     let program = TemporalProgram::compile(plan.property()).expect("admitted graph compiles");
     let context = TemporalBindingContext {
@@ -346,7 +346,7 @@ fn temporal_finite_closure_settles_future_intervals_without_synthetic_observatio
             },
         },
     ];
-    let graph = atom_graph("mltl.finite/v1", extent, &nodes, &slots);
+    let graph = atom_graph("tl-syntax.mixed-finite/v1", extent, &nodes, &slots);
     let (plan, _host) = prepare_plan(graph, ExecutionRegistryIdentity::new(331), limits());
     let future = TemporalProgram::compile(plan.property()).expect("admitted graph compiles");
     assert!(future
@@ -383,7 +383,7 @@ fn temporal_finite_closure_settles_future_intervals_without_synthetic_observatio
             },
         },
     ];
-    let graph = atom_graph("mltl.finite/v1", extent, &nodes, &slots);
+    let graph = atom_graph("tl-syntax.mixed-finite/v1", extent, &nodes, &slots);
     let (plan, _host) = prepare_plan(graph, ExecutionRegistryIdentity::new(333), limits());
     let globally = TemporalProgram::compile(plan.property()).expect("admitted graph compiles");
     assert_eq!(
@@ -471,7 +471,7 @@ fn temporal_nested_and_dual_acceptance_marks_follow_short_word_equations() {
             },
         },
     ];
-    let graph = atom_graph("mltl.finite/v1", extent, &nodes, &slots);
+    let graph = atom_graph("tl-syntax.mixed-finite/v1", extent, &nodes, &slots);
     let (plan, _host) = prepare_plan(graph, ExecutionRegistryIdentity::new(341), limits());
     let positive = TemporalProgram::compile(plan.property()).expect("admitted graph compiles");
     assert_eq!(positive.acceptance_obligations().len(), 1);
@@ -532,7 +532,7 @@ fn temporal_nested_and_dual_acceptance_marks_follow_short_word_equations() {
             kind: DiscreteNodeKind::Not { operand: 2 },
         },
     ];
-    let graph = atom_graph("mltl.finite/v1", extent, &nodes, &slots);
+    let graph = atom_graph("tl-syntax.mixed-finite/v1", extent, &nodes, &slots);
     let (plan, _host) = prepare_plan(graph, ExecutionRegistryIdentity::new(351), limits());
     let dual = TemporalProgram::compile(plan.property()).expect("admitted graph compiles");
     assert_eq!(dual.acceptance_obligations().len(), 1);
@@ -594,7 +594,7 @@ fn temporal_once_progression_uses_bounded_past_memory() {
     ];
     let slots = one_slot();
     let extent = DiscreteExtent::Open { origin: 0 };
-    let graph = atom_graph("mltl.finite/v1", extent, &nodes, &slots);
+    let graph = atom_graph("tl-syntax.mixed-finite/v1", extent, &nodes, &slots);
     let (plan, _host) = prepare_plan(graph, ExecutionRegistryIdentity::new(331), limits());
     let program = TemporalProgram::compile(plan.property()).expect("admitted graph compiles");
     let context = TemporalBindingContext {
