@@ -2128,7 +2128,8 @@ fn temporal_reference_derives_deferred_future_inside_past_state() {
     let reference =
         (0..=1).any(|sample| (sample..=usize::min(sample + 1, 1)).any(|visit| word[visit]));
     assert!(reference);
-    let expected_sample = |position: u64| {
+    let expected_sample = |position: u64, retain_current_future: bool| {
+        let nested_pending = retain_current_future && position == 1;
         let nested = TemporalQualificationState {
             root_occurrence: 1,
             binding,
@@ -2136,7 +2137,17 @@ fn temporal_reference_derives_deferred_future_inside_past_state() {
             position: Some(1),
             age: position,
             total_age: 1,
-            pending: Vec::new(),
+            pending: if nested_pending {
+                vec![tl_mltl::discrete::TemporalQualificationTask {
+                    source_occurrence: 1,
+                    positive: true,
+                    start: 0,
+                    end: Some(1),
+                    expired: false,
+                }]
+            } else {
+                Vec::new()
+            },
             resolutions: Vec::new(),
             past_banks: Vec::new(),
             deferred_past: Vec::new(),
@@ -2156,27 +2167,42 @@ fn temporal_reference_derives_deferred_future_inside_past_state() {
             right_future: vec![nested],
         }
     };
-    let settled_expected = vec![(
-        TemporalQualificationState {
-            root_occurrence: 2,
-            binding,
-            context,
-            position: Some(1),
-            age: 1,
-            total_age: 1,
-            pending: Vec::new(),
-            resolutions: Vec::new(),
-            past_banks: vec![TemporalQualificationPastBank {
-                source_occurrence: 2,
-                samples: vec![expected_sample(1), expected_sample(0)],
-            }],
-            deferred_past: Vec::new(),
-        },
-        vec![TemporalMark::Acceptance {
-            obligation: 0,
-            accepting: true,
+    let expected_state = |retain_current_future: bool| TemporalQualificationState {
+        root_occurrence: 2,
+        binding,
+        context,
+        position: Some(1),
+        age: 1,
+        total_age: 1,
+        pending: Vec::new(),
+        resolutions: Vec::new(),
+        past_banks: vec![TemporalQualificationPastBank {
+            source_occurrence: 2,
+            samples: vec![
+                expected_sample(1, retain_current_future),
+                expected_sample(0, false),
+            ],
         }],
-    )];
+        deferred_past: Vec::new(),
+    };
+    // The ordered branch equations emit the continue branch before the
+    // witness branch for the fresh current sample.
+    let settled_expected = [
+        (
+            expected_state(true),
+            vec![TemporalMark::Acceptance {
+                obligation: 0,
+                accepting: false,
+            }],
+        ),
+        (
+            expected_state(false),
+            vec![TemporalMark::Acceptance {
+                obligation: 0,
+                accepting: true,
+            }],
+        ),
+    ];
     let settled_actual = settled
         .iter()
         .map(|transition| {
