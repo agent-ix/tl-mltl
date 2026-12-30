@@ -18,7 +18,8 @@ pub use residual::{
     ResidualAdvance, ResidualCheckpointHeader, ResidualCheckpointInput, ResidualCloseOutcome,
     ResidualDetail, ResidualError, ResidualExecution, ResidualInstruction, ResidualLimits,
     ResidualProgram, ResidualRestoreError, ResidualRestoreHost, ResidualRestoreRequest,
-    ResidualSettlement, ResidualUndo, RESIDUAL_CHECKPOINT_V2, RESIDUAL_PROGRAM_V1,
+    ResidualSettlement, ResidualSuccessor, ResidualUndo, RESIDUAL_CHECKPOINT_V2,
+    RESIDUAL_PROGRAM_V1,
 };
 
 /// Distance used by temporal intervals while traversing a word.

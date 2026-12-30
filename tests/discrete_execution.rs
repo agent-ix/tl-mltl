@@ -31,6 +31,9 @@ use tl_syntax::PropositionId;
 mod finite_harness;
 #[path = "support/residual_recovery.rs"]
 mod residual_recovery;
+#[cfg(feature = "independent-checking")]
+#[path = "support/residual_successors.rs"]
+mod residual_successors;
 #[cfg(feature = "infinite-trace")]
 use tl_syntax::{
     InfiniteClock, InfiniteFormulaDocument, InfiniteNode, InfiniteNodeKind, LassoTraceDocument,
@@ -2487,7 +2490,7 @@ fn handoff_restores_lasso_closing_row_without_observing() {
     assert_eq!(carry_data(&restored), (header, rows, cells));
 }
 
-#[doc = "Trace: TC-210, FR-044-AC-13"]
+#[doc = "Trace: TC-210, FR-044-AC-13, FR-114-AC-5"]
 #[test]
 fn bounded_future_residual_checks_finite_tail_position() {
     let nodes = [

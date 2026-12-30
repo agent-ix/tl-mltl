@@ -401,7 +401,7 @@ fn atom_callbacks(host: &TestHost) -> (u64, u64) {
 }
 
 #[cfg(feature = "infinite-trace")]
-#[doc = "Trace: TC-214, FR-044-AC-15, FR-044-AC-16"]
+#[doc = "Trace: TC-214, FR-044-AC-15, FR-044-AC-16, FR-114-AC-3"]
 #[test]
 fn open_global_keeps_first_concrete_breach_after_eviction() {
     let nodes = [
@@ -474,6 +474,7 @@ fn open_global_keeps_first_concrete_breach_after_eviction() {
                 .unwrap();
             assert_eq!(unobserved.visit, AdvanceResult::OpenBoundary);
             assert_eq!(unobserved.concrete_breach, None);
+            assert_eq!(unobserved.successor, None);
             assert!(undo.is_none());
             assert_eq!(host.reads, reads);
             host.available = true;
@@ -500,6 +501,14 @@ fn open_global_keeps_first_concrete_breach_after_eviction() {
                 retained.advance(property, input, &mut host).unwrap();
                 let (advanced, undo) = residual.advance_with_breach(input, &mut host).unwrap();
                 assert_eq!(advanced.visit, AdvanceResult::Observed);
+                let successor = advanced.successor.unwrap();
+                assert_eq!(successor.property, property.key());
+                assert_eq!(successor.binding, owner.binding);
+                assert_eq!(successor.position.position, position);
+                assert_eq!(
+                    successor.first_witness.map(|key| key.position),
+                    (position >= 5).then_some(5)
+                );
                 assert_eq!(
                     advanced.concrete_breach,
                     (cell == AtomCell::Known(false)).then_some(AtomCellKey {
@@ -533,6 +542,10 @@ fn open_global_keeps_first_concrete_breach_after_eviction() {
                                 position: 7,
                                 slot: slots[0].identity(),
                             })
+                        );
+                        assert_eq!(
+                            new_visit.successor.unwrap().first_witness,
+                            advanced.concrete_breach
                         );
                         assert_eq!(
                             restored
