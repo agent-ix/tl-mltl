@@ -2230,33 +2230,104 @@ fn temporal_zero_width_future_inside_closed_once_does_not_revive() {
         distance: DistanceMode::Position,
         activation: TemporalActivationMode::Origin,
     };
-    let (future_truth, once_truth) = (false, false);
-    assert!(
-        !future_truth && !once_truth,
-        "independent F[0,0] then O[0,0] equations"
-    );
-    let transitions = program
-        .initial_for_binding(
-            program.positive_root(),
-            TemporalBindingIdentity::new(97_702),
-            context,
-            TemporalObservation {
-                position: 0,
-                progressed: true,
-                counted_edge: false,
-                active: true,
-                closure: TemporalClosure::Finite,
-                atoms: &[AtomCell::Known(false)],
-            },
-            TemporalLimits {
-                max_states: 8,
-                max_marks: 16,
-                max_work: 64,
-                max_past_positions: 4,
-            },
-        )
-        .expect("closed zero-width nested future progresses");
-    assert!(transitions.is_empty(), "false F[0,0] cannot be revived");
+    for atom_value in [false, true] {
+        // Source equations at the only row: F[0,0] p = p, then
+        // Once[0,0] F[0,0] p = F[0,0] p.
+        let future_truth = atom_value;
+        let once_truth = future_truth;
+        let transitions = program
+            .initial_for_binding(
+                program.positive_root(),
+                TemporalBindingIdentity::new(97_702 + u64::from(atom_value)),
+                context,
+                TemporalObservation {
+                    position: 0,
+                    progressed: true,
+                    counted_edge: false,
+                    active: true,
+                    closure: TemporalClosure::Finite,
+                    atoms: &[AtomCell::Known(atom_value)],
+                },
+                TemporalLimits {
+                    max_states: 8,
+                    max_marks: 16,
+                    max_work: 64,
+                    max_past_positions: 4,
+                },
+            )
+            .expect("closed zero-width nested future progresses");
+        if !once_truth {
+            assert!(
+                transitions.is_empty(),
+                "false F[0,0] cannot be revived after finite closure"
+            );
+            continue;
+        }
+        assert_eq!(transitions.len(), 1, "true anchor has one successor");
+        assert_eq!(
+            transitions[0].marks,
+            vec![TemporalMark::Acceptance {
+                obligation: 0,
+                accepting: true,
+            }]
+        );
+        let binding = TemporalBindingIdentity::new(97_703);
+        assert_eq!(
+            program
+                .qualification_snapshot(&transitions[0].state)
+                .expect("full true successor state"),
+            TemporalQualificationState {
+                root_occurrence: 2,
+                binding,
+                context,
+                position: Some(0),
+                age: 0,
+                total_age: 0,
+                pending: Vec::new(),
+                resolutions: Vec::new(),
+                past_banks: vec![TemporalQualificationPastBank {
+                    source_occurrence: 2,
+                    samples: vec![TemporalQualificationPastSample {
+                        distance: 0,
+                        total_age: 0,
+                        position: 0,
+                        left: false,
+                        right: false,
+                        shared_future: true,
+                        left_future_present: true,
+                        right_future_present: true,
+                        left_future_root_occurrence: Some(1),
+                        right_future_root_occurrence: Some(1),
+                        left_future: vec![TemporalQualificationState {
+                            root_occurrence: 1,
+                            binding,
+                            context,
+                            position: Some(0),
+                            age: 0,
+                            total_age: 0,
+                            pending: Vec::new(),
+                            resolutions: Vec::new(),
+                            past_banks: Vec::new(),
+                            deferred_past: Vec::new(),
+                        }],
+                        right_future: vec![TemporalQualificationState {
+                            root_occurrence: 1,
+                            binding,
+                            context,
+                            position: Some(0),
+                            age: 0,
+                            total_age: 0,
+                            pending: Vec::new(),
+                            resolutions: Vec::new(),
+                            past_banks: Vec::new(),
+                            deferred_past: Vec::new(),
+                        }],
+                    }],
+                }],
+                deferred_past: Vec::new(),
+            }
+        );
+    }
 }
 
 #[doc = "Trace: FR-114-AC-2, FR-114-AC-4, FR-114-AC-7"]

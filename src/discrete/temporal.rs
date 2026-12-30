@@ -1893,7 +1893,10 @@ impl TemporalProgram {
             root,
             binding,
             context,
-            position: Some(observation.position),
+            // The nested residual is seeded at this observation's anchor.
+            // Mark it as unpositioned so progress_inner evaluates the anchor
+            // before subtracting any distance from a fresh task.
+            position: None,
             age: seed.age,
             total_age: seed.total_age,
             pending,
