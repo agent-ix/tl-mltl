@@ -427,13 +427,19 @@ fn temporal_nested_and_dual_acceptance_marks_follow_short_word_equations() {
         max_work: 64,
         max_past_positions: 4,
     };
-    let observation = |value| TemporalObservation {
+    let false_atoms = [AtomCell::Known(false)];
+    let true_atoms = [AtomCell::Known(true)];
+    let false_observation = TemporalObservation {
         position: 0,
         progressed: true,
         counted_edge: true,
         active: true,
         closure: TemporalClosure::Open,
-        atoms: &[AtomCell::Known(value)],
+        atoms: &false_atoms,
+    };
+    let true_observation = TemporalObservation {
+        atoms: &true_atoms,
+        ..false_observation
     };
 
     let nodes = [
@@ -470,7 +476,7 @@ fn temporal_nested_and_dual_acceptance_marks_follow_short_word_equations() {
     let positive = TemporalProgram::compile(plan.property()).expect("admitted graph compiles");
     assert_eq!(positive.acceptance_obligations().len(), 1);
     let false_marks: BTreeSet<_> = positive
-        .initial(context, observation(false), temporal_limits)
+        .initial(context, false_observation, temporal_limits)
         .expect("nested eventuality remains pending")
         .into_iter()
         .flat_map(|transition| transition.marks)
@@ -481,7 +487,7 @@ fn temporal_nested_and_dual_acceptance_marks_follow_short_word_equations() {
         .collect();
     assert_eq!(false_marks, BTreeSet::from([false]));
     let true_marks: BTreeSet<_> = positive
-        .initial(context, observation(true), temporal_limits)
+        .initial(context, true_observation, temporal_limits)
         .expect("nested eventuality may witness now or continue")
         .into_iter()
         .flat_map(|transition| transition.marks)
@@ -531,7 +537,7 @@ fn temporal_nested_and_dual_acceptance_marks_follow_short_word_equations() {
     let dual = TemporalProgram::compile(plan.property()).expect("admitted graph compiles");
     assert_eq!(dual.acceptance_obligations().len(), 1);
     let dual_false_marks: BTreeSet<_> = dual
-        .initial(context, observation(false), temporal_limits)
+        .initial(context, false_observation, temporal_limits)
         .expect("dual witness may be satisfied now or deferred")
         .into_iter()
         .flat_map(|transition| transition.marks)
@@ -542,7 +548,7 @@ fn temporal_nested_and_dual_acceptance_marks_follow_short_word_equations() {
         .collect();
     assert_eq!(dual_false_marks, BTreeSet::from([false, true]));
     let dual_true_marks: BTreeSet<_> = dual
-        .initial(context, observation(true), temporal_limits)
+        .initial(context, true_observation, temporal_limits)
         .expect("dual future remains pending while its global witness fails")
         .into_iter()
         .flat_map(|transition| transition.marks)
