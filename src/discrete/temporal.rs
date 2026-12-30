@@ -1844,7 +1844,10 @@ impl TemporalProgram {
         states.extend(transitions.into_iter().map(|transition| transition.state));
         if states.is_empty()
             && nested_observation.closure == TemporalClosure::Open
-            && matches!(self.row(root)?.kind, TemporalFormulaKind::Future { .. })
+            && usize::try_from(root)
+                .ok()
+                .and_then(|index| self.rows.get(index))
+                .is_some_and(|row| matches!(row.kind, TemporalFormulaKind::Future { .. }))
         {
             states
                 .try_reserve(1)
