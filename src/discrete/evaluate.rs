@@ -12,6 +12,15 @@ use super::{
     PreparedProperty, StorageReservation, TemporalReach,
 };
 
+#[path = "evaluate/residual.rs"]
+mod residual;
+pub use residual::{
+    ResidualCheckpointHeader, ResidualCheckpointInput, ResidualCloseOutcome, ResidualDetail,
+    ResidualError, ResidualExecution, ResidualInstruction, ResidualLimits, ResidualProgram,
+    ResidualRestoreError, ResidualRestoreHost, ResidualRestoreRequest, ResidualSettlement,
+    ResidualUndo, RESIDUAL_CHECKPOINT_V2, RESIDUAL_PROGRAM_V1,
+};
+
 /// Distance used by temporal intervals while traversing a word.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DistanceMode {
@@ -168,6 +177,65 @@ struct MemoValue {
     decisive: Option<AtomCellKey>,
 }
 
+#[derive(Clone, Copy, Debug)]
+struct UnaryReduction {
+    existential: bool,
+    value: bool,
+    extension_witness: bool,
+    all_stable: bool,
+    has_open_candidate: bool,
+    reason: Option<DiscreteEvaluationReason>,
+    decisive: Option<AtomCellKey>,
+}
+
+impl UnaryReduction {
+    fn new(existential: bool) -> Self {
+        Self {
+            existential,
+            value: !existential,
+            extension_witness: false,
+            all_stable: true,
+            has_open_candidate: false,
+            reason: None,
+            decisive: None,
+        }
+    }
+
+    fn observe(
+        &mut self,
+        value: bool,
+        stable: bool,
+        reason: Option<DiscreteEvaluationReason>,
+        decisive: Option<AtomCellKey>,
+        open: bool,
+    ) {
+        if value == self.existential {
+            self.value = value;
+            self.decisive = self.decisive.or(decisive);
+            self.extension_witness |= stable;
+        }
+        self.all_stable &= stable;
+        self.has_open_candidate |= open;
+        self.reason = self.reason.or(reason);
+    }
+
+    fn extension_stable(self, past: bool, open: bool, unbounded: bool) -> bool {
+        if !past && open && (unbounded || self.has_open_candidate) {
+            self.extension_witness
+        } else {
+            self.all_stable
+        }
+    }
+}
+
+fn possibilities(can_be_false: bool, can_be_true: bool) -> DiscreteEvaluationPossibilities {
+    match (can_be_false, can_be_true) {
+        (true, false) => DiscreteEvaluationPossibilities::False,
+        (false, true) => DiscreteEvaluationPossibilities::True,
+        _ => DiscreteEvaluationPossibilities::Both,
+    }
+}
+
 /// Evaluates one cursor by using the same one-anchor engine as [`evaluate_all`].
 pub fn evaluate_at<H: ExecutionHost>(
     property: PreparedProperty<'_, '_>,
@@ -280,7 +348,7 @@ fn evaluate_all_internal<H: ExecutionHost>(
     #[cfg(feature = "infinite-trace")]
     let open_unbounded_future = {
         matches!(
-            state.stream.extent,
+            state.evaluation_extent(),
             tl_syntax::formula::discrete::DiscreteExtent::Open { .. }
         ) && !state.loop_closed
             && property.plan.graph.profile() == DiscreteProfile::InfiniteTraceV1
@@ -887,11 +955,7 @@ fn evaluate_all_internal<H: ExecutionHost>(
             .ok_or(DiscreteEvaluationError::CountOverflow)?;
         output_reservations.push(result_reservation);
         output_reservations.push(support_reservation);
-        let possibilities = match (can_be_false, can_be_true) {
-            (true, false) => DiscreteEvaluationPossibilities::False,
-            (false, true) => DiscreteEvaluationPossibilities::True,
-            _ => DiscreteEvaluationPossibilities::Both,
-        };
+        let possibilities = possibilities(can_be_false, can_be_true);
         let unresolved_open_future = open_unbounded_future && !extension_stable && has_open_support;
         let possibilities = if unresolved_open_future {
             DiscreteEvaluationPossibilities::Both
@@ -1283,6 +1347,7 @@ fn node_children(kind: DiscreteNodeKind) -> [Option<u64>; 2] {
     }
 }
 
+/// Implements: FR-044-AC-12
 fn evaluation_rows(
     property: PreparedProperty<'_, '_>,
     state: &ExecutionState<'_, '_>,
@@ -1319,7 +1384,7 @@ fn evaluation_rows(
         past = past.max(maximum_past_offset(property, *root)?);
     }
     let is_open = matches!(
-        state.stream.extent,
+        state.evaluation_extent(),
         tl_syntax::formula::discrete::DiscreteExtent::Open { .. }
     );
     let mut future_floor = minimum_future_offset(property, property.root())?;
@@ -1329,18 +1394,12 @@ fn evaluation_rows(
     let future = match property.plan.summary.lookahead {
         TemporalReach::Finite(value) => value.max(future_floor),
         TemporalReach::Unbounded => {
-            let convergence = u64::try_from(property.plan.graph.nodes().len())
-                .map_err(|_| DiscreteEvaluationError::CountOverflow)?
-                .checked_add(1)
-                .ok_or(DiscreteEvaluationError::CountOverflow)?;
-            future_floor
-                .checked_add(convergence)
-                .ok_or(DiscreteEvaluationError::CountOverflow)?
+            unbounded_future_width(property.plan.graph.nodes().len(), future_floor)?
         }
     };
     if !is_open {
         if let tl_syntax::formula::discrete::DiscreteExtent::Closed { last: end } =
-            state.stream.extent
+            state.evaluation_extent()
         {
             if last.position < end {
                 return Err(DiscreteEvaluationError::ClosedWordIncomplete);
@@ -1592,6 +1651,14 @@ fn evaluation_rows(
         cycle,
         open_limit,
     })
+}
+
+fn unbounded_future_width(nodes: usize, future_floor: u64) -> Result<u64, DiscreteEvaluationError> {
+    u64::try_from(nodes)
+        .ok()
+        .and_then(|nodes| nodes.checked_add(1))
+        .and_then(|convergence| future_floor.checked_add(convergence))
+        .ok_or(DiscreteEvaluationError::CountOverflow)
 }
 
 fn add_unknown(
@@ -2116,32 +2183,23 @@ fn evaluate_kind(
                 open_limit,
                 distance,
             )?;
-            output.value = !existential;
-            let mut extension_witness = false;
-            let mut all_stable = true;
-            let mut has_open_candidate = false;
+            let mut reduction = UnaryReduction::new(existential);
             for candidate in candidates {
                 let child = value(operand, candidate)?;
-                output.value = if existential {
-                    output.value || child.value
-                } else {
-                    output.value && child.value
-                };
-                if (existential && child.value) || (!existential && !child.value) {
-                    output.decisive = output.decisive.or(child.decisive);
-                    extension_witness |= child.extension_stable;
-                }
-                all_stable &= child.extension_stable;
-                has_open_candidate |= matches!(rows[candidate].source, RowSource::Open { .. });
-                merge(&mut output, child);
+                reduction.observe(
+                    child.value,
+                    child.extension_stable,
+                    child.reason,
+                    child.decisive,
+                    matches!(rows[candidate].source, RowSource::Open { .. }),
+                );
+                output.support.extend_from_slice(&child.support);
             }
-            output.extension_stable = if past {
-                all_stable
-            } else if open_limit.is_some() && (interval.end.is_none() || has_open_candidate) {
-                extension_witness
-            } else {
-                all_stable
-            };
+            output.value = reduction.value;
+            output.decisive = reduction.decisive;
+            output.reason = reduction.reason;
+            output.extension_stable =
+                reduction.extension_stable(past, open_limit.is_some(), interval.end.is_none());
         }
         DiscreteNodeKind::Until {
             interval,

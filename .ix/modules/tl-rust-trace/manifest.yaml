@@ -1,0 +1,11 @@
+manifest_version: 1.0.0
+name: tl-rust-trace
+version: 1.0.0
+description: Recognize requirement markers on TL's native Rust tests.
+traceability:
+  trace_tags:
+    markers:
+    - name: tl-rust-doc-trace
+      language: rust
+      syntax: rust_attribute
+      pattern: '#\[\s*doc\s*=\s*"Trace:\s*([A-Za-z0-9, -]+)"\s*\]'

@@ -74,7 +74,7 @@ fn report(path: &Path) -> Value {
     serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
 }
 
-// Trace: TC-014
+#[doc = "Trace: TC-014"]
 #[test]
 fn campaign_inventory_run_and_replay_exit_zero_on_a_passing_member() {
     let repo = campaign_repo(&members("true"));
@@ -117,7 +117,7 @@ fn campaign_inventory_run_and_replay_exit_zero_on_a_passing_member() {
     assert_eq!(attempt["aggregate"], "accept");
 }
 
-// Trace: TC-014
+#[doc = "Trace: TC-014"]
 #[test]
 fn campaign_exits_one_with_a_message_on_each_refusal() {
     let repo = campaign_repo(&members("exit 3"));
@@ -159,7 +159,7 @@ fn r2u2_live(args: &[&str]) -> Output {
         .unwrap()
 }
 
-// Trace: TC-014
+#[doc = "Trace: TC-014"]
 #[test]
 fn r2u2_live_without_a_checkout_writes_a_not_run_report_and_exits_two() {
     for suite in ["past", "future"] {
@@ -205,7 +205,7 @@ fn r2u2_live_without_a_checkout_writes_a_not_run_report_and_exits_two() {
     }
 }
 
-// Trace: TC-014
+#[doc = "Trace: TC-014"]
 #[test]
 fn r2u2_live_probe_and_usage_refusals_use_distinct_exit_codes() {
     let usage = r2u2_live(&["bogus"]);

@@ -43,7 +43,7 @@ fn member(id: &str, command: &str, extra: &str) -> String {
     )
 }
 
-// Trace: TC-127
+#[doc = "Trace: TC-127"]
 #[test]
 fn a_member_result_keeps_its_detail_tools_and_elapsed_time() {
     let list = [
@@ -67,7 +67,7 @@ fn a_member_result_keeps_its_detail_tools_and_elapsed_time() {
     assert_eq!(by("killed").detail.as_deref(), Some("exit -1"));
 }
 
-// Trace: TC-127
+#[doc = "Trace: TC-127"]
 #[test]
 fn only_a_subset_run_is_labelled_partial() {
     let list = [
@@ -83,7 +83,7 @@ fn only_a_subset_run_is_labelled_partial() {
     assert_eq!(some.aggregate, "partial");
 }
 
-// Trace: TC-127
+#[doc = "Trace: TC-127"]
 #[test]
 fn replay_compares_evidence_digests_only_for_exact_members() {
     let list = member("a", r#"["rustc","--version"]"#, "");
@@ -119,7 +119,7 @@ fn campaign(dir: &Path, args: &[&str]) -> bool {
         .success()
 }
 
-// Trace: TC-127
+#[doc = "Trace: TC-127"]
 #[test]
 fn campaign_run_exits_zero_only_for_a_passing_selection() {
     let pass = |id: &str| member(id, r#"["rustc","--version"]"#, "");
@@ -158,7 +158,7 @@ fn copy_tree(from: &Path, to: &Path) {
     }
 }
 
-// Trace: TC-100
+#[doc = "Trace: TC-100"]
 #[test]
 fn r2u2_live_exits_zero_for_a_passing_replay_and_two_when_nothing_ran() {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR"));

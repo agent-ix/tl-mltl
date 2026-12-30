@@ -27,7 +27,7 @@ fn record_json(run: &str) -> String {
 
 const COMPLETED: &str = r#""state":"completed","stopReason":"growth_observed","crashes":[]"#;
 
-// Trace: TC-111, FR-021-AC-3
+#[doc = "Trace: TC-111, FR-021-AC-3"]
 #[test]
 fn run_record_reads_strictly_and_round_trips_every_state() {
     let text = record_json(&run_json(COMPLETED));
@@ -79,7 +79,7 @@ fn run_record_reads_strictly_and_round_trips_every_state() {
     );
 }
 
-// Trace: TC-111, FR-021-AC-3
+#[doc = "Trace: TC-111, FR-021-AC-3"]
 #[test]
 fn run_record_refuses_a_state_that_disagrees_with_its_crashes_or_stop() {
     let crash_without_input = run_json(r#""state":"crash","stopReason":"abnormal","crashes":[]"#);
@@ -108,7 +108,7 @@ fn run_record_refuses_a_state_that_disagrees_with_its_crashes_or_stop() {
     );
 }
 
-// Trace: TC-111, FR-021-AC-3
+#[doc = "Trace: TC-111, FR-021-AC-3"]
 #[test]
 fn libfuzzer_outcomes_classify_into_distinct_states() {
     let crash = "==1==ERROR: AddressSanitizer\nSUMMARY: AddressSanitizer: heap-buffer-overflow";
@@ -139,7 +139,7 @@ fn s(elapsed_s: u64, features: u64) -> ProgressSample {
     }
 }
 
-// Trace: TC-110, FR-021-AC-2
+#[doc = "Trace: TC-110, FR-021-AC-2"]
 #[test]
 fn plateau_is_a_pure_decision_over_recorded_progress() {
     let stalled = [s(10, 5), s(100, 9), s(200, 9), s(399, 9), s(400, 9)];
@@ -203,7 +203,7 @@ fn crash_for(bytes: &[u8]) -> CrashRecord {
     }
 }
 
-// Trace: TC-112, FR-021-AC-3
+#[doc = "Trace: TC-112, FR-021-AC-3"]
 #[test]
 fn a_crash_is_conclusive_only_when_the_exact_bytes_reproduce() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -229,7 +229,7 @@ fn a_crash_is_conclusive_only_when_the_exact_bytes_reproduce() {
     );
 }
 
-// Trace: TC-112, FR-021-AC-4
+#[doc = "Trace: TC-112, FR-021-AC-4"]
 #[test]
 fn retained_corpus_replays_from_outside_git_and_reports_panics() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));

@@ -122,6 +122,10 @@ attribution; it is never coerced to false or to a conclusive result.
 
 ### Position distance, progress, and end modes
 
+- For an originally open finite word explicitly closed at its admitted end
+  by FR-043, the same evaluator SHALL use the closed finite false-extension
+  rule at that boundary. Evaluation SHALL preserve the original prepared
+  graph identity and SHALL perform no owner read for the extension.
 - With positional distance, each adjacent position contributes one offset.
   With counted distance, each traversed edge contributes its admitted count
   bit (zero or one); the distance from an anchor to itself is zero. Temporal
@@ -208,6 +212,87 @@ attribution; it is never coerced to false or to a conclusive result.
   TL need only be as fast as the selected FSL comparison. No like-for-like
   accounting, phase, resource-use, or stop comparison is required.
 
+### Bounded residual evaluation
+
+The caller SHALL select outcome-only or ordered supporting evidence before
+binding the residual. Outcome-only SHALL retain the origin, first reason,
+decisive keys, and bounded completion facts without collecting the
+supporting key sequence. Ordered support SHALL use the same reduction and
+retain the original key order within the declared evidence limit. The
+result SHALL distinguish omitted support from requested empty support. An
+active residual SHALL keep its original detail selection after eviction.
+
+The caller SHALL own the activation token, observe the admitted inputs in
+order, and supply any explicit closure. TL SHALL own the logical
+continuation and semantic reductions. A residual SHALL share the
+ordered candidate reduction with retained-anchor evaluation. It SHALL
+preserve the original anchor and evidence keys, reason selection, and
+completion search bound. It SHALL honor cancellation and the caller's
+time budget without re-reading discarded observations or rebuilding the
+word. The caller SHALL bound live rows, retained evidence, settlement
+output, and undo storage separately.
+
+The first execution class is one origin activation of position-counted
+`Future[lo,hi]` applied directly to an atom, where `hi` is finite, on an
+originally open finite-profile binding. Its reversible appends SHALL consume
+the original binding input path and preserve its cursor and availability
+rules. An open boundary SHALL return no undo handle. An admitted advance SHALL
+check its applicable retention limits and prepare displaced data before
+reading new atoms or changing state. Explicit close SHALL validate the
+original closure and applicable retention limits before installing it.
+Retain only the candidate evidence keys,
+the first known true candidate, the first unknown reason, the count of
+distinct unknown cells in the word, and anchor metadata. For this shape,
+completion zero makes every unknown false. The all-true completion
+supplies the opposite truth extreme; these extremes SHALL use the same
+existential candidate reducer and honor the declared bound on the full
+common completion domain. End extension SHALL use
+semantic false and SHALL NOT fabricate observations or evidence.
+
+The prepared property SHALL lower this class to a versioned residual
+program that borrows the original prepared plan and carries the ordered
+atom slot and inclusive positional bounds of the existential reduction.
+The same program MAY be used for multiple original bindings. Starting
+the program SHALL use the same carried execution, continuation and
+reducer as the direct residual entry point. An unsupported property
+SHALL expose no executable residual program.
+
+Close evaluates the complete finite binding using the retained
+continuation, even if its origin row is no longer stored. Limits on live
+continuation, undo, and settlement output SHALL apply to the actual data
+those owners hold. A refused evaluation SHALL reverse the staged close.
+Accepted operations SHALL return a handle to the caller's existing
+transaction; reversing it SHALL restore the earlier cursor, usage and
+continuation without a host read. This class does not change eligibility
+of the ordinary retained-anchor evaluator or qualify a general
+residual checkpoint codec.
+
+Once the original TL binding has committed an explicit closure, the
+bounded residual SHALL offer immutable settlement using the same closed
+reducer as the reversible close. Settlement SHALL return the same anchor,
+reason, ordered support and decisive evidence, including after an
+authenticated restore. It SHALL enforce its search and result-size limits
+without changing carry, preparing undo, or
+requesting positions or atoms. Before closure or after its rollback, this
+entry point SHALL return a typed still-open refusal before evaluating or
+applying finite false extension.
+
+An open InfiniteTrace origin binding MAY use the residual program for a
+zero-lower unbounded `Globally` over exactly one admitted atom. This
+instruction SHALL use the common unary reducer in the polarity of the
+counterexample search. An observed prefix SHALL remain pending until a
+known false candidate makes the verdict extension-stable. The residual
+SHALL preserve the earliest known false candidate separately from any
+decisive key in an unknown completion, and SHALL preserve the original
+origin and first unknown reason. A binding with no admitted origin SHALL
+refuse anchor settlement. The open instruction SHALL refuse finite close,
+cutoff and lasso closure. Optional ordered support SHALL be bounded by the
+declared retention limit and SHALL contain only admitted observation keys.
+The open instruction SHALL check the same representable convergence extent
+and shared completion domain as the retained evaluator, including conceptual
+open-suffix cells. It SHALL compute these bounds without materializing those
+cells or treating them as observed support.
+
 ## Acceptance Criteria
 
 | ID | Criteria | Verification |
@@ -223,6 +308,10 @@ attribution; it is never coerced to false or to a conclusive result.
 | FR-044-AC-9 | An out-of-domain anchor in any batch slot returns the declared typed batch refusal for the first invalid anchor before any atom read or partial result, including an invalid interior anchor when an earlier anchor would otherwise stop. | unit-testing |
 | FR-044-AC-10 | Preparation and multi-anchor evaluation reuse caller-owned plan and equivalence identities without rescanning the full formula or decoding observations per anchor. Performance comparison is opt-in and compares elapsed time only; TL need only be as fast as the selected FSL comparison. No matching of route charges, polls, resource use, phase accounting, or stop positions is required. | performance-benchmarking |
 | FR-044-AC-11 | FR-327-corresponding finite evaluation executes every required atom callback at each observed position in FR-043 prepared clause order until the FR-327 stop rule, even if all results are ordinary Booleans and a Boolean shortcut already decides the formula. Undefined/refused precedence is preserved, no shortcut skips a required potentially decisive non-value read, and synthetic pre-origin/post-end positions invoke no callback. | unit-testing |
+| FR-044-AC-12 | Evaluate the same originally open one-row state before closure, after an explicit close at that row, and after undoing the close. A formula requiring a true next-position atom remains pending in both open cases and is false in the closed case. Evaluation of the closed state preserves the original property and performs no observation read. | unit-testing |
+| FR-044-AC-13 | For origin-activated positional `Future[1,2] p` on an admitted finite-profile word, the original prepared property emits the versioned existential-position program with the original atom and bounds. A property outside the class emits no residual program. After the same inputs, closing a one-row residual and a sufficiently retained evaluator yields the same ordered support, first reason and decisive key at the evicted anchor. Closing the residual requires no observation callback. Verify stale cursor and open boundary behavior and that structural evidence or undo capacity refusals leave carry unchanged. Undo and retry reproduce the same carry and result. | unit-testing |
+| FR-044-AC-14 | On the FR-043 sparse recovery corpus, immutable settlement agrees with reversible close and retained-anchor evaluation. Recover a committed closed residual and reproduce settlement after origin eviction with no position or atom callback, carry mutation or undo data. Exercise residual search and output-size refusals against the caller's declared limits. Settlement on an open or rolled-back binding returns the typed still-open refusal before evaluating. | unit-testing |
+| FR-044-AC-15 | For a zero-lower InfiniteTrace `Globally` over one atom, compare open-prefix possibilities and reason with retained evaluation. Verify missing origin refusal, pending healthy prefixes, first concrete false after repeated eviction and an earlier unknown that cannot become the concrete witness. Later breaches, rollback and authenticated recovery preserve the original origin and first concrete witness. Ordered support contains exactly the observed keys within its declared cap. | unit-testing |
 
 ## Dependencies
 

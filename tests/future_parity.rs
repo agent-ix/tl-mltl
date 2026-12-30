@@ -507,7 +507,7 @@ fn disagreements(kind: Derived, lowering: Lowering, traces: &[Vec<Vec<Propositio
     disagreements
 }
 
-// Trace: TC-076, TC-096, FR-016-AC-1
+#[doc = "Trace: TC-076, TC-096, FR-016-AC-1"]
 #[test]
 fn lowered_wm_matches_direct_closed_semantics_over_boundary_windows_and_traces() {
     let traces = all_traces(5);
@@ -534,7 +534,7 @@ fn lowered_wm_matches_direct_closed_semantics_over_boundary_windows_and_traces()
     }
 }
 
-// Trace: TC-077, FR-016-AC-2
+#[doc = "Trace: TC-077, FR-016-AC-2"]
 #[test]
 fn lowered_wm_matches_direct_prefix_semantics_and_progress() {
     let traces = all_traces(5);
@@ -623,7 +623,7 @@ fn lowered_wm_matches_direct_prefix_semantics_and_progress() {
     }
 }
 
-// Trace: TC-078, FR-016-AC-3
+#[doc = "Trace: TC-078, FR-016-AC-3"]
 #[test]
 fn lowered_wm_horizon_matches_direct_lookahead_including_maximum_bounds() {
     let max = u32::MAX;
@@ -768,7 +768,7 @@ fn evaluate_both(
     .map(|report| report.verdict)
 }
 
-// Trace: TC-079, FR-016-AC-4
+#[doc = "Trace: TC-079, FR-016-AC-4"]
 #[test]
 fn lowered_wm_resource_outcomes_match_direct_canonical_construction() {
     let max = u32::MAX;
@@ -918,7 +918,7 @@ fn lowered_wm_resource_outcomes_match_direct_canonical_construction() {
     }
 }
 
-// Trace: TC-079, FR-016-AC-4
+#[doc = "Trace: TC-079, FR-016-AC-4"]
 #[test]
 fn lowered_wm_nodes_reports_and_node_budget_equal_direct_construction() {
     for kind in KINDS {
@@ -1034,7 +1034,7 @@ fn lowered_wm_nodes_reports_and_node_budget_equal_direct_construction() {
     );
 }
 
-// Trace: TC-080, FR-016-AC-5
+#[doc = "Trace: TC-080, FR-016-AC-5"]
 #[test]
 fn every_wrong_wm_expansion_fails_the_direct_parity_controls() {
     let traces = all_traces(3);
@@ -1094,7 +1094,7 @@ const fn canonical_vocabulary(kind: NodeKind) -> &'static str {
     }
 }
 
-// Trace: TC-080, TC-096, FR-016-AC-6, FR-008-AC-4
+#[doc = "Trace: TC-080, TC-096, FR-016-AC-6, FR-008-AC-4"]
 #[test]
 fn evaluator_has_no_derived_future_branch() {
     for kind in KINDS {

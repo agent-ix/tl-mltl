@@ -10,7 +10,7 @@ use tl_mltl::{
 };
 use tl_syntax::{Formula, Node, NodeId, NodeKind, PropositionId, SemanticProfile};
 
-// Trace: FR-005
+#[doc = "Trace: FR-005"]
 #[test]
 fn contextual_errors_render_their_identities() {
     assert_eq!(
@@ -77,7 +77,7 @@ fn external(value: bool, time: u64) -> ExternalVerdict {
     }
 }
 
-// Trace: FR-005
+#[doc = "Trace: FR-005"]
 #[test]
 fn agreement_needs_both_the_truth_value_and_the_verdict_time() {
     let reference = reference(0);
@@ -89,7 +89,7 @@ fn agreement_needs_both_the_truth_value_and_the_verdict_time() {
     assert_eq!(status(false, 1), ComparisonStatus::Mismatch);
 }
 
-// Trace: FR-005
+#[doc = "Trace: FR-005"]
 #[test]
 fn either_identity_differing_alone_is_a_mismatch() {
     let reference = reference(0);

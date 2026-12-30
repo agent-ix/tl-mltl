@@ -58,7 +58,7 @@ fn mapping_request() -> Value {
     })
 }
 
-// Trace: TC-014, FR-005-AC-1, NFR-001-AC-1, NFR-002-AC-1, StR-002-VC-2
+#[doc = "Trace: TC-014, FR-005-AC-1, NFR-001-AC-1, NFR-002-AC-1, StR-002-VC-2"]
 #[test]
 fn cli_is_deterministic_and_rejects_unknown_command_schema() {
     let first = run(&analyze_request());
@@ -140,7 +140,7 @@ fn assert_refused(output: &std::process::Output, message: &str) {
 
 const USAGE: &str = "usage: tl-mltl REQUEST.json (or - for stdin)\n";
 
-// Trace: TC-014, FR-005-AC-1
+#[doc = "Trace: TC-014, FR-005-AC-1"]
 #[test]
 fn cli_usage_errors_exit_two_with_the_usage_line() {
     let none = run_args(&[]);
@@ -160,7 +160,7 @@ fn cli_usage_errors_exit_two_with_the_usage_line() {
     );
 }
 
-// Trace: TC-014, FR-005-AC-1
+#[doc = "Trace: TC-014, FR-005-AC-1"]
 #[test]
 fn cli_missing_file_is_refused_naming_the_path() {
     let missing = run_args(&["tests/fixtures/cli-contract/does-not-exist.json"]);
@@ -170,14 +170,14 @@ fn cli_missing_file_is_refused_naming_the_path() {
     );
 }
 
-// Trace: TC-014, FR-005-AC-1
+#[doc = "Trace: TC-014, FR-005-AC-1"]
 #[test]
 fn cli_directory_as_request_path_is_refused_naming_the_path() {
     let directory = run_args(&[CONTRACT]);
     assert_refused_prefix(&directory, &format!("read {CONTRACT}: "));
 }
 
-// Trace: TC-014, FR-005-AC-1
+#[doc = "Trace: TC-014, FR-005-AC-1"]
 #[cfg(unix)]
 #[test]
 fn cli_unreadable_stdin_is_refused_as_a_stdin_read_error() {
@@ -190,7 +190,7 @@ fn cli_unreadable_stdin_is_refused_as_a_stdin_read_error() {
     assert_refused_prefix(&output, "read stdin: ");
 }
 
-// Trace: TC-014, FR-005-AC-1
+#[doc = "Trace: TC-014, FR-005-AC-1"]
 #[test]
 fn cli_non_utf8_and_malformed_stdin_are_refused_at_parse() {
     // Invalid UTF-8 inside a JSON string.
@@ -212,7 +212,7 @@ fn cli_non_utf8_and_malformed_stdin_are_refused_at_parse() {
     );
 }
 
-// Trace: TC-014, FR-005-AC-1
+#[doc = "Trace: TC-014, FR-005-AC-1"]
 #[test]
 fn cli_evaluates_an_online_prefix_formula_over_an_open_prefix() {
     let output = run_args(&[&format!("{CONTRACT}/cli-online-prefix-evaluate.json")]);
@@ -226,7 +226,7 @@ fn cli_evaluates_an_online_prefix_formula_over_an_open_prefix() {
     assert_eq!(report["verdict"], "true");
 }
 
-// Trace: TC-014, FR-005-AC-1, NFR-002-AC-1
+#[doc = "Trace: TC-014, FR-005-AC-1, NFR-002-AC-1"]
 #[test]
 fn cli_refuses_profiles_the_v1_wire_does_not_admit() {
     // Origin-complete and infinite-trace formulas never reach evaluation: the
@@ -243,7 +243,7 @@ fn cli_refuses_profiles_the_v1_wire_does_not_admit() {
     );
 }
 
-// Trace: TC-014, FR-005-AC-1
+#[doc = "Trace: TC-014, FR-005-AC-1"]
 #[test]
 fn cli_refuses_an_invalid_formula_and_an_unmappable_profile() {
     let root = run_args(&[&format!("{CONTRACT}/cli-root-outside-table.json")]);
@@ -259,7 +259,7 @@ fn cli_refuses_an_invalid_formula_and_an_unmappable_profile() {
     );
 }
 
-// Trace: TC-014, FR-005-AC-1, NFR-002-AC-1
+#[doc = "Trace: TC-014, FR-005-AC-1, NFR-002-AC-1"]
 #[test]
 fn cli_refuses_each_declared_request_with_its_stable_message() {
     let manifest: Value =

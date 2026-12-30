@@ -89,7 +89,7 @@ proptest! {
         ..ProptestConfig::default()
     })]
 
-    // Trace: TC-032, FR-003-AC-2
+    #[doc = "Trace: TC-032, FR-003-AC-2"]
     #[test]
     fn closed_prefix_matches_closed_evaluation_over_bounded_generated_inputs(
         kind in 0_u8..4,

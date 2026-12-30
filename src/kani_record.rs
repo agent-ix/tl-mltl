@@ -306,7 +306,7 @@ mod tests {
         .unwrap()
     }
 
-    // Trace: TC-121, FR-023-AC-3
+    #[doc = "Trace: TC-121, FR-023-AC-3"]
     #[test]
     fn built_records_keep_each_outcome_and_reject_an_empty_bounds_text() {
         let logs: [(&str, Option<i32>, bool, ProofOutcome); 6] = [
@@ -424,7 +424,7 @@ mod tests {
         assert_eq!(parse_covers("no covers"), None);
     }
 
-    // Trace: TC-121, FR-023-AC-3
+    #[doc = "Trace: TC-121, FR-023-AC-3"]
     #[test]
     fn records_round_trip_and_refuse_inconsistency() {
         let good = proof(ProofOutcome::Verified, 3, 3);
@@ -466,7 +466,7 @@ mod tests {
         );
     }
 
-    // Trace: TC-121, FR-023-AC-3
+    #[doc = "Trace: TC-121, FR-023-AC-3"]
     #[test]
     fn a_built_record_carries_versions_bounds_and_a_reproducing_command() {
         let run = ProofRun {

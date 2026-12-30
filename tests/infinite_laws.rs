@@ -203,7 +203,7 @@ fn check_duality(lhs: &T, rhs: &T, prefix: &[Cell], tail: &[Cell]) -> Result<(),
     Ok(())
 }
 
-// Trace: TC-146, TC-149, FR-031-AC-1, FR-031-AC-3
+#[doc = "Trace: TC-146, TC-149, FR-031-AC-1, FR-031-AC-3"]
 #[test]
 fn unbounded_future_operators_are_dual() {
     run(
@@ -303,7 +303,7 @@ fn check_unrolling(
     Ok(())
 }
 
-// Trace: TC-150, TC-151, FR-032-AC-1
+#[doc = "Trace: TC-150, TC-151, FR-032-AC-1"]
 #[test]
 fn rewriting_a_lasso_never_changes_the_verdict() {
     run(
@@ -460,7 +460,7 @@ fn check_embedding(
     Ok(())
 }
 
-// Trace: TC-149, FR-031-AC-3
+#[doc = "Trace: TC-149, FR-031-AC-3"]
 #[test]
 fn a_bounded_formula_on_a_lasso_equals_the_finite_evaluator_on_an_unrolled_prefix() {
     run(
@@ -476,7 +476,7 @@ fn a_bounded_formula_on_a_lasso_equals_the_finite_evaluator_on_an_unrolled_prefi
 /// `U[a,b]` on `[a,i)` before the witness offset `i`. With a lower bound above
 /// zero the guard therefore never reads the offsets below it, and the two
 /// profiles agree on the same word.
-// Trace: TC-149, FR-001-AC-1, FR-031-AC-3
+#[doc = "Trace: TC-149, FR-001-AC-1, FR-031-AC-3"]
 #[test]
 fn until_guard_range_is_the_same_in_the_finite_and_infinite_profiles() {
     // p0 is false everywhere: the witness not-p0 holds at offset 1 and the
@@ -546,7 +546,7 @@ fn check_prefix_refutation(
     Ok(())
 }
 
-// Trace: TC-157, FR-033-AC-2
+#[doc = "Trace: TC-157, FR-033-AC-2"]
 #[test]
 fn a_prefix_refutation_holds_for_every_infinite_extension() {
     run(
@@ -613,7 +613,7 @@ fn check_no_liveness(
     Ok(())
 }
 
-// Trace: TC-089, TC-157, FR-029-AC-2, FR-033-AC-2
+#[doc = "Trace: TC-089, TC-157, FR-029-AC-2, FR-033-AC-2"]
 #[test]
 fn a_finite_prefix_never_proves_a_property_even_when_evaluation_stops_early() {
     let limits = [
@@ -710,7 +710,7 @@ fn check_monotone(
     Ok(())
 }
 
-// Trace: TC-143, FR-030-AC-2
+#[doc = "Trace: TC-143, FR-030-AC-2"]
 #[test]
 fn more_information_never_flips_a_conclusive_verdict() {
     run(
@@ -807,7 +807,7 @@ fn check_missing_vs_conflicting(
     Ok(())
 }
 
-// Trace: TC-143, FR-030-AC-2
+#[doc = "Trace: TC-143, FR-030-AC-2"]
 #[test]
 fn a_missing_value_and_a_conflicting_value_stay_distinct_outcomes() {
     run(
@@ -867,7 +867,7 @@ fn check_weakening(
     Ok(())
 }
 
-// Trace: TC-152, TC-153, FR-032-AC-2, FR-032-AC-3
+#[doc = "Trace: TC-152, TC-153, FR-032-AC-2, FR-032-AC-3"]
 #[test]
 fn dropping_a_fairness_premise_never_turns_a_refutation_into_satisfaction() {
     run(

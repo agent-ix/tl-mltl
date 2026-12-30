@@ -147,7 +147,7 @@ mod limit_register {
         .unwrap()
     }
 
-    // Trace: TC-175, NFR-001-AC-3
+    #[doc = "Trace: TC-175, NFR-001-AC-3"]
     #[test]
     fn recursion_ceiling_accepts_the_ceiling_and_refuses_one_past_in_every_evaluator() {
         // Debug frames at the ceiling exceed the default test-thread stack.

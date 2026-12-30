@@ -100,7 +100,7 @@ where
     assert!(serde_json::from_value::<T>(relabeled).is_err());
 }
 
-// Trace: TC-029, FR-007-AC-5, NFR-001-AC-1
+#[doc = "Trace: TC-029, FR-007-AC-5, NFR-001-AC-1"]
 #[test]
 fn legacy_records_round_trip_as_exact_v1_wires_and_refuse_v2_labels() {
     let nodes = overlay_nodes();
@@ -148,7 +148,7 @@ fn legacy_records_round_trip_as_exact_v1_wires_and_refuse_v2_labels() {
     assert_stable_v1_wire::<DifferentialReport>(differential, "tl-mltl.differential/v2");
 }
 
-// Trace: TC-028, TC-163, FR-007-AC-4, FR-038-AC-2, StR-003-VC-1, NFR-001-AC-1, NFR-002-AC-4
+#[doc = "Trace: TC-028, TC-163, FR-007-AC-4, FR-038-AC-2, StR-003-VC-1, NFR-001-AC-1, NFR-002-AC-4"]
 #[test]
 fn contextual_identities_change_for_independent_operation_inputs() {
     let nodes = overlay_nodes();
@@ -244,15 +244,14 @@ fn contextual_identities_change_for_independent_operation_inputs() {
         Some(&context),
     )
     .unwrap();
-    // The fixture is the exact v2 manifest wire. It differs from the pre-feature baseline only in
-    // `adapterVersion` (the crate version, now 0.4.1) and in `resultSha256`, whose preimage covers
-    // `adapterVersion`; every other field is byte-identical. Refresh both on a version bump.
+    // This fixture freezes the v2 manifest bytes. Regenerate it with the production mapper on a
+    // version bump and check that only `adapterVersion` and its dependent `resultSha256` change.
     assert_eq!(
         serde_json::to_vec(&mapping).unwrap(),
         include_bytes!("fixtures/tl-216/legacy-v2.json")
             .strip_suffix(b"\n")
             .unwrap(),
-        "legacy v2 manifest bytes changed from the pre-feature main baseline"
+        "legacy v2 manifest bytes changed from the canonical fixture"
     );
     let mapping_changed = map_to_c2po_with_context(
         formula,
@@ -272,7 +271,7 @@ fn contextual_identities_change_for_independent_operation_inputs() {
     assert_ne!(mapping.result_sha256, mapping_changed.result_sha256);
 }
 
-// Trace: TC-031, FR-007-AC-7, StR-003-VC-1, NFR-002-AC-4
+#[doc = "Trace: TC-031, FR-007-AC-7, StR-003-VC-1, NFR-002-AC-4"]
 #[test]
 fn overlay_response_context_flows_through_every_contextual_operation() {
     let nodes = overlay_nodes();
@@ -399,7 +398,7 @@ fn contextual_formula_identities(nodes: &[Node]) -> ContextualFormulaIdentities 
     }
 }
 
-// Trace: TC-034, FR-007-AC-8, StR-003-VC-1, NFR-001-AC-1, NFR-002-AC-4
+#[doc = "Trace: TC-034, FR-007-AC-8, StR-003-VC-1, NFR-001-AC-1, NFR-002-AC-4"]
 #[test]
 fn diagnostic_formula_spans_do_not_change_contextual_identities() {
     let variants = [
@@ -459,7 +458,7 @@ fn diagnostic_formula_spans_do_not_change_contextual_identities() {
     assert_ne!(original_bytes.result_sha256, changed_bytes.result_sha256);
 }
 
-// Trace: TC-035, FR-007-AC-9, NFR-002-AC-1
+#[doc = "Trace: TC-035, FR-007-AC-9, NFR-002-AC-1"]
 #[test]
 #[cfg_attr(miri, ignore = "builds a node table one past the 100,000-node ceiling")]
 fn oversized_borrowed_formula_is_a_contextual_identity_error() {

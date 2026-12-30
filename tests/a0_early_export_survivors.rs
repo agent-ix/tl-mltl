@@ -98,7 +98,7 @@ fn p() -> InfiniteNode {
     })
 }
 
-// Trace: TC-168
+#[doc = "Trace: TC-168"]
 #[test]
 fn the_render_work_limit_is_inclusive_and_binary_operators_render_both_sides() {
     let one = globally(vec![p()]);
@@ -118,7 +118,7 @@ fn the_render_work_limit_is_inclusive_and_binary_operators_render_both_sides() {
     assert_eq!(export_with(&both, 100).unwrap().expression, "(p && p)");
 }
 
-// Trace: TC-168
+#[doc = "Trace: TC-168"]
 #[test]
 fn a_since_is_admitted_only_as_the_point_interval_zero() {
     let since = |start, end| {
@@ -143,7 +143,7 @@ fn a_since_is_admitted_only_as_the_point_interval_zero() {
     assert_eq!(export_with(&since(0, 0), 100).unwrap().expression, "p");
 }
 
-// Trace: TC-169
+#[doc = "Trace: TC-169"]
 #[test]
 fn a_replay_is_refused_when_any_manifest_field_alone_differs() {
     let safety = globally(vec![p()]);
@@ -198,7 +198,7 @@ fn a_replay_is_refused_when_any_manifest_field_alone_differs() {
     assert_eq!(replay(&digest_only, &"f".repeat(64)), refused);
 }
 
-// Trace: TC-169
+#[doc = "Trace: TC-169"]
 #[test]
 fn export_errors_render_their_variant() {
     let message = SafetyExportError::TargetMismatch.to_string();

@@ -7,7 +7,7 @@ use tl_mltl::fuzz_record::{
 };
 use tl_mltl::kani_record::{classify_proof, parse_covers, ProofOutcome};
 
-// Trace: TC-111
+#[doc = "Trace: TC-111"]
 #[test]
 fn cover_counts_need_the_exact_line_shape() {
     assert_eq!(
@@ -29,7 +29,7 @@ fn cover_counts_need_the_exact_line_shape() {
     assert_eq!(parse_covers("no cover line"), None);
 }
 
-// Trace: TC-111
+#[doc = "Trace: TC-111"]
 #[test]
 fn proofs_are_classified_by_the_first_matching_class() {
     let ok = "VERIFICATION:- SUCCESSFUL\n** 2 of 2 cover properties satisfied";
@@ -80,7 +80,7 @@ fn s(elapsed_s: u64, features: u64) -> ProgressSample {
     }
 }
 
-// Trace: TC-110
+#[doc = "Trace: TC-110"]
 #[test]
 fn progress_samples_may_repeat_a_second_but_never_go_back() {
     assert!(decide_stop(&[s(10, 5), s(10, 5)], 900, 300).is_ok());
@@ -96,7 +96,7 @@ fn progress_samples_may_repeat_a_second_but_never_go_back() {
     let _ = StopDecision::Continue;
 }
 
-// Trace: TC-111
+#[doc = "Trace: TC-111"]
 #[test]
 fn a_conclusive_crash_needs_a_full_reproducer_digest() {
     let record = |conclusive: bool, sha: &str| {
@@ -124,7 +124,7 @@ use std::path::Path;
 use std::process::Command;
 use tl_mltl::r2u2_live::{check_tool, classify, generate_grid, run, CaseStatus, Op, Pin, Source};
 
-// Trace: TC-100
+#[doc = "Trace: TC-100"]
 #[test]
 fn the_origin_reach_of_a_case_adds_one_per_previous_and_the_bound_per_other_operator() {
     for case in generate_grid() {
@@ -143,7 +143,7 @@ fn the_origin_reach_of_a_case_adds_one_per_previous_and_the_bound_per_other_oper
     }
 }
 
-// Trace: TC-100
+#[doc = "Trace: TC-100"]
 #[test]
 fn a_difference_at_the_reach_is_not_a_profile_difference() {
     let case = generate_grid()
@@ -208,7 +208,7 @@ fn checkout(with_compiler: bool, with_binary: bool) -> (tempfile::TempDir, Pin) 
     (dir, pin)
 }
 
-// Trace: TC-100
+#[doc = "Trace: TC-100"]
 #[test]
 fn a_usable_checkout_reports_its_identities_and_each_defect_alone_is_refused() {
     let (dir, pin) = checkout(true, true);
@@ -250,7 +250,7 @@ fn pin_of(dir: &tempfile::TempDir) -> Pin {
     }
 }
 
-// Trace: TC-100
+#[doc = "Trace: TC-100"]
 #[test]
 fn refusal_counts_add_up_to_the_unsupported_cases() {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -277,7 +277,7 @@ fn copy_tree(from: &Path, to: &Path) {
     }
 }
 
-// Trace: TC-100
+#[doc = "Trace: TC-100"]
 #[test]
 fn future_traces_enumerate_every_two_proposition_word_in_order() {
     let traces = tl_mltl::r2u2_future::future_traces();
@@ -293,7 +293,7 @@ fn future_traces_enumerate_every_two_proposition_word_in_order() {
     assert_eq!(traces[12][1], [true, true]);
 }
 
-// Trace: TC-100
+#[doc = "Trace: TC-100"]
 #[test]
 fn a_run_with_no_tool_marks_admitted_cases_not_run_with_an_empty_target() {
     let out = tempfile::tempdir().unwrap();
@@ -312,7 +312,7 @@ fn a_run_with_no_tool_marks_admitted_cases_not_run_with_an_empty_target() {
     assert!(not_run.iter().all(|c| c.target.is_empty()));
 }
 
-// Trace: TC-100
+#[doc = "Trace: TC-100"]
 #[test]
 fn a_replay_refuses_when_either_input_digest_alone_differs() {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR"));

@@ -107,7 +107,7 @@ fn generated_references(manifest: &Value) -> Vec<String> {
         .collect()
 }
 
-// Trace: TC-108, FR-020-AC-5, FR-009-AC-4
+#[doc = "Trace: TC-108, FR-020-AC-5, FR-009-AC-4"]
 #[test]
 fn no_corpus_manifest_names_a_generated_input() {
     let manifests = manifests();
@@ -123,7 +123,7 @@ fn no_corpus_manifest_names_a_generated_input() {
     }
 }
 
-// Trace: TC-108, FR-020-AC-5, FR-009-AC-4
+#[doc = "Trace: TC-108, FR-020-AC-5, FR-009-AC-4"]
 #[test]
 fn no_generated_input_is_a_byte_copy_of_a_canonical_corpus_file() {
     let generated = generated_files();
@@ -150,7 +150,7 @@ fn no_generated_input_is_a_byte_copy_of_a_canonical_corpus_file() {
     }
 }
 
-// Trace: TC-108, FR-020-AC-5
+#[doc = "Trace: TC-108, FR-020-AC-5"]
 #[test]
 fn the_shared_manifest_total_counts_only_files_inside_the_canonical_root() {
     let root = PathBuf::from(tl_syntax::CORPUS_DIR);
@@ -173,7 +173,7 @@ fn the_shared_manifest_total_counts_only_files_inside_the_canonical_root() {
     }
 }
 
-// Trace: TC-108, FR-020-AC-5
+#[doc = "Trace: TC-108, FR-020-AC-5"]
 #[test]
 fn the_detector_flags_a_manifest_that_names_a_generated_input() {
     for name in [
@@ -244,7 +244,7 @@ fn candidate() -> Value {
     })
 }
 
-// Trace: TC-108, FR-020-AC-5, FR-009-AC-4
+#[doc = "Trace: TC-108, FR-020-AC-5, FR-009-AC-4"]
 #[test]
 fn promotion_requires_reproducer_oracle_verdict_and_provenance() {
     check_promotion(&candidate()).expect("a complete record is admitted");

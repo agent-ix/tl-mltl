@@ -25,7 +25,7 @@ fn seeds(target: &str) -> Vec<(String, Vec<u8>)> {
     out
 }
 
-// Trace: TC-090, FR-018-AC-1, FR-018-AC-2
+#[doc = "Trace: TC-090, FR-018-AC-1, FR-018-AC-2"]
 #[test]
 fn wire_cli_decode_seeds_reach_owner_readers_and_refusals() {
     let limits = OwnerLimits::owner_max();
@@ -51,7 +51,7 @@ fn wire_cli_decode_seeds_reach_owner_readers_and_refusals() {
     );
 }
 
-// Trace: TC-090, FR-018-AC-1, FR-018-AC-2
+#[doc = "Trace: TC-090, FR-018-AC-1, FR-018-AC-2"]
 #[test]
 fn history_intake_seed_reaches_the_history_owner_boundary() {
     let limits = OwnerLimits::owner_max();

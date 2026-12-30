@@ -39,7 +39,7 @@ fn semantic(limits: OwnerLimits, usage: OwnerUsage) -> Result<(), OwnerReadError
     produce(0_u8, usage, limits).map(|_| ())
 }
 
-// Trace: TC-175, NFR-001-AC-3
+#[doc = "Trace: TC-175, NFR-001-AC-3"]
 #[test]
 fn every_semantic_owner_limit_accepts_the_limit_and_refuses_one_past() {
     let max = OwnerLimits::owner_max();
@@ -198,7 +198,7 @@ fn nested(depth: usize) -> Value {
     (1..depth).fold(Value::Array(vec![]), |inner, _| Value::Array(vec![inner]))
 }
 
-// Trace: TC-175, NFR-001-AC-3
+#[doc = "Trace: TC-175, NFR-001-AC-3"]
 #[test]
 fn owner_depth_limit_accepts_the_limit_and_refuses_one_past() {
     let limit = OwnerLimits::owner_max().max_depth;
@@ -210,7 +210,7 @@ fn owner_depth_limit_accepts_the_limit_and_refuses_one_past() {
     );
 }
 
-// Trace: TC-175, NFR-001-AC-3
+#[doc = "Trace: TC-175, NFR-001-AC-3"]
 #[test]
 fn owner_string_limit_accepts_the_limit_and_refuses_one_past() {
     let limit = pick(OwnerLimits::owner_max().max_string_bytes, 4_096);
@@ -223,7 +223,7 @@ fn owner_string_limit_accepts_the_limit_and_refuses_one_past() {
     resource(produced(&string(limit + 1), limits), "stringBytes");
 }
 
-// Trace: TC-175, NFR-001-AC-3
+#[doc = "Trace: TC-175, NFR-001-AC-3"]
 #[test]
 fn owner_visited_field_limit_accepts_the_limit_and_refuses_one_past() {
     let limit = pick(OwnerLimits::owner_max().max_visited_fields, 4_096);
@@ -253,7 +253,7 @@ fn numbers_of_exact_length(len: usize) -> Vec<u64> {
     numbers
 }
 
-// Trace: TC-175, NFR-001-AC-3
+#[doc = "Trace: TC-175, NFR-001-AC-3"]
 #[test]
 fn owner_output_byte_limit_accepts_the_limit_and_refuses_one_past() {
     let limit = pick(OwnerLimits::owner_max().max_output_bytes, 4_096);
@@ -268,7 +268,7 @@ fn owner_output_byte_limit_accepts_the_limit_and_refuses_one_past() {
     resource(produced(&past, limits), "outputBytes");
 }
 
-// Trace: TC-175, NFR-001-AC-3
+#[doc = "Trace: TC-175, NFR-001-AC-3"]
 #[test]
 fn owner_input_byte_limit_accepts_the_limit_and_refuses_one_past() {
     let limit = pick(OwnerLimits::owner_max().max_input_bytes, 4_096);
@@ -320,7 +320,7 @@ fn future_eval(
     evaluate_closed_at_with_stats(closed(nodes), "f", &trace, "t", 0, limits)
 }
 
-// Trace: TC-175, NFR-001-AC-3
+#[doc = "Trace: TC-175, NFR-001-AC-3"]
 #[test]
 fn future_work_limit_accepts_the_limit_and_refuses_one_past() {
     let nodes = chain(3, |operand| NodeKind::Not { operand });
@@ -342,7 +342,7 @@ fn future_work_limit_accepts_the_limit_and_refuses_one_past() {
     );
 }
 
-// Trace: TC-175, NFR-001-AC-3
+#[doc = "Trace: TC-175, NFR-001-AC-3"]
 #[test]
 fn future_span_limit_accepts_the_limit_and_refuses_one_past() {
     let nodes = chain(1, |operand| NodeKind::Globally {
@@ -367,7 +367,7 @@ fn future_span_limit_accepts_the_limit_and_refuses_one_past() {
     );
 }
 
-// Trace: TC-175, NFR-001-AC-3
+#[doc = "Trace: TC-175, NFR-001-AC-3"]
 #[test]
 fn future_recursion_limit_accepts_the_limit_and_refuses_one_past() {
     // Four nested negations over a proposition reach depth 4.
@@ -437,7 +437,7 @@ fn past_eval(
     )
 }
 
-// Trace: TC-175, NFR-001-AC-3
+#[doc = "Trace: TC-175, NFR-001-AC-3"]
 #[test]
 fn past_step_limit_accepts_the_limit_and_refuses_one_past() {
     let nodes = past_nodes(1, |operand| NodeKind::Once {
@@ -463,7 +463,7 @@ fn past_step_limit_accepts_the_limit_and_refuses_one_past() {
     );
 }
 
-// Trace: TC-175, NFR-001-AC-3
+#[doc = "Trace: TC-175, NFR-001-AC-3"]
 #[test]
 fn past_span_limit_accepts_the_limit_and_refuses_one_past() {
     let nodes = past_nodes(1, |operand| NodeKind::Once {
@@ -489,7 +489,7 @@ fn past_span_limit_accepts_the_limit_and_refuses_one_past() {
     );
 }
 
-// Trace: TC-175, NFR-001-AC-3
+#[doc = "Trace: TC-175, NFR-001-AC-3"]
 #[test]
 fn past_recursion_limit_accepts_the_limit_and_refuses_one_past() {
     let nodes = past_nodes(4, |operand| NodeKind::Not { operand });
@@ -509,7 +509,7 @@ fn past_recursion_limit_accepts_the_limit_and_refuses_one_past() {
     );
 }
 
-// Trace: TC-175, NFR-001-AC-3
+#[doc = "Trace: TC-175, NFR-001-AC-3"]
 #[test]
 fn past_input_position_limit_accepts_the_limit_and_refuses_one_past() {
     let nodes = past_nodes(1, |operand| NodeKind::Not { operand });
@@ -536,7 +536,7 @@ fn past_input_position_limit_accepts_the_limit_and_refuses_one_past() {
 // Mapping render work limit.
 // ---------------------------------------------------------------------------
 
-// Trace: TC-175, NFR-001-AC-3
+#[doc = "Trace: TC-175, NFR-001-AC-3"]
 #[test]
 fn mapping_work_limit_accepts_the_limit_and_refuses_one_past() {
     let nodes = chain(2, |operand| NodeKind::Not { operand });

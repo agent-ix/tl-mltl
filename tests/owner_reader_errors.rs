@@ -15,7 +15,7 @@ impl From<OwnerReadError> for CallerError {
     }
 }
 
-/// Trace: FR-018-AC-2
+#[doc = "Trace: FR-018-AC-2"]
 #[test]
 fn semantic_refusal_propagates_before_expected_value_comparison() {
     let result = read_expected(b"1", &2_u8, OwnerLimits::owner_max(), |_, _| {
@@ -24,7 +24,7 @@ fn semantic_refusal_propagates_before_expected_value_comparison() {
     assert_eq!(result, Err(CallerError::ContractMismatch));
 }
 
-/// Trace: FR-018-AC-2, NFR-001-AC-3
+#[doc = "Trace: FR-018-AC-2, NFR-001-AC-3"]
 #[test]
 fn boundary_refusal_converts_before_the_validator_runs() {
     let limits = OwnerLimits {
@@ -41,7 +41,7 @@ fn boundary_refusal_converts_before_the_validator_runs() {
     assert_eq!(error.field(), "inputBytes");
 }
 
-/// Trace: FR-018-AC-2
+#[doc = "Trace: FR-018-AC-2"]
 #[test]
 fn canonical_and_expected_refusals_convert_to_the_caller_error() {
     for (bytes, expected, code) in [
@@ -58,7 +58,7 @@ fn canonical_and_expected_refusals_convert_to_the_caller_error() {
     }
 }
 
-/// Trace: FR-018-AC-1
+#[doc = "Trace: FR-018-AC-1"]
 #[test]
 fn canonical_value_and_usage_survive_the_caller_error_type() {
     let (value, usage) = read_expected(b"1", &1_u8, OwnerLimits::owner_max(), |_, _| {

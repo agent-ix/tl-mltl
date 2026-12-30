@@ -1,6 +1,8 @@
 //! FR-044-AC-10: reproducible phase measurements for prepared word execution.
 
 use std::{
+    env, fs,
+    process::{Command, Stdio},
     sync::{
         atomic::{AtomicU64, Ordering},
         Arc,
@@ -8,6 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use serde_json::{json, Value};
 use tl_mltl::{
     AdvanceInput, AtomCell, AtomCellIdentity, DiscreteEvaluationLimits, DistanceMode,
     ExecutionBindingIdentity, ExecutionHost, ExecutionLimits, ExecutionRegistryIdentity,
@@ -271,7 +274,7 @@ fn measure(
 }
 
 /// Run with `cargo test --release --test discrete_performance -- --ignored --nocapture`.
-// Trace: FR-044-AC-10
+#[doc = "Trace: FR-044-AC-10"]
 #[test]
 #[ignore = "manual performance evidence; run in release mode"]
 fn prepared_execution_phase_scaling() {
@@ -283,7 +286,9 @@ fn prepared_execution_phase_scaling() {
         ("ambiguous-4", 64, 8, 1, 4, 1),
         ("anchors-32", 64, 8, 1, 0, 32),
     ];
-    eprintln!("case,word,dag,repeated,ambiguous,anchors,cold_us,observe_us,warm_median_us,work,polls,atom_reads,peak_bytes,completed,completion_evaluations");
+    eprintln!(
+        "case,word,dag,repeated,ambiguous,anchors,cold_us,observe_us,warm_median_us,work,polls,atom_reads,peak_bytes,completed,completion_evaluations"
+    );
     for (name, word, dag, repeated, ambiguous, anchors) in cases {
         let measured = measure(word, dag, repeated, ambiguous, anchors);
         eprintln!(
@@ -297,6 +302,143 @@ fn prepared_execution_phase_scaling() {
             measured.peak_storage,
             measured.completed_anchors,
             measured.completion_evaluations,
+        );
+    }
+}
+
+const MATCHED_FSL: &str = r#"
+language "ix:native" edition "1-draft";
+profile v = "filament.value.complete/v1";
+profile events = "filament.temporal.event-position.false-extension/v1";
+record Counter { level: Int[0, 1]; }
+temporal C using events over (c: Counter) clock "events" on origin {
+    eventually[0,2] holds(c.level = 1)
+}
+"#;
+
+fn timed_json_request(mut command: Command, code: i32) -> (Duration, Value) {
+    command.stdin(Stdio::null());
+    let start = Instant::now();
+    let output = command.output().expect("run the selected product binary");
+    let elapsed = start.elapsed();
+    assert_eq!(
+        output.status.code(),
+        Some(code),
+        "{command:?}: {}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    let record = serde_json::from_slice(&output.stdout).expect("product writes its result JSON");
+    (elapsed, record)
+}
+
+/// Without an FSL executable this runs the two TL boundary controls only.
+/// Set `TL_MLTL_FSL_BENCH_BIN` to its absolute path and run this test in release
+/// mode to measure both product requests. Values and ordinals are identical;
+/// each measurement includes process startup, request decoding and output.
+#[doc = "Trace: TC-197, FR-044-AC-10"]
+#[test]
+fn matched_temporal_requests_compare_results_before_elapsed() {
+    let fsl = env::var_os("TL_MLTL_FSL_BENCH_BIN");
+    let directory = tempfile::tempdir().unwrap();
+    let tl_request = directory.path().join("tl.json");
+    let fsl_request = directory.path().join("fsl.json");
+    fs::write(directory.path().join("unit.native"), MATCHED_FSL).unwrap();
+    for (levels, expected) in [([0, 0, 1, 0, 0], "true"), ([0, 0, 0, 1, 0], "false")] {
+        let instants: Vec<Vec<u32>> = levels
+            .iter()
+            .map(|&level| if level == 1 { vec![0] } else { vec![] })
+            .collect();
+        let tl_input = json!({
+            "schemaVersion": "tl-mltl.command/v1",
+            "operation": "evaluate",
+            "formulaId": "matched-future",
+            "formula": {
+                "schema_version": "tl-syntax.formula/v1",
+                "semantic_profile": "mltl.closed-trace/v1",
+                "root": 1,
+                "nodes": [
+                    {"kind": "proposition", "proposition": 0},
+                    {"kind": "future", "interval": {"start": 0, "end": 2}, "operand": 0}
+                ]
+            },
+            "trace": {
+                "schemaVersion": "tl-mltl.trace/v1",
+                "traceId": "matched-future-trace",
+                "closed": true,
+                "instants": instants
+            }
+        });
+        fs::write(&tl_request, tl_input.to_string()).unwrap();
+        let run_tl = || {
+            let mut command = Command::new(env!("CARGO_BIN_EXE_tl-mltl"));
+            command.arg(&tl_request);
+            let (elapsed, report) = timed_json_request(command, 0);
+            assert_eq!(report["verdict"], expected, "TL request for {levels:?}");
+            elapsed
+        };
+        run_tl();
+        let Some(fsl) = &fsl else {
+            continue;
+        };
+        let finite: Vec<Value> = levels
+            .iter()
+            .map(|level| json!({"sample": {"level": {"integer": level.to_string()}}}))
+            .collect();
+        let fsl_input = json!({
+            "format": "native-run/1",
+            "request": {
+                "models": [],
+                "program": {"source": {
+                    "file": "unit.native", "authority": "agent-ix",
+                    "identity": "test:tl-matched-elapsed", "document": "Mltl",
+                    "formal_revision": 1
+                }},
+                "clocks": {"events": {"kind": "event_position", "sequence_authority": "events"}},
+                "clause": {
+                    "selection": {"temporal": {"name": "C", "trace": {"finite": finite}}},
+                    "observations": {}
+                }
+            }
+        });
+        fs::write(&fsl_request, fsl_input.to_string()).unwrap();
+        let run_fsl = || {
+            let mut command = Command::new(fsl);
+            command.args(["run", "--format", "json"]).arg(&fsl_request);
+            let (elapsed, report) =
+                timed_json_request(command, if expected == "true" { 0 } else { 10 });
+            let items = report["items"]
+                .as_array()
+                .expect("FSL reports one selected item");
+            assert_eq!(items.len(), 1);
+            assert_eq!(items[0]["axes"]["settlement"], "closed-scope");
+            assert_eq!(
+                items[0]["axes"]["truth"], expected,
+                "FSL request for {levels:?}"
+            );
+            elapsed
+        };
+        run_fsl();
+        let mut tl_samples = Vec::with_capacity(9);
+        let mut fsl_samples = Vec::with_capacity(9);
+        for sample in 0..9 {
+            let (tl, fsl) = if sample % 2 == 0 {
+                (run_tl(), run_fsl())
+            } else {
+                let fsl = run_fsl();
+                (run_tl(), fsl)
+            };
+            tl_samples.push(tl);
+            fsl_samples.push(fsl);
+        }
+        tl_samples.sort_unstable();
+        fsl_samples.sort_unstable();
+        let tl_median = tl_samples[4];
+        let fsl_median = fsl_samples[4];
+        eprintln!("TC-197 verdict={expected} samples=9 TL={tl_median:?} FSL={fsl_median:?}");
+        assert!(
+            tl_median <= fsl_median,
+            "TC-197 for {levels:?}: TL={tl_median:?}, FSL={fsl_median:?}"
         );
     }
 }

@@ -136,7 +136,7 @@ fn verdict(output: &Output) -> String {
     report["verdict"].as_str().unwrap().to_owned()
 }
 
-// Trace: TC-014, FR-005-AC-1, FR-016-AC-4
+#[doc = "Trace: TC-014, FR-005-AC-1, FR-016-AC-4"]
 #[test]
 fn derived_future_operators_evaluate_through_the_cli_under_both_profiles() {
     // (operator, profile, nodes, closed, instants, expected verdict)
@@ -202,7 +202,7 @@ fn derived_future_operators_evaluate_through_the_cli_under_both_profiles() {
     }
 }
 
-// Trace: TC-014, FR-005-AC-1, FR-016-AC-4
+#[doc = "Trace: TC-014, FR-005-AC-1, FR-016-AC-4"]
 #[test]
 fn derived_future_operators_are_refused_where_the_profile_requires_it() {
     for (operator, nodes) in [("W", weak_until()), ("M", strong_release())] {
@@ -243,7 +243,7 @@ fn derived_future_operators_are_refused_where_the_profile_requires_it() {
     }
 }
 
-// Trace: TC-014, FR-005-AC-1, FR-016-AC-4
+#[doc = "Trace: TC-014, FR-005-AC-1, FR-016-AC-4"]
 #[test]
 fn derived_future_operators_round_trip_through_the_command_wire() {
     for nodes in [weak_until(), strong_release()] {
@@ -366,7 +366,7 @@ fn typed_nodes(operator: &str) -> Vec<Node> {
     }
 }
 
-// Trace: TC-014, FR-005-AC-1
+#[doc = "Trace: TC-014, FR-005-AC-1"]
 #[test]
 fn origin_complete_operators_are_refused_by_cli_and_command_wire_but_typed_evaluable() {
     // (operator, anchor, expected verdict over HISTORY)
@@ -414,7 +414,7 @@ fn origin_complete_operators_are_refused_by_cli_and_command_wire_but_typed_evalu
     }
 }
 
-// Trace: TC-014, FR-005-AC-1
+#[doc = "Trace: TC-014, FR-005-AC-1"]
 #[test]
 fn origin_complete_history_round_trips_through_its_own_wire() {
     let original = history();

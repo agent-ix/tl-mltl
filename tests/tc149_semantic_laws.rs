@@ -332,7 +332,7 @@ fn words() -> Vec<CompleteWord> {
     words
 }
 
-// Trace: TC-149, FR-031-AC-3
+#[doc = "Trace: TC-149, FR-031-AC-3"]
 #[test]
 fn generated_duals_lowering_and_fsl_unbounded_denotations_hold() {
     let words = words();

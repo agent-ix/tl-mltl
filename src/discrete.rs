@@ -841,6 +841,8 @@ pub enum ExecutionError<P> {
     Host(HostStop<P>),
     /// The lasso closure does not point to an earlier retained position.
     InvalidLoopClosure,
+    /// The host already closed this finite stream.
+    StreamFinished,
 }
 
 /// Metadata for one position retained in a binding's carry window.
@@ -946,12 +948,14 @@ pub struct ExecutionState<'plan, 'graph> {
     start: usize,
     len: usize,
     slot_count: usize,
-    _storage: StorageReservation,
+    _storage: Option<StorageReservation>,
     last_cursor: Option<u64>,
     last_position: Option<u64>,
     #[cfg(feature = "infinite-trace")]
     loop_closed: bool,
     usage: ExecutionUsage,
+    transition: TransitionIdentity,
+    closure: Option<ExecutionClosure>,
 }
 
 impl<'plan, 'graph> ExecutionState<'plan, 'graph> {
@@ -962,6 +966,17 @@ impl<'plan, 'graph> ExecutionState<'plan, 'graph> {
         stream: ExecutionStream,
         limits: ExecutionLimits,
         host: &mut H,
+    ) -> Result<Self, ExecutionError<H::Payload>> {
+        Self::new_bounded(property, binding, stream, limits, host, true)
+    }
+
+    fn new_bounded<H: ExecutionHost>(
+        property: PreparedProperty<'plan, 'graph>,
+        binding: ExecutionBindingIdentity,
+        stream: ExecutionStream,
+        limits: ExecutionLimits,
+        host: &mut H,
+        inherited_funding: bool,
     ) -> Result<Self, ExecutionError<H::Payload>> {
         let graph_extent = property.plan.graph.extent();
         if stream.extent != graph_extent {
@@ -1020,29 +1035,34 @@ impl<'plan, 'graph> ExecutionState<'plan, 'graph> {
             });
         }
         host.poll_cancel().map_err(ExecutionError::Host)?;
-        let state_work = u64::try_from(capacity)
-            .ok()
-            .and_then(|positions| {
-                u64::try_from(cell_capacity)
-                    .ok()
-                    .and_then(|cells| positions.checked_add(cells))
-            })
-            .and_then(|work| {
-                u64::try_from(slot_count)
-                    .ok()
-                    .and_then(|slots| work.checked_add(slots))
-            })
-            .ok_or(ExecutionError::CountOverflow)?;
-        host.charge_work(state_work).map_err(ExecutionError::Host)?;
-        let storage = host
-            .reserve_storage(storage_bytes_u64)
-            .map_err(ExecutionError::Host)?;
-        if storage.bytes() < storage_bytes_u64 {
-            return Err(ExecutionError::StorageReservationTooSmall {
-                requested: storage_bytes_u64,
-                granted: storage.bytes(),
-            });
-        }
+        let storage = if inherited_funding {
+            let state_work = u64::try_from(capacity)
+                .ok()
+                .and_then(|positions| {
+                    u64::try_from(cell_capacity)
+                        .ok()
+                        .and_then(|cells| positions.checked_add(cells))
+                })
+                .and_then(|work| {
+                    u64::try_from(slot_count)
+                        .ok()
+                        .and_then(|slots| work.checked_add(slots))
+                })
+                .ok_or(ExecutionError::CountOverflow)?;
+            host.charge_work(state_work).map_err(ExecutionError::Host)?;
+            let storage = host
+                .reserve_storage(storage_bytes_u64)
+                .map_err(ExecutionError::Host)?;
+            if storage.bytes() < storage_bytes_u64 {
+                return Err(ExecutionError::StorageReservationTooSmall {
+                    requested: storage_bytes_u64,
+                    granted: storage.bytes(),
+                });
+            }
+            Some(storage)
+        } else {
+            None
+        };
         let mut positions = Vec::new();
         if positions.try_reserve_exact(capacity).is_err() {
             return Err(ExecutionError::AllocationFailure {
@@ -1087,6 +1107,8 @@ impl<'plan, 'graph> ExecutionState<'plan, 'graph> {
                 peak_support: property.plan.summary.atom_read_count,
                 ..ExecutionUsage::default()
             },
+            transition: TransitionIdentity::new().ok_or(ExecutionError::CountOverflow)?,
+            closure: None,
         })
     }
 
@@ -1127,6 +1149,7 @@ impl<'plan, 'graph> ExecutionState<'plan, 'graph> {
             .visited_states
             .checked_add(delta.visited_states)
             .ok_or(UsageError::CountOverflow)?;
+        let next_transition = self.transition.next().ok_or(UsageError::CountOverflow)?;
         self.usage.captures = captures;
         self.usage.evaluation_steps = evaluation_steps;
         self.usage.visited_states = visited_states;
@@ -1134,6 +1157,7 @@ impl<'plan, 'graph> ExecutionState<'plan, 'graph> {
         self.usage.peak_request_bytes = self.usage.peak_request_bytes.max(delta.request_bytes);
         self.usage.peak_result_bytes = self.usage.peak_result_bytes.max(delta.result_bytes);
         self.usage.peak_member_bytes = self.usage.peak_member_bytes.max(delta.member_bytes);
+        self.transition.commit(next_transition);
         Ok(())
     }
 
@@ -1201,18 +1225,52 @@ impl<'plan, 'graph> ExecutionState<'plan, 'graph> {
         input: AdvanceInput,
         host: &mut H,
     ) -> Result<AdvanceResult, ExecutionError<H::Payload>> {
+        self.advance_inner(property, input, false, |_| Ok(()), host)
+            .map(|(result, _)| result)
+    }
+
+    /// Advances one position and returns the undo for the committed visit.
+    ///
+    /// An open boundary has no committed visit and returns no handle.
+    ///
+    /// Implements: FR-043-AC-11
+    pub fn advance_reversible<H: ExecutionHost>(
+        &mut self,
+        property: PreparedProperty<'plan, 'graph>,
+        input: AdvanceInput,
+        host: &mut H,
+    ) -> Result<(AdvanceResult, Option<ExecutionUndo>), ExecutionError<H::Payload>> {
+        self.advance_inner(property, input, true, |_| Ok(()), host)
+    }
+
+    // Check structural undo bounds and prepare displaced data before atom reads.
+    fn advance_inner<H, E>(
+        &mut self,
+        property: PreparedProperty<'plan, 'graph>,
+        input: AdvanceInput,
+        reversible: bool,
+        check_undo: impl FnOnce(usize) -> Result<(), E>,
+        host: &mut H,
+    ) -> Result<(AdvanceResult, Option<ExecutionUndo>), E>
+    where
+        H: ExecutionHost,
+        E: From<ExecutionError<H::Payload>>,
+    {
         if property.key != self.property.key || !std::ptr::eq(property.plan, self.property.plan) {
-            return Err(ExecutionError::PropertyMismatch);
+            return Err(ExecutionError::PropertyMismatch.into());
+        }
+        if self.closure.is_some() {
+            return Err(ExecutionError::StreamFinished.into());
         }
         if self
             .last_cursor
             .is_some_and(|previous| input.cursor <= previous)
         {
-            return Err(ExecutionError::PositionOrder);
+            return Err(ExecutionError::PositionOrder.into());
         }
         #[cfg(feature = "infinite-trace")]
         if self.loop_closed {
-            return Err(ExecutionError::InvalidLoopClosure);
+            return Err(ExecutionError::InvalidLoopClosure.into());
         }
         #[cfg(feature = "infinite-trace")]
         let closes_loop = input.closes_loop;
@@ -1224,23 +1282,23 @@ impl<'plan, 'graph> ExecutionState<'plan, 'graph> {
                 || input.loop_start != Some(input.position)))
             || (!closes_loop && input.loop_start.is_some())
         {
-            return Err(ExecutionError::InvalidLoopClosure);
+            return Err(ExecutionError::InvalidLoopClosure.into());
         }
         if !closes_loop
             && self
                 .last_position
                 .is_some_and(|previous| input.position <= previous)
         {
-            return Err(ExecutionError::PositionOrder);
+            return Err(ExecutionError::PositionOrder.into());
         }
         let extent = property.plan.graph.extent();
         if let DiscreteExtent::Open { origin } = extent {
             if input.position < origin || input.position < self.stream.origin {
-                return Err(ExecutionError::PositionOrder);
+                return Err(ExecutionError::PositionOrder.into());
             }
         }
         if input.position < self.stream.origin {
-            return Err(ExecutionError::PositionOrder);
+            return Err(ExecutionError::PositionOrder.into());
         }
         if matches!(extent, DiscreteExtent::Open { .. })
             && self
@@ -1248,34 +1306,22 @@ impl<'plan, 'graph> ExecutionState<'plan, 'graph> {
                 .cutoff
                 .is_some_and(|cutoff| input.position > cutoff)
         {
-            return Ok(AdvanceResult::OpenBoundary);
+            return Ok((AdvanceResult::OpenBoundary, None));
         }
         if !closes_loop
             && self.last_position.is_none()
             && input.position == self.stream.origin
             && input.active != self.stream.active
         {
-            return Err(ExecutionError::ActivationMismatch);
+            return Err(ExecutionError::ActivationMismatch.into());
         }
         host.poll_cancel().map_err(ExecutionError::Host)?;
         let synthetic_false = !closes_loop
             && matches!(extent, DiscreteExtent::Closed { last } if input.position > self.stream.cutoff.map_or(last, |cutoff| cutoff.min(last)));
-        let charge = if synthetic_false {
-            1
+        let index = if self.len < self.positions.len() {
+            (self.start + self.len) % self.positions.len()
         } else {
-            u64::try_from(self.slot_count)
-                .ok()
-                .and_then(|slots| slots.checked_add(1))
-                .and_then(|work| {
-                    if closes_loop {
-                        u64::try_from(self.len)
-                            .ok()
-                            .and_then(|scan| work.checked_add(scan))
-                    } else {
-                        Some(work)
-                    }
-                })
-                .ok_or(ExecutionError::CountOverflow)?
+            self.start
         };
         let positions = self
             .usage
@@ -1306,7 +1352,30 @@ impl<'plan, 'graph> ExecutionState<'plan, 'graph> {
             .usage
             .peak_history
             .max(u64::try_from(next_len).map_err(|_| ExecutionError::CountOverflow)?);
-        host.charge_work(charge).map_err(ExecutionError::Host)?;
+        let next_transition = self
+            .transition
+            .next()
+            .ok_or(ExecutionError::CountOverflow)?;
+        if !reversible {
+            let charge = if synthetic_false {
+                1
+            } else {
+                u64::try_from(self.slot_count)
+                    .ok()
+                    .and_then(|slots| slots.checked_add(1))
+                    .and_then(|work| {
+                        if closes_loop {
+                            u64::try_from(self.len)
+                                .ok()
+                                .and_then(|scan| work.checked_add(scan))
+                        } else {
+                            Some(work)
+                        }
+                    })
+                    .ok_or(ExecutionError::CountOverflow)?
+            };
+            host.charge_work(charge).map_err(ExecutionError::Host)?;
+        }
         #[cfg(feature = "infinite-trace")]
         let loop_source_index = if closes_loop {
             let source = (0..self.len)
@@ -1318,7 +1387,7 @@ impl<'plan, 'graph> ExecutionState<'plan, 'graph> {
             if self.positions[source]
                 .is_none_or(|row| row.synthetic_false || row.active != input.active)
             {
-                return Err(ExecutionError::InvalidLoopClosure);
+                return Err(ExecutionError::InvalidLoopClosure.into());
             }
             Some(source)
         } else {
@@ -1332,8 +1401,19 @@ impl<'plan, 'graph> ExecutionState<'plan, 'graph> {
                 .position_available(input.position)
                 .map_err(ExecutionError::Host)?
         {
-            return Ok(AdvanceResult::OpenBoundary);
+            return Ok((AdvanceResult::OpenBoundary, None));
         }
+        let undo = if reversible {
+            let displaced_cells = if self.positions[index].is_some() {
+                self.slot_count
+            } else {
+                0
+            };
+            check_undo(displaced_cells)?;
+            Some(self.append_undo::<H::Payload>(index, next_transition)?)
+        } else {
+            None
+        };
         if closes_loop {
             let source = loop_source_index.ok_or(ExecutionError::InvalidLoopClosure)?;
             let start = source
@@ -1365,20 +1445,16 @@ impl<'plan, 'graph> ExecutionState<'plan, 'graph> {
                     .read_atom(input.position, slot_identity)
                     .map_err(ExecutionError::Host)?;
                 if offset != self.scratch.len() {
-                    return Err(ExecutionError::CountOverflow);
+                    return Err(ExecutionError::CountOverflow.into());
                 }
                 self.scratch.push(cell);
             }
         }
-        let index = if self.len < self.positions.len() {
-            let index = (self.start + self.len) % self.positions.len();
+        if self.len < self.positions.len() {
             self.len += 1;
-            index
         } else {
-            let index = self.start;
             self.start = (self.start + 1) % self.positions.len();
-            index
-        };
+        }
         self.positions[index] = Some(CarriedPosition {
             cursor: input.cursor,
             position: input.position,
@@ -1413,11 +1489,13 @@ impl<'plan, 'graph> ExecutionState<'plan, 'graph> {
         self.usage.visited_states = visited_states;
         self.usage.valuations = valuations;
         self.usage.peak_history = peak_history;
-        Ok(if synthetic_false {
+        self.transition.commit(next_transition);
+        let result = if synthetic_false {
             AdvanceResult::SyntheticFalse
         } else {
             AdvanceResult::Observed
-        })
+        };
+        Ok((result, undo))
     }
 }
 
@@ -1442,11 +1520,28 @@ pub struct AdvanceInput {
     pub loop_start: Option<u64>,
 }
 
+#[path = "discrete/carry.rs"]
+mod carry;
+pub use carry::{
+    ExecutionCarryHeader, ExecutionCarryInput, ExecutionRestoreError, ExecutionRestoreHost,
+    EXECUTION_CARRY_V1,
+};
+#[path = "discrete/transaction.rs"]
+mod transaction;
+use transaction::TransitionIdentity;
+pub use transaction::{
+    ExecutionCloseError, ExecutionClosure, ExecutionEnd, ExecutionRollbackError, ExecutionUndo,
+};
+
 #[path = "discrete/evaluate.rs"]
 mod evaluate;
 pub use evaluate::{
     evaluate_all, evaluate_all_with_fairness, evaluate_at, evaluate_at_with_fairness,
     DiscreteEvaluation, DiscreteEvaluationBatch, DiscreteEvaluationError, DiscreteEvaluationLimits,
     DiscreteEvaluationPossibilities, DiscreteEvaluationReason, DiscreteEvaluationStop,
-    DiscreteEvaluationStopLimit, DistanceMode,
+    DiscreteEvaluationStopLimit, DistanceMode, ResidualCheckpointHeader, ResidualCheckpointInput,
+    ResidualCloseOutcome, ResidualDetail, ResidualError, ResidualExecution, ResidualInstruction,
+    ResidualLimits, ResidualProgram, ResidualRestoreError, ResidualRestoreHost,
+    ResidualRestoreRequest, ResidualSettlement, ResidualUndo, RESIDUAL_CHECKPOINT_V2,
+    RESIDUAL_PROGRAM_V1,
 };

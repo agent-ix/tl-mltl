@@ -35,7 +35,7 @@ fn source() -> MappingSourceIdentity {
     }
 }
 
-// Trace: TC-011, TC-163, FR-004-AC-1, FR-038-AC-2, StR-002-VC-2
+#[doc = "Trace: TC-011, TC-163, FR-004-AC-1, FR-038-AC-2, StR-002-VC-2"]
 #[test]
 fn supported_mapping_is_stable_and_identity_preserving() {
     let nodes = future_nodes();
@@ -52,14 +52,14 @@ fn supported_mapping_is_stable_and_identity_preserving() {
         .unwrap()
     };
     let first = run();
-    // The fixture is the exact v1 manifest wire; it differs from the pre-feature baseline only in
-    // `adapterVersion` (the crate version, now 0.4.1). Refresh it on a version bump.
+    // This fixture freezes the v1 manifest bytes. Regenerate it with the production mapper on
+    // a version bump and check that only `adapterVersion` changes.
     assert_eq!(
         serde_json::to_vec(&first).unwrap(),
         include_bytes!("fixtures/tl-216/legacy-v1.json")
             .strip_suffix(b"\n")
             .unwrap(),
-        "legacy v1 manifest bytes changed from the pre-feature main baseline"
+        "legacy v1 manifest bytes changed from the canonical fixture"
     );
     assert_eq!(first, run());
     assert_eq!(first.expression, "F[0,2](p7)");
@@ -67,7 +67,7 @@ fn supported_mapping_is_stable_and_identity_preserving() {
     assert_eq!(first.formula_id, "future-seven");
 }
 
-// Trace: TC-012, FR-004-AC-2, NFR-002-AC-1
+#[doc = "Trace: TC-012, FR-004-AC-2, NFR-002-AC-1"]
 #[test]
 fn unsupported_mapping_emits_no_manifest() {
     let fixture_nodes = future_nodes();
@@ -95,7 +95,7 @@ fn unsupported_mapping_emits_no_manifest() {
     ));
 }
 
-// Trace: TC-013, FR-004-AC-3, NFR-001-AC-1
+#[doc = "Trace: TC-013, FR-004-AC-3, NFR-001-AC-1"]
 #[test]
 fn mapping_digests_and_tool_identity_detect_substitution() {
     let nodes = future_nodes();
@@ -109,7 +109,7 @@ fn mapping_digests_and_tool_identity_detect_substitution() {
     assert_eq!(original.input_sha256.len(), 64);
 }
 
-// Trace: TC-015, TC-100, FR-005-AC-2, FR-010-AC-1, StR-001-VC-2
+#[doc = "Trace: TC-015, TC-100, FR-005-AC-2, FR-010-AC-1, StR-001-VC-2"]
 #[test]
 fn differential_comparison_separates_agreement_mismatch_and_nonconclusive() {
     let nodes = future_nodes();

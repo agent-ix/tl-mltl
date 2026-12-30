@@ -614,7 +614,7 @@ mod tests {
         path
     }
 
-    // Trace: TC-130, NFR-006-AC-1
+    #[doc = "Trace: TC-130, NFR-006-AC-1"]
     #[test]
     fn scan_clean_control_has_no_violations() {
         let dir = tempfile::tempdir().unwrap();
@@ -626,7 +626,7 @@ mod tests {
         assert!(scan_makefile(&path).is_empty());
     }
 
-    // Trace: TC-130, NFR-006-AC-1
+    #[doc = "Trace: TC-130, NFR-006-AC-1"]
     #[test]
     fn scan_detects_ignore_directive() {
         let dir = tempfile::tempdir().unwrap();
@@ -637,7 +637,7 @@ mod tests {
             .any(|v| v.kind == ViolationKind::IgnoreDirective));
     }
 
-    // Trace: TC-130, NFR-006-AC-1
+    #[doc = "Trace: TC-130, NFR-006-AC-1"]
     #[test]
     fn scan_detects_silent_directive() {
         let dir = tempfile::tempdir().unwrap();
@@ -647,7 +647,7 @@ mod tests {
             .any(|v| v.kind == ViolationKind::SilentDirective));
     }
 
-    // Trace: TC-130, NFR-006-AC-1
+    #[doc = "Trace: TC-130, NFR-006-AC-1"]
     #[test]
     fn scan_detects_oneshell_directive() {
         let dir = tempfile::tempdir().unwrap();
@@ -657,7 +657,7 @@ mod tests {
             .any(|v| v.kind == ViolationKind::OneshellDirective));
     }
 
-    // Trace: TC-130, NFR-006-AC-1
+    #[doc = "Trace: TC-130, NFR-006-AC-1"]
     #[test]
     fn scan_detects_default_directive() {
         let dir = tempfile::tempdir().unwrap();
@@ -667,7 +667,7 @@ mod tests {
             .any(|v| v.kind == ViolationKind::DefaultDirective));
     }
 
-    // Trace: TC-130, NFR-006-AC-1
+    #[doc = "Trace: TC-130, NFR-006-AC-1"]
     #[test]
     fn scan_detects_shell_assignment() {
         let dir = tempfile::tempdir().unwrap();
@@ -681,7 +681,7 @@ mod tests {
             .any(|v| v.kind == ViolationKind::ShellAssignment));
     }
 
-    // Trace: TC-130, NFR-006-AC-1
+    #[doc = "Trace: TC-130, NFR-006-AC-1"]
     #[test]
     fn scan_detects_shellflags_assignment() {
         let dir = tempfile::tempdir().unwrap();
@@ -691,7 +691,7 @@ mod tests {
             .any(|v| v.kind == ViolationKind::ShellflagsAssignment));
     }
 
-    // Trace: TC-130, NFR-006-AC-1
+    #[doc = "Trace: TC-130, NFR-006-AC-1"]
     #[test]
     fn scan_detects_makeflags_assignment() {
         let dir = tempfile::tempdir().unwrap();
@@ -703,7 +703,7 @@ mod tests {
 
     // Quoted/trailing-comment variations must still be caught — a too-narrow
     // regex (e.g. anchored on end-of-line) would let this slip through.
-    // Trace: TC-130, NFR-006-AC-1
+    #[doc = "Trace: TC-130, NFR-006-AC-1"]
     #[test]
     fn scan_detects_makeflags_assignment_with_quoted_value_and_comment() {
         let dir = tempfile::tempdir().unwrap();
@@ -723,7 +723,7 @@ mod tests {
     // MAKEFLAGS check because it is set from inside the Makefile. A bare
     // (non-`export`) line in the same position was already caught before
     // this fix, isolating `export` as the exact gap.
-    // Trace: TC-130, NFR-006-AC-1
+    #[doc = "Trace: TC-130, NFR-006-AC-1"]
     #[test]
     fn scan_detects_exported_makeflags_assignment() {
         let dir = tempfile::tempdir().unwrap();
@@ -739,7 +739,7 @@ mod tests {
 
     // A variable that merely starts with the letters "export" is a
     // different name and must not be misread as an exported assignment.
-    // Trace: TC-130, NFR-006-AC-1
+    #[doc = "Trace: TC-130, NFR-006-AC-1"]
     #[test]
     fn scan_does_not_misread_a_differently_named_variable_as_export() {
         let dir = tempfile::tempdir().unwrap();
@@ -747,7 +747,7 @@ mod tests {
         assert!(scan_makefile(&path).is_empty());
     }
 
-    // Trace: TC-130, NFR-006-AC-1
+    #[doc = "Trace: TC-130, NFR-006-AC-1"]
     #[test]
     fn scan_detects_dash_prefixed_recipe() {
         let dir = tempfile::tempdir().unwrap();
@@ -762,7 +762,7 @@ mod tests {
     // exactly as error-ignoring as `-false`, just also silent or
     // always-run respectively. A check anchored to a literal leading `-`
     // misses both orderings.
-    // Trace: TC-130, NFR-006-AC-1
+    #[doc = "Trace: TC-130, NFR-006-AC-1"]
     #[test]
     fn scan_detects_dash_prefixed_recipe_with_at_prefix_first() {
         let dir = tempfile::tempdir().unwrap();
@@ -772,7 +772,7 @@ mod tests {
             .any(|v| v.kind == ViolationKind::DashPrefixedRecipe));
     }
 
-    // Trace: TC-130, NFR-006-AC-1
+    #[doc = "Trace: TC-130, NFR-006-AC-1"]
     #[test]
     fn scan_detects_dash_prefixed_recipe_with_plus_prefix_first() {
         let dir = tempfile::tempdir().unwrap();
@@ -784,7 +784,7 @@ mod tests {
 
     // A recipe using only `@`/`+` (silent/always-run) without `-` does not
     // ignore the command's own exit status and must not be flagged.
-    // Trace: TC-130, NFR-006-AC-1
+    #[doc = "Trace: TC-130, NFR-006-AC-1"]
     #[test]
     fn scan_does_not_flag_at_or_plus_prefix_without_dash() {
         let dir = tempfile::tempdir().unwrap();
@@ -797,7 +797,7 @@ mod tests {
     // `-` still applies — `@ -false` ignores the failure exactly like
     // `@-false`. A scan that stops at the first non-`@`/`-`/`+` character,
     // treating a space as "end of prefix," misses this.
-    // Trace: TC-130, NFR-006-AC-1
+    #[doc = "Trace: TC-130, NFR-006-AC-1"]
     #[test]
     fn scan_detects_dash_prefixed_recipe_with_space_before_dash() {
         let dir = tempfile::tempdir().unwrap();
@@ -807,7 +807,7 @@ mod tests {
             .any(|v| v.kind == ViolationKind::DashPrefixedRecipe));
     }
 
-    // Trace: TC-130, NFR-006-AC-1
+    #[doc = "Trace: TC-130, NFR-006-AC-1"]
     #[test]
     fn scan_detects_dash_prefixed_recipe_with_plus_space_dash() {
         let dir = tempfile::tempdir().unwrap();
@@ -820,7 +820,7 @@ mod tests {
     // Repeated prefix characters interleaved with multiple spaces are
     // tolerated by real GNU Make the same way; confirm the scan keeps
     // walking through them rather than stopping at the first space.
-    // Trace: TC-130, NFR-006-AC-1
+    #[doc = "Trace: TC-130, NFR-006-AC-1"]
     #[test]
     fn scan_detects_dash_prefixed_recipe_with_repeated_prefix_and_spaces() {
         let dir = tempfile::tempdir().unwrap();
@@ -833,7 +833,7 @@ mod tests {
     // Leading whitespace alone, with no `-` among the prefix characters
     // skipped, does not itself suppress a failure and must not be flagged —
     // confirmed against real GNU Make (`@ false` still fails the build).
-    // Trace: TC-130, NFR-006-AC-1
+    #[doc = "Trace: TC-130, NFR-006-AC-1"]
     #[test]
     fn scan_does_not_flag_whitespace_prefix_without_dash() {
         let dir = tempfile::tempdir().unwrap();
@@ -844,7 +844,7 @@ mod tests {
     // Regression: a `\`-continued recipe line whose wrapped text happens to
     // start with `--flag` is not the Make error-ignoring `-` prefix and must
     // not be flagged.
-    // Trace: TC-130, NFR-006-AC-1
+    #[doc = "Trace: TC-130, NFR-006-AC-1"]
     #[test]
     fn scan_does_not_flag_a_wrapped_flag_on_a_continuation_line() {
         let dir = tempfile::tempdir().unwrap();
@@ -858,7 +858,7 @@ mod tests {
 
     // The actual `-` prefix is still caught even when the same recipe line
     // itself continues onto a further line.
-    // Trace: TC-130, NFR-006-AC-1
+    #[doc = "Trace: TC-130, NFR-006-AC-1"]
     #[test]
     fn scan_still_flags_dash_prefix_on_first_line_of_a_continued_recipe() {
         let dir = tempfile::tempdir().unwrap();
@@ -868,7 +868,7 @@ mod tests {
             .any(|v| v.kind == ViolationKind::DashPrefixedRecipe));
     }
 
-    // Trace: TC-130, NFR-006-AC-1
+    #[doc = "Trace: TC-130, NFR-006-AC-1"]
     #[test]
     fn scan_detects_recipe_swallowing_failure() {
         let dir = tempfile::tempdir().unwrap();
@@ -880,7 +880,7 @@ mod tests {
 
     // `|| :` is the POSIX no-op builtin, functionally identical to `|| true`
     // for this purpose; the detector must not be narrow to the `true` spelling.
-    // Trace: TC-130, NFR-006-AC-1
+    #[doc = "Trace: TC-130, NFR-006-AC-1"]
     #[test]
     fn scan_detects_recipe_swallowing_failure_with_colon_noop() {
         let dir = tempfile::tempdir().unwrap();
@@ -893,7 +893,7 @@ mod tests {
     // `|| true` must be caught wherever it appears on the line, including
     // immediately before a trailing `;` and further commands — a boundary
     // anchored to end-of-line/whitespace would miss this.
-    // Trace: TC-130, NFR-006-AC-1, NFR-006-AC-2
+    #[doc = "Trace: TC-130, NFR-006-AC-1, NFR-006-AC-2"]
     #[test]
     fn scan_detects_recipe_swallowing_failure_before_trailing_semicolon() {
         let dir = tempfile::tempdir().unwrap();
@@ -903,7 +903,7 @@ mod tests {
             .any(|v| v.kind == ViolationKind::RecipeSwallowsFailure));
     }
 
-    // Trace: TC-130, NFR-006-AC-1
+    #[doc = "Trace: TC-130, NFR-006-AC-1"]
     #[test]
     fn scan_detects_stderr_to_null() {
         let dir = tempfile::tempdir().unwrap();
@@ -919,7 +919,7 @@ mod tests {
     // because Make's exit status for the line is `ci_guard record`'s (always
     // 0), not the check's. This is the exact bypass class NFR-006-AC-1
     // specifies from the start (not a later fix).
-    // Trace: TC-130, NFR-006-AC-1
+    #[doc = "Trace: TC-130, NFR-006-AC-1"]
     #[test]
     fn scan_detects_semicolon_chained_check_and_record() {
         let dir = tempfile::tempdir().unwrap();
@@ -933,7 +933,7 @@ mod tests {
             .any(|v| v.kind == ViolationKind::RecipeChainsCommands));
     }
 
-    // Trace: TC-130, NFR-006-AC-1
+    #[doc = "Trace: TC-130, NFR-006-AC-1"]
     #[test]
     fn scan_detects_simple_semicolon_chain() {
         let dir = tempfile::tempdir().unwrap();
@@ -947,7 +947,7 @@ mod tests {
     // separator hiding a failure and must not be flagged — over-flagging
     // ordinary shell control flow would make this check impractical to
     // leave on for any recipe using a loop.
-    // Trace: TC-130, NFR-006-AC-1
+    #[doc = "Trace: TC-130, NFR-006-AC-1"]
     #[test]
     fn scan_allows_for_loop_control_flow_semicolons() {
         let dir = tempfile::tempdir().unwrap();
@@ -959,7 +959,7 @@ mod tests {
         assert!(scan_makefile(&path).is_empty());
     }
 
-    // Trace: TC-130, NFR-006-AC-1
+    #[doc = "Trace: TC-130, NFR-006-AC-1"]
     #[test]
     fn scan_allows_while_loop_control_flow_semicolons() {
         let dir = tempfile::tempdir().unwrap();
@@ -971,7 +971,7 @@ mod tests {
         assert!(scan_makefile(&path).is_empty());
     }
 
-    // Trace: TC-130, NFR-006-AC-1
+    #[doc = "Trace: TC-130, NFR-006-AC-1"]
     #[test]
     fn scan_allows_if_control_flow_semicolons() {
         let dir = tempfile::tempdir().unwrap();
@@ -984,7 +984,7 @@ mod tests {
     }
 
     // `;;` terminates a `case` branch; it is not two bare command separators.
-    // Trace: TC-130, NFR-006-AC-1
+    #[doc = "Trace: TC-130, NFR-006-AC-1"]
     #[test]
     fn scan_allows_case_statement_terminators() {
         let dir = tempfile::tempdir().unwrap();
@@ -996,7 +996,7 @@ mod tests {
         assert!(scan_makefile(&path).is_empty());
     }
 
-    // Trace: TC-130, NFR-006-AC-1
+    #[doc = "Trace: TC-130, NFR-006-AC-1"]
     #[test]
     fn scan_detects_dynamic_eval() {
         let dir = tempfile::tempdir().unwrap();
@@ -1006,7 +1006,7 @@ mod tests {
             .any(|v| v.kind == ViolationKind::DynamicEval));
     }
 
-    // Trace: TC-130, NFR-006-AC-1
+    #[doc = "Trace: TC-130, NFR-006-AC-1"]
     #[test]
     fn scan_recurses_into_include_and_flags_it() {
         let dir = tempfile::tempdir().unwrap();
@@ -1017,7 +1017,7 @@ mod tests {
             .any(|v| v.kind == ViolationKind::IgnoreDirective && v.file.ends_with("extra.mk")));
     }
 
-    // Trace: TC-130, NFR-006-AC-1
+    #[doc = "Trace: TC-130, NFR-006-AC-1"]
     #[test]
     fn scan_flags_unresolvable_include_as_a_violation() {
         let dir = tempfile::tempdir().unwrap();
@@ -1031,7 +1031,7 @@ mod tests {
             .any(|v| v.kind == ViolationKind::Unreadable));
     }
 
-    // Trace: TC-130, NFR-006-AC-1
+    #[doc = "Trace: TC-130, NFR-006-AC-1"]
     #[test]
     fn scan_ignores_directives_named_only_in_comments() {
         // The Makefile's own header prose discusses .IGNORE:, $(eval), and
@@ -1045,7 +1045,7 @@ mod tests {
         assert!(scan_makefile(&path).is_empty());
     }
 
-    // Trace: TC-130, NFR-006-AC-4
+    #[doc = "Trace: TC-130, NFR-006-AC-4"]
     #[test]
     fn parse_prerequisites_handles_continuation_lines() {
         let text = "ci: fmt-check lint \\\n\tdeny audit-unsafe\n";
@@ -1057,19 +1057,19 @@ mod tests {
         assert_eq!(declared, expected);
     }
 
-    // Trace: TC-130, NFR-006-AC-4
+    #[doc = "Trace: TC-130, NFR-006-AC-4"]
     #[test]
     fn parse_prerequisites_returns_none_when_target_absent() {
         assert!(parse_prerequisites("fmt-check:\n\tcargo fmt\n", "ci").is_none());
     }
 
-    // Trace: TC-131, NFR-006-AC-2
+    #[doc = "Trace: TC-131, NFR-006-AC-2"]
     #[test]
     fn dangerous_makeflags_detects_dashed_ignore_errors() {
         assert!(dangerous_makeflags("-i").is_some());
     }
 
-    // Trace: TC-131, NFR-006-AC-2
+    #[doc = "Trace: TC-131, NFR-006-AC-2"]
     #[test]
     fn dangerous_makeflags_detects_dashed_keep_going() {
         assert!(dangerous_makeflags("-k").is_some());
@@ -1078,7 +1078,7 @@ mod tests {
     // GNU Make's own flag-bundling: a single re-exported token can carry
     // `-i` without an exact bare `i` word (e.g. the space-free `ik` Make
     // itself uses when re-exporting MAKEFLAGS to a sub-make).
-    // Trace: TC-131, NFR-006-AC-2
+    #[doc = "Trace: TC-131, NFR-006-AC-2"]
     #[test]
     fn dangerous_makeflags_detects_bundled_short_flags() {
         assert!(dangerous_makeflags("ik").is_some());
@@ -1086,7 +1086,7 @@ mod tests {
         assert!(dangerous_makeflags("-ik").is_some());
     }
 
-    // Trace: TC-131, NFR-006-AC-2
+    #[doc = "Trace: TC-131, NFR-006-AC-2"]
     #[test]
     fn dangerous_makeflags_allows_clean_flags() {
         assert!(dangerous_makeflags("").is_none());
@@ -1094,7 +1094,7 @@ mod tests {
         assert!(dangerous_makeflags("--no-print-directory").is_none());
     }
 
-    // Trace: TC-131, NFR-006-AC-2
+    #[doc = "Trace: TC-131, NFR-006-AC-2"]
     #[test]
     fn dangerous_makeflags_does_not_flag_stop_negation() {
         // -S/--no-keep-going CANCELS -k; it must never itself be flagged.
@@ -1102,7 +1102,7 @@ mod tests {
         assert!(dangerous_makeflags("--no-keep-going").is_none());
     }
 
-    // Trace: TC-133, NFR-006-AC-4
+    #[doc = "Trace: TC-133, NFR-006-AC-4"]
     #[test]
     fn reconcile_reports_missing_and_unexpected() {
         let declared: BTreeSet<String> = ["a", "b"].into_iter().map(String::from).collect();
@@ -1127,7 +1127,7 @@ mod tests {
         assert!(!result.is_clean());
     }
 
-    // Trace: TC-133, NFR-006-AC-4
+    #[doc = "Trace: TC-133, NFR-006-AC-4"]
     #[test]
     fn reconcile_is_clean_on_exact_match() {
         let declared: BTreeSet<String> = ["a", "b"].into_iter().map(String::from).collect();
@@ -1144,7 +1144,7 @@ mod tests {
         assert!(reconcile(&declared, &records, "run-1").is_clean());
     }
 
-    // Trace: TC-134, NFR-006-AC-5
+    #[doc = "Trace: TC-134, NFR-006-AC-5"]
     #[test]
     fn reconcile_treats_wrong_run_id_record_as_absent() {
         // A record left over from (or replayed/backdated from) a different
@@ -1163,7 +1163,7 @@ mod tests {
         assert!(result.unexpected.is_empty());
     }
 
-    // Trace: TC-132, NFR-006-AC-3
+    #[doc = "Trace: TC-132, NFR-006-AC-3"]
     #[test]
     fn read_records_skips_malformed_and_missing_directory() {
         let dir = tempfile::tempdir().unwrap();
@@ -1175,7 +1175,7 @@ mod tests {
         assert!(read_records(&records_dir).is_empty());
     }
 
-    // Trace: TC-132, NFR-006-AC-3
+    #[doc = "Trace: TC-132, NFR-006-AC-3"]
     #[test]
     fn write_then_read_round_trips() {
         let dir = tempfile::tempdir().unwrap();
@@ -1187,7 +1187,7 @@ mod tests {
 
     // `gate` reaches the filesystem path unvalidated; a traversal-shaped
     // name must be refused rather than escaping `dir`.
-    // Trace: TC-132, NFR-006-AC-3
+    #[doc = "Trace: TC-132, NFR-006-AC-3"]
     #[test]
     fn write_record_rejects_path_traversal_gate_names() {
         let dir = tempfile::tempdir().unwrap();
@@ -1202,7 +1202,7 @@ mod tests {
 
     // The declared `ci` prerequisites this repository's Makefile
     // names (NFR-006 Scope), in the same order the Makefile declares them.
-    // Trace: TC-132, NFR-006-AC-3
+    #[doc = "Trace: TC-132, NFR-006-AC-3"]
     #[test]
     fn write_record_accepts_every_real_gate_name() {
         let dir = tempfile::tempdir().unwrap();
@@ -1226,7 +1226,7 @@ mod tests {
         assert_eq!(read_records(dir.path()).len(), gates.len());
     }
 
-    // Trace: TC-134, NFR-006-AC-5
+    #[doc = "Trace: TC-134, NFR-006-AC-5"]
     #[test]
     fn reset_gates_dir_clears_prior_contents() {
         let dir = tempfile::tempdir().unwrap();

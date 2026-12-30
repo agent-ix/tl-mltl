@@ -6,13 +6,20 @@ use std::{
     },
 };
 
+use tl_mltl::discrete::{
+    ExecutionCarryHeader, ExecutionCarryInput, ExecutionCloseError, ExecutionClosure, ExecutionEnd,
+    ExecutionRestoreError, ExecutionRestoreHost, ExecutionRollbackError, PreparedPropertyKey,
+    ResidualCheckpointHeader, ResidualCheckpointInput, ResidualDetail, ResidualError,
+    ResidualExecution, ResidualInstruction, ResidualLimits, ResidualProgram, ResidualRestoreError,
+    ResidualRestoreHost, ResidualRestoreRequest, RESIDUAL_PROGRAM_V1,
+};
 use tl_mltl::{
     AdvanceInput, AdvanceResult, AtomCell, AtomCellIdentity, DiscreteEvaluationLimits,
     DiscreteEvaluationPossibilities, DiscreteEvaluationReason, DiscreteEvaluationStop,
     DiscreteEvaluationStopLimit, DistanceMode, ExecutionBindingIdentity, ExecutionError,
     ExecutionHost, ExecutionLimits, ExecutionRegistryIdentity, ExecutionState, ExecutionStream,
     HostStop, PlanPreparationError, PreparationError, PreparationLimits, PreparedPlan,
-    StorageReservation,
+    PreparedProperty, StorageReservation,
 };
 use tl_syntax::formula::discrete::{
     AtomSlotIdentity, DiscreteAtomSlot, DiscreteExtent, DiscreteGraphInput, DiscreteGraphLimits,
@@ -22,6 +29,8 @@ use tl_syntax::formula::discrete::{
 use tl_syntax::PropositionId;
 #[path = "support/finite_harness.rs"]
 mod finite_harness;
+#[path = "support/residual_recovery.rs"]
+mod residual_recovery;
 #[cfg(feature = "infinite-trace")]
 use tl_syntax::{
     InfiniteClock, InfiniteFormulaDocument, InfiniteNode, InfiniteNodeKind, LassoTraceDocument,
@@ -42,7 +51,7 @@ fn limits() -> PreparationLimits {
 }
 
 #[cfg(feature = "infinite-trace")]
-// Trace: FR-044-AC-5
+#[doc = "Trace: FR-044-AC-5"]
 #[test]
 fn fairness_filters_common_completions_and_never_settles_vacuously() {
     let nodes = [
@@ -172,7 +181,7 @@ fn fairness_filters_common_completions_and_never_settles_vacuously() {
 }
 
 #[cfg(feature = "infinite-trace")]
-// Trace: FR-043-AC-1, FR-044-AC-5
+#[doc = "Trace: FR-043-AC-1, FR-044-AC-5"]
 #[test]
 fn prepared_fairness_roots_read_atoms_outside_the_property_root() {
     let nodes = [
@@ -255,7 +264,7 @@ fn prepared_fairness_roots_read_atoms_outside_the_property_root() {
 }
 
 #[cfg(feature = "infinite-trace")]
-// Trace: FR-044-AC-5, TC-205
+#[doc = "Trace: FR-044-AC-5, TC-205"]
 #[test]
 fn fairness_uses_settled_past_values_on_a_self_loop() {
     let nodes = [
@@ -327,7 +336,7 @@ fn fairness_uses_settled_past_values_on_a_self_loop() {
 }
 
 #[cfg(feature = "infinite-trace")]
-// Trace: FR-044-AC-5, TC-205
+#[doc = "Trace: FR-044-AC-5, TC-205"]
 #[test]
 fn fairness_includes_nested_previous_reach_before_loop_settlement() {
     let nodes = [
@@ -425,7 +434,7 @@ fn fairness_includes_nested_previous_reach_before_loop_settlement() {
 }
 
 #[cfg(feature = "infinite-trace")]
-// Trace: FR-044-AC-5, TC-205
+#[doc = "Trace: FR-044-AC-5, TC-205"]
 #[test]
 fn evicted_unbounded_fairness_history_stops_at_reach() {
     let nodes = [
@@ -517,7 +526,7 @@ fn evicted_unbounded_fairness_history_stops_at_reach() {
 }
 
 #[cfg(feature = "infinite-trace")]
-// Trace: FR-044-AC-5, TC-205
+#[doc = "Trace: FR-044-AC-5, TC-205"]
 #[test]
 fn unbounded_fairness_preserves_its_lower_bound_before_settling() {
     let nodes = [
@@ -596,7 +605,7 @@ fn unbounded_fairness_preserves_its_lower_bound_before_settling() {
 }
 
 #[cfg(feature = "infinite-trace")]
-// Trace: FR-044-AC-5, TC-205
+#[doc = "Trace: FR-044-AC-5, TC-205"]
 #[test]
 fn fairness_future_lookahead_does_not_accept_vacuous_tail_truth() {
     let nodes = [
@@ -707,7 +716,7 @@ fn fairness_future_lookahead_does_not_accept_vacuous_tail_truth() {
 }
 
 #[cfg(feature = "infinite-trace")]
-// Trace: FR-044-AC-5, TC-205
+#[doc = "Trace: FR-044-AC-5, TC-205"]
 #[test]
 fn nested_unbounded_future_does_not_reach_a_vacuous_tail() {
     let nodes = [
@@ -829,7 +838,7 @@ fn nested_unbounded_future_does_not_reach_a_vacuous_tail() {
 }
 
 #[cfg(feature = "infinite-trace")]
-// Trace: FR-044-AC-5
+#[doc = "Trace: FR-044-AC-5"]
 #[test]
 fn boolean_only_lasso_does_not_pay_for_unbounded_future_windows() {
     let mut nodes = Vec::new();
@@ -911,7 +920,7 @@ fn boolean_only_lasso_does_not_pay_for_unbounded_future_windows() {
 }
 
 #[cfg(feature = "infinite-trace")]
-// Trace: FR-044-AC-4, TC-191
+#[doc = "Trace: FR-044-AC-4, TC-191"]
 #[test]
 fn zero_count_bounded_future_scans_the_recurrent_tied_positions() {
     let nodes = [
@@ -1014,7 +1023,7 @@ fn zero_count_bounded_future_scans_the_recurrent_tied_positions() {
 }
 
 #[cfg(feature = "infinite-trace")]
-// Trace: FR-044-AC-4, FR-044-AC-5, TC-191
+#[doc = "Trace: FR-044-AC-4, FR-044-AC-5, TC-191"]
 #[test]
 fn zero_count_past_keeps_the_stem_witness_across_loop_visits() {
     let nodes = [
@@ -1247,6 +1256,7 @@ struct TestHost {
     cells: Vec<(AtomSlotIdentity, AtomCell)>,
     position_cells: Vec<(u64, AtomSlotIdentity, AtomCell)>,
     available: bool,
+    availability_reads: u64,
     reads: u64,
     polls: u64,
     charged: u64,
@@ -1258,6 +1268,16 @@ struct TestHost {
     stop_charge: Option<HostStop<u32>>,
     stop_reserve: Option<HostStop<u32>>,
     reserve_short: Option<u64>,
+    restore_binding: Option<(PreparedPropertyKey, ExecutionBindingIdentity)>,
+    saved_carry: Option<FixtureCarry>,
+    residual_context: Option<(
+        PreparedPropertyKey,
+        ExecutionBindingIdentity,
+        ExecutionStream,
+        &'static str,
+    )>,
+    saved_residual: Option<FixtureResidual>,
+    authentications: usize,
 }
 
 impl Default for TestHost {
@@ -1268,6 +1288,7 @@ impl Default for TestHost {
             cells: Vec::new(),
             position_cells: Vec::new(),
             available: true,
+            availability_reads: 0,
             reads: 0,
             polls: 0,
             charged: 0,
@@ -1279,6 +1300,11 @@ impl Default for TestHost {
             stop_charge: None,
             stop_reserve: None,
             reserve_short: None,
+            restore_binding: None,
+            saved_carry: None,
+            residual_context: None,
+            saved_residual: None,
+            authentications: 0,
         }
     }
 }
@@ -1314,6 +1340,7 @@ impl ExecutionHost for TestHost {
     }
 
     fn position_available(&mut self, _position: u64) -> Result<bool, HostStop<Self::Payload>> {
+        self.availability_reads += 1;
         Ok(self.available)
     }
 
@@ -1342,6 +1369,89 @@ impl ExecutionHost for TestHost {
     }
 }
 
+impl ExecutionRestoreHost for TestHost {
+    fn authenticate_carry(
+        &mut self,
+        property: tl_mltl::PreparedProperty<'_, '_>,
+        binding: ExecutionBindingIdentity,
+        carry: &ExecutionCarryInput<'_>,
+    ) -> Result<(), HostStop<Self::Payload>> {
+        self.authentications += 1;
+        if self.restore_binding != Some((property.key(), binding)) {
+            return Err(HostStop::HostSpecific(91));
+        }
+        let Some((header, rows, cells)) = &self.saved_carry else {
+            return Err(HostStop::HostSpecific(92));
+        };
+        if *header != carry.header || rows != carry.rows || cells != carry.cells {
+            return Err(HostStop::HostSpecific(92));
+        }
+        Ok(())
+    }
+}
+
+impl TestHost {
+    fn expect_carry(&mut self, carry: ExecutionCarryInput<'_>) {
+        self.saved_carry = Some((carry.header, carry.rows.to_vec(), carry.cells.to_vec()));
+    }
+}
+
+type FixtureResidual = (
+    ResidualCheckpointHeader,
+    FixtureCarry,
+    Vec<tl_mltl::AtomCellKey>,
+);
+
+impl ResidualRestoreHost<&'static str> for TestHost {
+    fn authenticate_residual(
+        &mut self,
+        property: PreparedProperty<'_, '_>,
+        binding: ExecutionBindingIdentity,
+        stream: ExecutionStream,
+        activation: &&'static str,
+        checkpoint: &ResidualCheckpointInput<'_>,
+    ) -> Result<(), HostStop<Self::Payload>> {
+        self.authentications += 1;
+        if self.residual_context != Some((property.key(), binding, stream, *activation)) {
+            return Err(HostStop::HostSpecific(91));
+        }
+        let base = checkpoint.execution;
+        let Some((header, (execution, rows, cells), evidence)) = &self.saved_residual else {
+            return Err(HostStop::HostSpecific(92));
+        };
+        if *header != checkpoint.header
+            || *execution != base.header
+            || rows != base.rows
+            || cells != base.cells
+            || evidence != checkpoint.evidence
+        {
+            return Err(HostStop::HostSpecific(92));
+        }
+        Ok(())
+    }
+}
+
+fn residual_data(residual: &ResidualExecution<'_, '_, &'static str>) -> FixtureResidual {
+    (
+        residual.checkpoint_header(),
+        carry_data(residual.execution()),
+        residual.checkpoint_evidence().to_vec(),
+    )
+}
+
+fn residual_input(fixture: &FixtureResidual) -> ResidualCheckpointInput<'_> {
+    let (header, (execution, rows, cells), evidence) = fixture;
+    ResidualCheckpointInput {
+        header: *header,
+        execution: ExecutionCarryInput {
+            header: *execution,
+            rows,
+            cells,
+        },
+        evidence,
+    }
+}
+
 fn execution_limits(max_carried_positions: u64) -> ExecutionLimits {
     ExecutionLimits {
         max_carried_positions,
@@ -1363,7 +1473,1590 @@ fn execution_stream(property: tl_mltl::PreparedProperty<'_, '_>) -> ExecutionStr
     }
 }
 
-// Trace: FR-043-AC-1, FR-043-AC-2, FR-043-AC-7
+type FixtureCarry = (
+    ExecutionCarryHeader,
+    Vec<tl_mltl::CarriedPosition>,
+    Vec<Option<AtomCell>>,
+);
+
+fn carry_data(state: &ExecutionState<'_, '_>) -> FixtureCarry {
+    let mut rows = Vec::new();
+    let mut cells = Vec::new();
+    for offset in 0..state.carried_len() {
+        let (row, row_cells) = state.carry_row(offset).expect("carried row");
+        rows.push(row);
+        cells.extend_from_slice(row_cells);
+    }
+    (state.carry_header(), rows, cells)
+}
+
+fn transition_input(position: u64) -> AdvanceInput {
+    AdvanceInput {
+        cursor: position * 2,
+        position,
+        progressed: position.is_multiple_of(2),
+        counted_edge: position.is_multiple_of(2),
+        active: position != 2,
+        #[cfg(feature = "infinite-trace")]
+        closes_loop: false,
+        #[cfg(feature = "infinite-trace")]
+        loop_start: None,
+    }
+}
+
+#[doc = "Trace: TC-211, FR-043-AC-13"]
+#[test]
+fn bounded_future_checkpoint_restores_evicted_facts_without_observation_reads() {
+    let nodes = [
+        one_atom_nodes()[0],
+        DiscreteNode {
+            occurrence_index: 1,
+            subformula: PreparedSubformulaIdentity::new(1002),
+            kind: DiscreteNodeKind::Future {
+                interval: DiscreteInterval {
+                    start: 1,
+                    end: Some(3),
+                },
+                operand: 0,
+            },
+        },
+    ];
+    let slots = one_slot();
+    let graph = atom_graph(
+        "mltl.online-prefix/v1",
+        DiscreteExtent::Open { origin: 0 },
+        &nodes,
+        &slots,
+    );
+    let (plan, _) = prepare_plan(graph, ExecutionRegistryIdentity::new(17), limits());
+    let property = plan.property();
+    let program = property.residual_program().unwrap();
+    let binding = ExecutionBindingIdentity::new(5);
+    let stream = execution_stream(property);
+    let execution_limits = execution_limits(1);
+    let retention = ResidualLimits {
+        detail: ResidualDetail::OrderedSupport,
+        max_evidence_keys: 3,
+        max_undo_bytes: 4096,
+    };
+    let evaluation = DiscreteEvaluationLimits {
+        max_diagnostic_polls: 10,
+        max_work: 1_000,
+        max_completions: 4,
+        max_scratch_bytes: 100_000,
+    };
+    let observations = [
+        AtomCell::Known(false),
+        AtomCell::Known(false),
+        AtomCell::Conflicting(AtomCellIdentity::new(77)),
+        AtomCell::Known(true),
+        AtomCell::Known(false),
+    ];
+    // These prefixes exercise empty state, an empty window at a live origin,
+    // an observed false window, an unknown window, and an evicted true witness.
+    for (prefix, expected) in [
+        (0, None),
+        (1, Some(DiscreteEvaluationPossibilities::False)),
+        (2, Some(DiscreteEvaluationPossibilities::False)),
+        (3, Some(DiscreteEvaluationPossibilities::Both)),
+        (4, Some(DiscreteEvaluationPossibilities::True)),
+        (5, Some(DiscreteEvaluationPossibilities::True)),
+    ] {
+        let mut original_host = TestHost::default();
+        let mut original = program
+            .start(
+                binding,
+                stream,
+                execution_limits,
+                "original",
+                retention,
+                &mut original_host,
+            )
+            .unwrap();
+        let mut previous_undo = None;
+        for (ordinal, cell) in observations[..prefix].iter().copied().enumerate() {
+            original_host.cell = Some(cell);
+            previous_undo = original
+                .advance(transition_input(ordinal as u64), &mut original_host)
+                .unwrap()
+                .1;
+        }
+        let fixture = residual_data(&original);
+        let request = ResidualRestoreRequest {
+            binding,
+            stream,
+            execution_limits,
+            activation: "original",
+            limits: retention,
+            checkpoint: residual_input(&fixture),
+        };
+        let make_host = || TestHost {
+            residual_context: Some((property.key(), binding, stream, "original")),
+            saved_residual: Some(fixture.clone()),
+            ..TestHost::default()
+        };
+        let mut host = make_host();
+        let mut restored = program.restore(request.clone(), &mut host).unwrap();
+        assert_eq!(
+            (host.authentications, host.availability_reads, host.reads),
+            (1, 0, 0)
+        );
+        assert_eq!(residual_data(&restored), fixture);
+        if matches!(prefix, 1 | 4) {
+            let mut malformed = request.clone();
+            let header = &mut malformed.checkpoint.header;
+            if prefix == 1 {
+                header.unknowns = 1;
+            } else {
+                header.first_reason = None;
+                header.lower_decisive = None;
+                header.upper_decisive = None;
+            }
+            let mut malformed_host = make_host();
+            malformed_host.saved_residual.as_mut().unwrap().0 = *header;
+            assert_eq!(
+                program.restore(malformed, &mut malformed_host).unwrap_err(),
+                ResidualRestoreError::InvalidContinuation
+            );
+            assert_eq!(malformed_host.authentications, 1);
+            assert_eq!(malformed_host.reads, 0);
+        }
+        if let Some(undo) = &mut previous_undo {
+            assert_eq!(
+                restored.rollback(undo),
+                Err(ExecutionRollbackError::ForeignState)
+            );
+        }
+        if let Some(expected) = expected {
+            let closure = closure_at((prefix - 1) as u64);
+            let (before, undo) = original
+                .close(closure, evaluation, &mut original_host)
+                .unwrap();
+            let (after, resumed_undo) = restored.close(closure, evaluation, &mut host).unwrap();
+            assert_eq!(before.completed, after.completed);
+            assert_eq!(after.detail, ResidualDetail::OrderedSupport);
+            assert_eq!(after.completed[0].possibilities, expected);
+            assert_eq!(
+                after.completed[0].support.len(),
+                prefix.saturating_sub(1).min(3)
+            );
+            assert_eq!(host.reads, 0);
+            if prefix == 5 {
+                let record = &after.completed[0];
+                assert_eq!(record.position, 0);
+                assert_eq!(
+                    record.reason,
+                    Some(DiscreteEvaluationReason::ConflictingCell)
+                );
+                assert_eq!(record.decisive_position, Some(3));
+                assert_eq!(
+                    restored.execution().carried_position(0).unwrap().position,
+                    4
+                );
+            }
+            original.rollback(&mut undo.unwrap()).unwrap();
+            restored.rollback(&mut resumed_undo.unwrap()).unwrap();
+        }
+        for (ordinal, cell) in observations.iter().copied().enumerate().skip(prefix) {
+            original_host.cell = Some(cell);
+            host.cell = Some(cell);
+            assert_eq!(
+                original
+                    .advance(transition_input(ordinal as u64), &mut original_host)
+                    .unwrap()
+                    .0,
+                restored
+                    .advance(transition_input(ordinal as u64), &mut host)
+                    .unwrap()
+                    .0,
+            );
+        }
+        assert_eq!(residual_data(&original), residual_data(&restored));
+        assert_eq!(host.reads, (observations.len() - prefix) as u64);
+        if prefix == observations.len() {
+            check_checkpoint_refusals(program, request, make_host);
+        }
+    }
+}
+
+fn closure_at(position: u64) -> ExecutionClosure {
+    ExecutionClosure {
+        last: Some(ExecutionEnd {
+            cursor: transition_input(position).cursor,
+            position,
+        }),
+    }
+}
+
+#[doc = "Trace: TC-212, FR-043-AC-13"]
+#[test]
+fn bounded_future_checkpoint_refuses_impossible_evicted_history() {
+    #[derive(Clone, Copy)]
+    enum Corruption {
+        UnknownWitness,
+        UnknownCount,
+        WitnessPosition(u64),
+        AnchorCursor,
+        #[cfg(feature = "infinite-trace")]
+        LoopStart,
+    }
+
+    struct Case {
+        window: (u64, u64),
+        positions: [u64; 4],
+        retained: AtomCell,
+        corrupt: Corruption,
+    }
+    let cases = [
+        Case {
+            window: (1, 2),
+            positions: [0, 1, 2, 3],
+            retained: AtomCell::Missing(AtomCellIdentity::new(90)),
+            corrupt: Corruption::UnknownWitness,
+        },
+        Case {
+            window: (1, 2),
+            positions: [0, 1, 2, 3],
+            retained: AtomCell::Known(false),
+            corrupt: Corruption::UnknownCount,
+        },
+        Case {
+            window: (2, 2),
+            positions: [0, 1, 2, 3],
+            retained: AtomCell::Known(false),
+            corrupt: Corruption::WitnessPosition(1),
+        },
+        Case {
+            window: (1, 1),
+            positions: [0, 2, 4, 6],
+            retained: AtomCell::Known(false),
+            corrupt: Corruption::WitnessPosition(5),
+        },
+        Case {
+            window: (2, 2),
+            positions: [0, 2, 4, 6],
+            retained: AtomCell::Known(false),
+            corrupt: Corruption::AnchorCursor,
+        },
+        #[cfg(feature = "infinite-trace")]
+        Case {
+            window: (2, 2),
+            positions: [0, 2, 4, 6],
+            retained: AtomCell::Known(false),
+            corrupt: Corruption::LoopStart,
+        },
+    ];
+    for Case {
+        window: (start, end),
+        positions,
+        retained,
+        corrupt,
+    } in cases
+    {
+        let nodes = [
+            one_atom_nodes()[0],
+            DiscreteNode {
+                occurrence_index: 1,
+                subformula: PreparedSubformulaIdentity::new(1002),
+                kind: DiscreteNodeKind::Future {
+                    interval: DiscreteInterval {
+                        start,
+                        end: Some(end),
+                    },
+                    operand: 0,
+                },
+            },
+        ];
+        let slots = one_slot();
+        let graph = atom_graph(
+            "mltl.online-prefix/v1",
+            DiscreteExtent::Open { origin: 0 },
+            &nodes,
+            &slots,
+        );
+        let (plan, _) = prepare_plan(graph, ExecutionRegistryIdentity::new(17), limits());
+        let property = plan.property();
+        let program = property.residual_program().unwrap();
+        let binding = ExecutionBindingIdentity::new(5);
+        let stream = execution_stream(property);
+        let execution_limits = execution_limits(1);
+        for detail in [ResidualDetail::OrderedSupport, ResidualDetail::OutcomeOnly] {
+            let limits = ResidualLimits {
+                detail,
+                max_evidence_keys: 2,
+                max_undo_bytes: 4096,
+            };
+            let mut host = TestHost::default();
+            let mut original = program
+                .start(
+                    binding,
+                    stream,
+                    execution_limits,
+                    "original",
+                    limits,
+                    &mut host,
+                )
+                .unwrap();
+            for (position, cell) in positions
+                .into_iter()
+                .zip([AtomCell::Known(false); 3].into_iter().chain([retained]))
+            {
+                host.cell = Some(cell);
+                assert_eq!(
+                    original
+                        .advance(transition_input(position), &mut host)
+                        .unwrap()
+                        .0,
+                    AdvanceResult::Observed
+                );
+            }
+            let fixture = residual_data(&original);
+            let restore = |fixture: &FixtureResidual| {
+                let mut host = TestHost {
+                    residual_context: Some((property.key(), binding, stream, "original")),
+                    saved_residual: Some(fixture.clone()),
+                    ..TestHost::default()
+                };
+                let result = program.restore(
+                    ResidualRestoreRequest {
+                        binding,
+                        stream,
+                        execution_limits,
+                        activation: "original",
+                        limits,
+                        checkpoint: residual_input(fixture),
+                    },
+                    &mut host,
+                );
+                assert_eq!(
+                    (host.authentications, host.availability_reads, host.reads),
+                    (1, 0, 0)
+                );
+                (result, host)
+            };
+            let (restored, mut host) = restore(&fixture);
+            let mut restored = restored.unwrap();
+            assert_eq!(residual_data(&restored), fixture);
+            let evaluation = DiscreteEvaluationLimits {
+                max_diagnostic_polls: 10,
+                max_work: 1_000,
+                max_completions: 4,
+                max_scratch_bytes: 100_000,
+            };
+            let (batch, _undo) = restored
+                .close(closure_at(positions[3]), evaluation, &mut host)
+                .unwrap();
+            assert_eq!(
+                batch.completed[0].possibilities,
+                DiscreteEvaluationPossibilities::False
+            );
+            assert_eq!(host.reads, 0);
+
+            let mut malformed = fixture;
+            let key = |position| tl_mltl::AtomCellKey {
+                position,
+                slot: slots[0].identity(),
+            };
+            match corrupt {
+                Corruption::UnknownWitness => {
+                    // All reported unknowns already belong to the retained row outside
+                    // the window. The evicted upper witness requires another one.
+                    malformed.0.first_reason = Some(DiscreteEvaluationReason::MissingCell);
+                    malformed.0.upper_decisive = Some(key(positions[start as usize]));
+                    malformed.0.upper_ordinal = Some(start);
+                }
+                Corruption::UnknownCount => malformed.0.unknowns = 2,
+                Corruption::WitnessPosition(position) => {
+                    if detail == ResidualDetail::OrderedSupport {
+                        malformed.2[0].position = position;
+                    } else {
+                        // Supply a consistent witness pair to reach the coordinate
+                        // feasibility check without supplying a support sequence.
+                        malformed.0.lower_decisive = Some(key(position));
+                        malformed.0.upper_decisive = Some(key(position));
+                        malformed.0.lower_ordinal = Some(start);
+                        malformed.0.upper_ordinal = Some(start);
+                    }
+                }
+                Corruption::AnchorCursor => malformed.0.anchor.as_mut().unwrap().cursor = 10,
+                #[cfg(feature = "infinite-trace")]
+                Corruption::LoopStart => malformed.0.anchor.as_mut().unwrap().loop_start = Some(0),
+            }
+            let (refusal, _) = restore(&malformed);
+            assert_eq!(
+                refusal.unwrap_err(),
+                ResidualRestoreError::InvalidContinuation
+            );
+        }
+    }
+}
+
+fn check_checkpoint_refusals(
+    program: ResidualProgram<'_, '_>,
+    request: ResidualRestoreRequest<'_, &'static str>,
+    make_host: impl Fn() -> TestHost,
+) {
+    let check = |request, mut host: TestHost, error| {
+        assert_eq!(program.restore(request, &mut host).unwrap_err(), error);
+        assert_eq!((host.availability_reads, host.reads), (0, 0));
+    };
+    let mut legacy = request.clone();
+    legacy.checkpoint.header.version = 0;
+    check(
+        legacy,
+        make_host(),
+        ResidualRestoreError::UnsupportedVersion { version: 0 },
+    );
+    let mut wrong_program = request.clone();
+    wrong_program.checkpoint.header.program_version += 1;
+    check(
+        wrong_program,
+        make_host(),
+        ResidualRestoreError::ProgramMismatch,
+    );
+    let mut wrong_detail = request.clone();
+    wrong_detail.limits.detail = ResidualDetail::OutcomeOnly;
+    check(
+        wrong_detail,
+        make_host(),
+        ResidualRestoreError::DetailMismatch,
+    );
+    let mut forged_detail = request.clone();
+    forged_detail.limits.detail = ResidualDetail::OutcomeOnly;
+    forged_detail.checkpoint.header.detail = ResidualDetail::OutcomeOnly;
+    forged_detail.checkpoint.evidence = &[];
+    check(
+        forged_detail,
+        make_host(),
+        ResidualRestoreError::Host(HostStop::HostSpecific(92)),
+    );
+    let mut missing_support = request.clone();
+    missing_support.checkpoint.evidence = &[];
+    let mut missing_host = make_host();
+    missing_host.saved_residual.as_mut().unwrap().2.clear();
+    check(
+        missing_support,
+        missing_host,
+        ResidualRestoreError::InvalidContinuation,
+    );
+    let mut wrong_activation = request.clone();
+    wrong_activation.activation = "another activation";
+    check(
+        wrong_activation,
+        make_host(),
+        ResidualRestoreError::Host(HostStop::HostSpecific(91)),
+    );
+    let mut wrong_binding = request.clone();
+    wrong_binding.binding = ExecutionBindingIdentity::new(99);
+    check(
+        wrong_binding,
+        make_host(),
+        ResidualRestoreError::Host(HostStop::HostSpecific(91)),
+    );
+    let mut wrong_reason = request.clone();
+    wrong_reason.checkpoint.header.first_reason = Some(DiscreteEvaluationReason::MissingCell);
+    check(
+        wrong_reason,
+        make_host(),
+        ResidualRestoreError::Host(HostStop::HostSpecific(92)),
+    );
+    let mut malformed = request.clone();
+    malformed.checkpoint.header.lower_decisive = None;
+    malformed.checkpoint.header.upper_decisive = None;
+    let mut malformed_host = make_host();
+    malformed_host.saved_residual.as_mut().unwrap().0 = malformed.checkpoint.header;
+    check(
+        malformed,
+        malformed_host,
+        ResidualRestoreError::InvalidContinuation,
+    );
+    let mut cancelled = make_host();
+    cancelled.stop_cancel = Some(HostStop::Cancelled(19));
+    check(
+        request.clone(),
+        cancelled,
+        ResidualRestoreError::Host(HostStop::Cancelled(19)),
+    );
+
+    let mut ring_short = request.clone();
+    ring_short.execution_limits.max_storage_bytes = 1;
+    let mut host = make_host();
+    assert!(matches!(
+        program.restore(ring_short, &mut host),
+        Err(ResidualRestoreError::Execution(
+            ExecutionRestoreError::Execution(ExecutionError::StorageLimitTooSmall { limit: 1, .. })
+        ))
+    ));
+    assert_eq!((host.availability_reads, host.reads), (0, 0));
+
+    let mut short = request;
+    short.limits.max_evidence_keys = 1;
+    check(
+        short,
+        make_host(),
+        ResidualRestoreError::Retention(ResidualError::EvidenceLimit),
+    );
+}
+
+#[doc = "Trace: TC-207, FR-043-AC-10"]
+#[test]
+fn handoff_restores_wrapped_carry_and_checks_owner_limits_before_replay() {
+    let nodes = one_atom_nodes();
+    let slots = one_slot();
+    let graph = atom_graph(
+        "mltl.online-prefix/v1",
+        DiscreteExtent::Open { origin: 0 },
+        &nodes,
+        &slots,
+    );
+    let (plan, mut host) = prepare_plan(graph, ExecutionRegistryIdentity::new(1), limits());
+    let property = plan.property();
+    let binding = ExecutionBindingIdentity::new(2);
+    let stream = execution_stream(property);
+    let limits = execution_limits(3);
+    let mut original = ExecutionState::new(property, binding, stream, limits, &mut host).unwrap();
+    for (position, cell) in [
+        AtomCell::Known(false),
+        AtomCell::Known(false),
+        AtomCell::Known(true),
+        AtomCell::Missing(AtomCellIdentity::new(80)),
+        AtomCell::Conflicting(AtomCellIdentity::new(81)),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        host.cell = Some(cell);
+        original
+            .advance(property, transition_input(position as u64), &mut host)
+            .unwrap();
+    }
+    original
+        .record_usage(tl_mltl::ExecutionUsageDelta {
+            captures: 2,
+            evaluation_steps: 7,
+            visited_states: 9,
+            lineage_entries: 5,
+            result_bytes: 100,
+            ..Default::default()
+        })
+        .unwrap();
+    let (header, rows, cells) = carry_data(&original);
+    assert_eq!(
+        rows.iter().map(|row| row.position).collect::<Vec<_>>(),
+        [2, 3, 4]
+    );
+    let input = ExecutionCarryInput {
+        header,
+        rows: &rows,
+        cells: &cells,
+    };
+    let mut restored_host = TestHost {
+        restore_binding: Some((property.key(), binding)),
+        ..TestHost::default()
+    };
+    restored_host.expect_carry(input);
+    let (foreign_plan, _) = prepare_plan(graph, ExecutionRegistryIdentity::new(3), self::limits());
+    let foreign = foreign_plan.property();
+    for (property, binding) in [
+        (foreign, binding),
+        (property, ExecutionBindingIdentity::new(4)),
+    ] {
+        assert_eq!(
+            ExecutionState::restore(property, binding, stream, limits, input, &mut restored_host)
+                .unwrap_err(),
+            ExecutionRestoreError::Execution(ExecutionError::Host(HostStop::HostSpecific(91)))
+        );
+    }
+    let bad_version = ExecutionCarryInput {
+        header: ExecutionCarryHeader {
+            version: u16::MAX,
+            ..header
+        },
+        ..input
+    };
+    assert_eq!(
+        ExecutionState::restore(
+            property,
+            binding,
+            stream,
+            limits,
+            bad_version,
+            &mut restored_host
+        )
+        .unwrap_err(),
+        ExecutionRestoreError::UnsupportedVersion { version: u16::MAX }
+    );
+    restored_host.stop_cancel = Some(HostStop::Cancelled(11));
+    assert_eq!(
+        ExecutionState::restore(property, binding, stream, limits, input, &mut restored_host)
+            .unwrap_err(),
+        ExecutionRestoreError::Execution(ExecutionError::Host(HostStop::Cancelled(11)))
+    );
+    let mut different_cells = cells.clone();
+    different_cells[0] = Some(AtomCell::Known(false));
+    let mut different_header = header;
+    different_header.usage.captures += 1;
+    for mutated in [
+        ExecutionCarryInput {
+            cells: &different_cells,
+            ..input
+        },
+        ExecutionCarryInput {
+            header: different_header,
+            ..input
+        },
+    ] {
+        assert_eq!(
+            ExecutionState::restore(
+                property,
+                binding,
+                stream,
+                limits,
+                mutated,
+                &mut restored_host
+            )
+            .unwrap_err(),
+            ExecutionRestoreError::Execution(ExecutionError::Host(HostStop::HostSpecific(92)))
+        );
+    }
+    let mut malformed = rows.clone();
+    malformed[1].cursor = malformed[0].cursor;
+    let malformed = ExecutionCarryInput {
+        rows: &malformed,
+        ..input
+    };
+    restored_host.expect_carry(malformed);
+    assert_eq!(
+        ExecutionState::restore(
+            property,
+            binding,
+            stream,
+            limits,
+            malformed,
+            &mut restored_host
+        )
+        .unwrap_err(),
+        ExecutionRestoreError::InvalidRow { index: 1 }
+    );
+    let mut impossible_usage = header;
+    impossible_usage.usage.valuations = 3;
+    let impossible = ExecutionCarryInput {
+        header: impossible_usage,
+        ..input
+    };
+    restored_host.expect_carry(impossible);
+    assert_eq!(
+        ExecutionState::restore(
+            property,
+            binding,
+            stream,
+            limits,
+            impossible,
+            &mut restored_host
+        )
+        .unwrap_err(),
+        ExecutionRestoreError::InvalidUsage
+    );
+    restored_host.expect_carry(input);
+    assert!(matches!(
+        ExecutionState::restore(
+            property,
+            binding,
+            stream,
+            ExecutionLimits {
+                max_storage_bytes: 1,
+                ..limits
+            },
+            input,
+            &mut restored_host
+        ),
+        Err(ExecutionRestoreError::Execution(
+            ExecutionError::StorageLimitTooSmall { limit: 1, .. }
+        ))
+    ));
+    assert_eq!(restored_host.availability_reads, 0);
+    let mut restored =
+        ExecutionState::restore(property, binding, stream, limits, input, &mut restored_host)
+            .unwrap();
+    assert_eq!(restored_host.reads, 0, "restoring never reruns atom reads");
+    assert_eq!(carry_data(&restored), (header, rows, cells));
+    assert_eq!(
+        restored.advance(property, transition_input(4), &mut restored_host),
+        Err(ExecutionError::PositionOrder)
+    );
+    host.cell = None;
+    for position in [5, 6] {
+        assert_eq!(
+            original.advance(property, transition_input(position), &mut host),
+            restored.advance(property, transition_input(position), &mut restored_host)
+        );
+        assert_eq!(carry_data(&original), carry_data(&restored));
+    }
+    assert_eq!(restored_host.reads, 2);
+}
+
+#[doc = "Trace: TC-208, FR-043-AC-11"]
+#[test]
+fn handoff_undo_restores_overwritten_rows_and_requires_original_lifo_state() {
+    let nodes = one_atom_nodes();
+    let slots = one_slot();
+    let graph = atom_graph(
+        "mltl.online-prefix/v1",
+        DiscreteExtent::Open { origin: 0 },
+        &nodes,
+        &slots,
+    );
+    let (plan, mut host) = prepare_plan(graph, ExecutionRegistryIdentity::new(1), limits());
+    let property = plan.property();
+    let mut state = ExecutionState::new(
+        property,
+        ExecutionBindingIdentity::new(1),
+        execution_stream(property),
+        execution_limits(2),
+        &mut host,
+    )
+    .unwrap();
+    let mut foreign = ExecutionState::new(
+        property,
+        ExecutionBindingIdentity::new(1),
+        execution_stream(property),
+        execution_limits(2),
+        &mut host,
+    )
+    .unwrap();
+    for position in [0, 1] {
+        host.value = position == 0;
+        state
+            .advance(property, transition_input(position), &mut host)
+            .unwrap();
+    }
+    let prior = carry_data(&state);
+    host.fail_read = Some(HostStop::ReadFailure(21));
+    assert_eq!(
+        state
+            .advance_reversible(property, transition_input(2), &mut host)
+            .unwrap_err(),
+        ExecutionError::Host(HostStop::ReadFailure(21))
+    );
+    assert_eq!(carry_data(&state), prior);
+    let (_, Some(mut first)) = state
+        .advance_reversible(property, transition_input(2), &mut host)
+        .unwrap()
+    else {
+        panic!("first mutation requires undo")
+    };
+    let (_, Some(mut second)) = state
+        .advance_reversible(property, transition_input(3), &mut host)
+        .unwrap()
+    else {
+        panic!("second mutation requires undo")
+    };
+    let mut usage = state
+        .record_usage_reversible(tl_mltl::ExecutionUsageDelta {
+            captures: 1,
+            evaluation_steps: 4,
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(
+        foreign.rollback(&mut first),
+        Err(ExecutionRollbackError::ForeignState)
+    );
+    assert_eq!(
+        state.rollback(&mut first),
+        Err(ExecutionRollbackError::OutOfOrder)
+    );
+    assert_eq!(
+        state.rollback(&mut second),
+        Err(ExecutionRollbackError::OutOfOrder)
+    );
+    let reads = host.reads;
+    state.rollback(&mut usage).unwrap();
+    state.rollback(&mut second).unwrap();
+    state.rollback(&mut first).unwrap();
+    assert_eq!(host.reads, reads);
+    assert_eq!(carry_data(&state), prior);
+    state
+        .advance(property, transition_input(2), &mut host)
+        .unwrap();
+    assert_eq!(
+        state.rollback(&mut first),
+        Err(ExecutionRollbackError::Consumed)
+    );
+}
+
+#[doc = "Trace: TC-207, TC-208, FR-043-AC-10, FR-043-AC-11"]
+#[test]
+fn handoff_closed_synthetic_overwrite_restores_carry_without_observing() {
+    let nodes = one_atom_nodes();
+    let slots = one_slot();
+    let graph = atom_graph(
+        "mltl.closed-trace/v1",
+        DiscreteExtent::Closed { last: 0 },
+        &nodes,
+        &slots,
+    );
+    let (plan, mut host) = prepare_plan(graph, ExecutionRegistryIdentity::new(1), limits());
+    let property = plan.property();
+    let binding = ExecutionBindingIdentity::new(1);
+    let stream = execution_stream(property);
+    let limits = execution_limits(1);
+    let mut state = ExecutionState::new(property, binding, stream, limits, &mut host).unwrap();
+    state
+        .advance(property, transition_input(0), &mut host)
+        .unwrap();
+    let prior = carry_data(&state);
+    let prior_callbacks = (host.availability_reads, host.reads);
+    let (result, undo) = state
+        .advance_reversible(property, transition_input(1), &mut host)
+        .unwrap();
+    assert_eq!(result, AdvanceResult::SyntheticFalse);
+    assert_eq!((host.availability_reads, host.reads), prior_callbacks);
+    let (header, rows, cells) = carry_data(&state);
+    assert_eq!(cells, [None]);
+    assert_eq!((header.usage.positions, header.usage.valuations), (2, 1));
+    let input = ExecutionCarryInput {
+        header,
+        rows: &rows,
+        cells: &cells,
+    };
+    let mut restored_host = TestHost {
+        restore_binding: Some((property.key(), binding)),
+        ..TestHost::default()
+    };
+    restored_host.expect_carry(input);
+    let restored =
+        ExecutionState::restore(property, binding, stream, limits, input, &mut restored_host)
+            .unwrap();
+    let impossible = ExecutionCarryInput {
+        header: ExecutionCarryHeader {
+            usage: tl_mltl::ExecutionUsage {
+                valuations: 2,
+                ..header.usage
+            },
+            ..header
+        },
+        ..input
+    };
+    // Authenticated shape alone cannot account for a second observation.
+    restored_host.expect_carry(impossible);
+    assert_eq!(
+        ExecutionState::restore(
+            property,
+            binding,
+            stream,
+            limits,
+            impossible,
+            &mut restored_host
+        )
+        .unwrap_err(),
+        ExecutionRestoreError::InvalidUsage
+    );
+    assert_eq!(carry_data(&restored), (header, rows, cells));
+    assert_eq!(restored_host.reads, 0);
+    state.rollback(&mut undo.unwrap()).unwrap();
+    assert_eq!(carry_data(&state), prior);
+}
+
+#[doc = "Trace: TC-207, FR-043-AC-10"]
+#[test]
+fn handoff_closed_wrapped_usage_respects_cutoff_and_sparse_positions() {
+    let nodes = one_atom_nodes();
+    let slots = one_slot();
+    let graph = atom_graph(
+        "mltl.closed-trace/v1",
+        DiscreteExtent::Closed { last: 10 },
+        &nodes,
+        &slots,
+    );
+    let (plan, mut host) = prepare_plan(graph, ExecutionRegistryIdentity::new(1), limits());
+    let property = plan.property();
+    let binding = ExecutionBindingIdentity::new(1);
+    let stream = ExecutionStream {
+        origin: 2,
+        cutoff: Some(3),
+        ..execution_stream(property)
+    };
+    let limits = execution_limits(1);
+    let mut state = ExecutionState::new(property, binding, stream, limits, &mut host).unwrap();
+    for position in [3, 6, 7, 9] {
+        state
+            .advance(property, transition_input(position), &mut host)
+            .unwrap();
+    }
+    let (header, rows, cells) = carry_data(&state);
+    assert_eq!((header.usage.positions, header.usage.valuations), (4, 1));
+    let input = ExecutionCarryInput {
+        header,
+        rows: &rows,
+        cells: &cells,
+    };
+    let mut restore_host = TestHost {
+        restore_binding: Some((property.key(), binding)),
+        ..TestHost::default()
+    };
+    // Three visits could be real by the row count alone, but there are only
+    // two possible observations between origin and cutoff.
+    let impossible = ExecutionCarryInput {
+        header: ExecutionCarryHeader {
+            usage: tl_mltl::ExecutionUsage {
+                valuations: 3,
+                ..header.usage
+            },
+            ..header
+        },
+        ..input
+    };
+    restore_host.expect_carry(impossible);
+    assert_eq!(
+        ExecutionState::restore(
+            property,
+            binding,
+            stream,
+            limits,
+            impossible,
+            &mut restore_host
+        )
+        .unwrap_err(),
+        ExecutionRestoreError::InvalidUsage
+    );
+    assert_eq!(restore_host.reads, 0);
+    restore_host.expect_carry(input);
+    let restored =
+        ExecutionState::restore(property, binding, stream, limits, input, &mut restore_host)
+            .unwrap();
+    assert_eq!(carry_data(&restored), (header, rows, cells));
+}
+
+#[cfg(feature = "infinite-trace")]
+#[doc = "Trace: TC-207, FR-043-AC-10"]
+#[test]
+fn handoff_restores_lasso_closing_row_without_observing() {
+    let nodes = one_atom_nodes();
+    let slots = one_slot();
+    let graph = atom_graph(
+        "mltl.infinite-trace/v1",
+        DiscreteExtent::Open { origin: 0 },
+        &nodes,
+        &slots,
+    );
+    let (plan, mut host) = prepare_plan(graph, ExecutionRegistryIdentity::new(1), limits());
+    let property = plan.property();
+    let binding = ExecutionBindingIdentity::new(1);
+    let stream = execution_stream(property);
+    let limits = execution_limits(3);
+    let mut state = ExecutionState::new(property, binding, stream, limits, &mut host).unwrap();
+    state
+        .advance(property, transition_input(0), &mut host)
+        .unwrap();
+    host.value = true;
+    state
+        .advance(property, transition_input(1), &mut host)
+        .unwrap();
+    let closing = AdvanceInput {
+        cursor: 4,
+        closes_loop: true,
+        loop_start: Some(0),
+        ..transition_input(0)
+    };
+    state.advance(property, closing, &mut host).unwrap();
+    let (header, rows, cells) = carry_data(&state);
+    assert_eq!((header.usage.positions, header.usage.valuations), (3, 2));
+    assert_eq!(
+        cells,
+        [
+            Some(AtomCell::Known(false)),
+            Some(AtomCell::Known(true)),
+            Some(AtomCell::Known(false))
+        ]
+    );
+    let input = ExecutionCarryInput {
+        header,
+        rows: &rows,
+        cells: &cells,
+    };
+    let mut restored_host = TestHost {
+        restore_binding: Some((property.key(), binding)),
+        ..TestHost::default()
+    };
+    restored_host.expect_carry(input);
+    let restored =
+        ExecutionState::restore(property, binding, stream, limits, input, &mut restored_host)
+            .unwrap();
+    assert_eq!(restored_host.reads, 0);
+    assert_eq!(carry_data(&restored), (header, rows, cells));
+}
+
+#[doc = "Trace: TC-210, FR-044-AC-13"]
+#[test]
+fn bounded_future_residual_checks_finite_tail_position() {
+    let nodes = [
+        one_atom_nodes()[0],
+        DiscreteNode {
+            occurrence_index: 1,
+            subformula: PreparedSubformulaIdentity::new(1002),
+            kind: DiscreteNodeKind::Future {
+                interval: DiscreteInterval {
+                    start: 1,
+                    end: Some(1),
+                },
+                operand: 0,
+            },
+        },
+    ];
+    let slots = one_slot();
+    let evaluation = DiscreteEvaluationLimits {
+        max_diagnostic_polls: 10,
+        max_work: 100,
+        max_completions: 1,
+        max_scratch_bytes: 16_384,
+    };
+    for origin in [u64::MAX - 1, u64::MAX] {
+        let graph = atom_graph(
+            "mltl.online-prefix/v1",
+            DiscreteExtent::Open { origin },
+            &nodes,
+            &slots,
+        );
+        let (plan, _) = prepare_plan(graph, ExecutionRegistryIdentity::new(1), limits());
+        let property = plan.property();
+        let stream = execution_stream(property);
+        let binding = ExecutionBindingIdentity::new(1);
+        let mut host = TestHost {
+            value: true,
+            ..TestHost::default()
+        };
+        let mut retained =
+            ExecutionState::new(property, binding, stream, execution_limits(1), &mut host).unwrap();
+        let mut residual = property
+            .residual_program()
+            .unwrap()
+            .start(
+                binding,
+                stream,
+                execution_limits(1),
+                "origin",
+                ResidualLimits {
+                    detail: ResidualDetail::OutcomeOnly,
+                    max_evidence_keys: 1,
+                    max_undo_bytes: 4096,
+                },
+                &mut host,
+            )
+            .unwrap();
+        let input = AdvanceInput {
+            position: origin,
+            ..transition_input(0)
+        };
+        retained.advance(property, input, &mut host).unwrap();
+        drop(residual.advance(input, &mut host).unwrap().1);
+        let closure = ExecutionClosure {
+            last: Some(ExecutionEnd {
+                cursor: input.cursor,
+                position: origin,
+            }),
+        };
+        drop(retained.close(property, closure, &mut host).unwrap());
+        let open = residual_data(&residual);
+        let callbacks = (host.availability_reads, host.reads);
+        let expected = tl_mltl::evaluate_at(
+            property,
+            &retained,
+            input.cursor,
+            DistanceMode::Position,
+            evaluation,
+            &mut host,
+        );
+        if origin == u64::MAX {
+            assert_eq!(
+                expected,
+                Err(tl_mltl::DiscreteEvaluationError::CountOverflow)
+            );
+            assert_eq!(
+                residual.close(closure, evaluation, &mut host).unwrap_err(),
+                ResidualError::Evaluation(tl_mltl::DiscreteEvaluationError::CountOverflow)
+            );
+        } else {
+            let (batch, undo) = residual.close(closure, evaluation, &mut host).unwrap();
+            assert_eq!(batch.evaluation, expected.unwrap());
+            assert_eq!(
+                batch.completed[0].possibilities,
+                DiscreteEvaluationPossibilities::False
+            );
+            assert!(batch.completed[0].support.is_empty());
+            residual.rollback(&mut undo.unwrap()).unwrap();
+        }
+        assert_eq!(residual.execution().closure(), None);
+        assert_eq!(residual_data(&residual), open);
+        assert_eq!((host.availability_reads, host.reads), callbacks);
+    }
+}
+
+#[doc = "Trace: TC-210, FR-044-AC-13"]
+#[test]
+fn bounded_future_residual_preserves_evicted_origin_and_ordered_evidence() {
+    let nodes = [
+        one_atom_nodes()[0],
+        DiscreteNode {
+            occurrence_index: 1,
+            subformula: PreparedSubformulaIdentity::new(1002),
+            kind: DiscreteNodeKind::Future {
+                interval: DiscreteInterval {
+                    start: 1,
+                    end: Some(2),
+                },
+                operand: 0,
+            },
+        },
+    ];
+    let slots = one_slot();
+    let graph = atom_graph(
+        "mltl.online-prefix/v1",
+        DiscreteExtent::Open { origin: 0 },
+        &nodes,
+        &slots,
+    );
+    let (plan, _) = prepare_plan(graph, ExecutionRegistryIdentity::new(1), limits());
+    let property = plan.property();
+    let program = property.residual_program().unwrap();
+    assert_eq!(program.version(), RESIDUAL_PROGRAM_V1);
+    assert_eq!(program.property_key(), property.key());
+    assert_eq!(
+        program.instruction(),
+        ResidualInstruction::ExistsOverPositions {
+            atom: slots[0].identity(),
+            start: 1,
+            end: 2,
+        }
+    );
+    let unsupported_nodes = one_atom_nodes();
+    let unsupported_graph = atom_graph(
+        "mltl.online-prefix/v1",
+        DiscreteExtent::Open { origin: 0 },
+        &unsupported_nodes,
+        &slots,
+    );
+    let (unsupported, _) = prepare_plan(
+        unsupported_graph,
+        ExecutionRegistryIdentity::new(2),
+        limits(),
+    );
+    assert!(unsupported.property().residual_program().is_none());
+    let binding = ExecutionBindingIdentity::new(1);
+    let stream = execution_stream(property);
+    let residual_limits = ResidualLimits {
+        detail: ResidualDetail::OrderedSupport,
+        max_evidence_keys: 2,
+        max_undo_bytes: 4096,
+    };
+    let eval_limits = DiscreteEvaluationLimits {
+        max_diagnostic_polls: 1,
+        max_work: 1_000,
+        max_completions: 4,
+        max_scratch_bytes: 100_000,
+    };
+    let closure = ExecutionClosure {
+        last: Some(ExecutionEnd {
+            cursor: transition_input(3).cursor,
+            position: 3,
+        }),
+    };
+    let inputs = [
+        AtomCell::Missing(AtomCellIdentity::new(83)),
+        AtomCell::Conflicting(AtomCellIdentity::new(84)),
+        AtomCell::Known(true),
+        AtomCell::Known(false),
+    ];
+    let mut retained_host = TestHost::default();
+    let mut residual_host = TestHost::default();
+    let mut retained = ExecutionState::new(
+        property,
+        binding,
+        stream,
+        execution_limits(4),
+        &mut retained_host,
+    )
+    .unwrap();
+    let mut residual = program
+        .start(
+            binding,
+            stream,
+            execution_limits(1),
+            "origin",
+            residual_limits,
+            &mut residual_host,
+        )
+        .unwrap();
+    assert_eq!(residual.activation(), &"origin");
+    let mut last = None;
+    for (position, cell) in inputs.into_iter().enumerate() {
+        let input = transition_input(position as u64);
+        retained_host.cell = Some(cell);
+        residual_host.cell = Some(cell);
+        assert_eq!(
+            retained
+                .advance(property, input, &mut retained_host)
+                .unwrap(),
+            AdvanceResult::Observed
+        );
+        if position == 2 {
+            let before = carry_data(residual.execution());
+            residual_host.cell = Some(AtomCell::Missing(AtomCellIdentity::new(85)));
+            let mut undo = residual
+                .advance(input, &mut residual_host)
+                .unwrap()
+                .1
+                .unwrap();
+            residual.rollback(&mut undo).unwrap();
+            assert_eq!(carry_data(residual.execution()), before);
+            residual_host.cell = Some(cell);
+        }
+        let (result, undo) = residual.advance(input, &mut residual_host).unwrap();
+        assert_eq!(result, AdvanceResult::Observed);
+        last = undo;
+    }
+    let prior = carry_data(residual.execution());
+    assert_eq!(
+        prior.1.iter().map(|row| row.position).collect::<Vec<_>>(),
+        [3]
+    );
+    residual.rollback(last.as_mut().unwrap()).unwrap();
+    assert_eq!(residual.execution().usage().positions, 3);
+    drop(
+        residual
+            .advance(transition_input(3), &mut residual_host)
+            .unwrap()
+            .1,
+    );
+    assert_eq!(carry_data(residual.execution()), prior);
+
+    let retained_reads = (retained_host.reads, retained_host.availability_reads);
+    let residual_reads = (residual_host.reads, residual_host.availability_reads);
+    let mut retained_close = retained
+        .close(property, closure, &mut retained_host)
+        .unwrap();
+    let expected = tl_mltl::evaluate_at(
+        property,
+        &retained,
+        0,
+        DistanceMode::Position,
+        eval_limits,
+        &mut retained_host,
+    )
+    .unwrap();
+    let (actual, undo) = residual
+        .close(closure, eval_limits, &mut residual_host)
+        .unwrap();
+    assert_eq!(actual.completed, expected.completed);
+    let result = &actual.completed[0];
+    assert_eq!(result.position, 0);
+    assert_eq!(
+        result.reason,
+        Some(DiscreteEvaluationReason::ConflictingCell)
+    );
+    assert_eq!(result.possibilities, DiscreteEvaluationPossibilities::True);
+    assert_eq!(result.decisive_position, Some(2));
+    assert_eq!(
+        result
+            .support
+            .iter()
+            .map(|key| key.position)
+            .collect::<Vec<_>>(),
+        [1, 2]
+    );
+    let mut undo = undo.unwrap();
+    residual.rollback(&mut undo).unwrap();
+    assert_eq!(
+        residual.rollback(&mut undo),
+        Err(ExecutionRollbackError::Consumed)
+    );
+    retained.rollback(&mut retained_close).unwrap();
+    assert_eq!(carry_data(residual.execution()), prior);
+    assert_eq!(
+        retained_reads,
+        (retained_host.reads, retained_host.availability_reads)
+    );
+    assert_eq!(
+        residual_reads,
+        (residual_host.reads, residual_host.availability_reads)
+    );
+
+    // The second candidate is a false extension after explicit closure.
+    // It must not contribute an evidence key or require an observation.
+    let mut host = TestHost::default();
+    let mut prefix =
+        ExecutionState::new(property, binding, stream, execution_limits(2), &mut host).unwrap();
+    let mut short_word = ResidualExecution::new(
+        property,
+        binding,
+        stream,
+        execution_limits(1),
+        (),
+        residual_limits,
+        &mut host,
+    )
+    .unwrap();
+    for (position, cell) in inputs[..2].iter().copied().enumerate() {
+        let input = transition_input(position as u64);
+        host.cell = Some(cell);
+        prefix.advance(property, input, &mut host).unwrap();
+        drop(short_word.advance(input, &mut host).unwrap().1);
+    }
+    let reads = host.reads;
+    let end = transition_input(1);
+    let early_closure = ExecutionClosure {
+        last: Some(ExecutionEnd {
+            cursor: end.cursor,
+            position: end.position,
+        }),
+    };
+    drop(prefix.close(property, early_closure, &mut host).unwrap());
+    let early_expected = tl_mltl::evaluate_at(
+        property,
+        &prefix,
+        0,
+        DistanceMode::Position,
+        eval_limits,
+        &mut host,
+    )
+    .unwrap();
+    let (early_actual, undo) = short_word
+        .close(early_closure, eval_limits, &mut host)
+        .unwrap();
+    assert!(undo.is_some());
+    assert_eq!(early_actual.completed, early_expected.completed);
+    let result = &early_actual.completed[0];
+    assert_eq!(result.possibilities, DiscreteEvaluationPossibilities::Both);
+    assert_eq!(
+        result
+            .support
+            .iter()
+            .map(|key| key.position)
+            .collect::<Vec<_>>(),
+        [1]
+    );
+    assert_eq!(result.decisive_atom, None);
+    assert_eq!(host.reads, reads);
+
+    assert_residual_retention_refusals(property, stream, residual_limits, eval_limits);
+}
+
+fn assert_residual_retention_refusals(
+    property: PreparedProperty<'_, '_>,
+    stream: ExecutionStream,
+    residual_limits: ResidualLimits,
+    eval_limits: DiscreteEvaluationLimits,
+) {
+    let binding = ExecutionBindingIdentity::new(1);
+    let mut host = TestHost::default();
+    let mut short = ResidualExecution::new(
+        property,
+        binding,
+        stream,
+        execution_limits(1),
+        (),
+        ResidualLimits {
+            max_evidence_keys: 1,
+            ..residual_limits
+        },
+        &mut host,
+    )
+    .unwrap();
+    drop(short.advance(transition_input(0), &mut host).unwrap().1);
+    let initial = carry_data(short.execution());
+    let initial_reads = host.reads;
+    host.stop_cancel = Some(HostStop::Cancelled(41));
+    assert!(matches!(
+        short.advance(transition_input(1), &mut host),
+        Err(ResidualError::Execution(ExecutionError::Host(
+            HostStop::Cancelled(41)
+        )))
+    ));
+    assert_eq!(carry_data(short.execution()), initial);
+    assert_eq!(host.reads, initial_reads);
+    drop(short.advance(transition_input(1), &mut host).unwrap().1);
+    let before = carry_data(short.execution());
+    let reads = host.reads;
+    assert!(matches!(
+        short.advance(transition_input(1), &mut host),
+        Err(ResidualError::Execution(ExecutionError::PositionOrder))
+    ));
+    host.available = false;
+    let (boundary, undo) = short.advance(transition_input(2), &mut host).unwrap();
+    assert_eq!(boundary, AdvanceResult::OpenBoundary);
+    assert!(undo.is_none());
+    host.available = true;
+    assert!(matches!(
+        short.advance(transition_input(2), &mut host),
+        Err(ResidualError::EvidenceLimit)
+    ));
+    assert_eq!(host.reads, reads);
+    assert_eq!(carry_data(short.execution()), before);
+
+    let end = transition_input(1);
+    let closure = ExecutionClosure {
+        last: Some(ExecutionEnd {
+            cursor: end.cursor,
+            position: end.position,
+        }),
+    };
+    let (batch, undo) = short.close(closure, eval_limits, &mut host).unwrap();
+    assert_eq!(batch.completed.len(), 1);
+    short.rollback(&mut undo.unwrap()).unwrap();
+    assert_eq!(short.execution().closure(), None);
+    assert_eq!(carry_data(short.execution()), before);
+    assert_eq!(host.reads, reads);
+
+    let mut short = ResidualExecution::new(
+        property,
+        binding,
+        stream,
+        execution_limits(1),
+        (),
+        ResidualLimits {
+            max_undo_bytes: 1,
+            ..residual_limits
+        },
+        &mut host,
+    )
+    .unwrap();
+    let before = carry_data(short.execution());
+    assert!(matches!(
+        short.advance(transition_input(0), &mut host),
+        Err(ResidualError::UndoLimit)
+    ));
+    assert_eq!(carry_data(short.execution()), before);
+    assert_eq!(host.reads, reads);
+}
+
+#[doc = "Trace: TC-209, FR-043-AC-12, FR-044-AC-12"]
+#[test]
+fn handoff_explicit_close_uses_same_evaluator_without_fabricating_a_sample() {
+    let nodes = [
+        one_atom_nodes()[0],
+        DiscreteNode {
+            occurrence_index: 1,
+            subformula: PreparedSubformulaIdentity::new(1002),
+            kind: DiscreteNodeKind::Globally {
+                interval: DiscreteInterval {
+                    start: 1,
+                    end: Some(1),
+                },
+                operand: 0,
+            },
+        },
+    ];
+    let slots = one_slot();
+    let graph = atom_graph(
+        "mltl.online-prefix/v1",
+        DiscreteExtent::Open { origin: 0 },
+        &nodes,
+        &slots,
+    );
+    let (plan, mut host) = prepare_plan(graph, ExecutionRegistryIdentity::new(1), limits());
+    let property = plan.property();
+    let binding = ExecutionBindingIdentity::new(1);
+    let mut state = ExecutionState::new(
+        property,
+        binding,
+        execution_stream(property),
+        execution_limits(4),
+        &mut host,
+    )
+    .unwrap();
+    state
+        .advance(property, transition_input(0), &mut host)
+        .unwrap();
+    let eval_limits = DiscreteEvaluationLimits {
+        max_diagnostic_polls: 2,
+        max_work: 1_000,
+        max_completions: 16,
+        max_scratch_bytes: 100_000,
+    };
+    let evaluate = |state: &ExecutionState<'_, '_>, host: &mut TestHost| {
+        tl_mltl::evaluate_at(
+            property,
+            state,
+            0,
+            DistanceMode::Position,
+            eval_limits,
+            host,
+        )
+        .unwrap()
+        .completed[0]
+            .possibilities
+    };
+    let reads = host.reads;
+    assert_eq!(
+        evaluate(&state, &mut host),
+        DiscreteEvaluationPossibilities::Both
+    );
+    assert_eq!(
+        state
+            .close(property, ExecutionClosure { last: None }, &mut host)
+            .unwrap_err(),
+        ExecutionCloseError::EndMismatch
+    );
+    let closure = ExecutionClosure {
+        last: Some(ExecutionEnd {
+            cursor: 0,
+            position: 0,
+        }),
+    };
+    let prior = carry_data(&state);
+    host.stop_cancel = Some(HostStop::Cancelled(11));
+    assert_eq!(
+        state.close(property, closure, &mut host).unwrap_err(),
+        ExecutionCloseError::Host(HostStop::Cancelled(11))
+    );
+    assert_eq!(carry_data(&state), prior);
+    let mut undo = state.close(property, closure, &mut host).unwrap();
+    assert_eq!(state.property_key(), property.key());
+    assert_eq!(state.stream(), prior.0.stream);
+    assert_eq!(state.usage(), prior.0.usage);
+    assert_eq!(
+        evaluate(&state, &mut host),
+        DiscreteEvaluationPossibilities::False
+    );
+    let (header, rows, cells) = carry_data(&state);
+    host.restore_binding = Some((property.key(), binding));
+    let input = ExecutionCarryInput {
+        header,
+        rows: &rows,
+        cells: &cells,
+    };
+    host.expect_carry(input);
+    let restored = ExecutionState::restore(
+        property,
+        binding,
+        execution_stream(property),
+        execution_limits(4),
+        input,
+        &mut host,
+    )
+    .unwrap();
+    assert_eq!(
+        evaluate(&restored, &mut host),
+        DiscreteEvaluationPossibilities::False
+    );
+    assert_eq!(
+        state.close(property, closure, &mut host).unwrap_err(),
+        ExecutionCloseError::AlreadyClosed
+    );
+    assert_eq!(
+        state.advance(property, transition_input(1), &mut host),
+        Err(ExecutionError::StreamFinished)
+    );
+    state.rollback(&mut undo).unwrap();
+    assert_eq!(carry_data(&state), prior);
+    assert_eq!(
+        evaluate(&state, &mut host),
+        DiscreteEvaluationPossibilities::Both
+    );
+    assert_eq!(host.reads, reads);
+}
+
+#[doc = "Trace: FR-043-AC-1, FR-043-AC-2, FR-043-AC-7"]
 #[test]
 fn prepared_property_is_registry_scoped_and_preserves_occurrence_identity() {
     let nodes = one_atom_nodes();
@@ -1397,7 +3090,7 @@ fn prepared_property_is_registry_scoped_and_preserves_occurrence_identity() {
     );
 }
 
-// Trace: FR-043-AC-2, FR-043-AC-4
+#[doc = "Trace: FR-043-AC-2, FR-043-AC-4"]
 #[test]
 fn repeated_occurrences_keep_distinct_identities_while_reusing_one_slot_read() {
     let nodes = [
@@ -1457,7 +3150,7 @@ fn repeated_occurrences_keep_distinct_identities_while_reusing_one_slot_read() {
     assert_eq!(host.reads, 1);
 }
 
-// Trace: FR-043-AC-2, FR-043-AC-4
+#[doc = "Trace: FR-043-AC-2, FR-043-AC-4"]
 #[test]
 fn unknown_cells_keep_their_binding_local_slot_keys() {
     let nodes = [
@@ -1586,7 +3279,7 @@ fn unknown_cells_keep_their_binding_local_slot_keys() {
     );
 }
 
-// Trace: FR-043-AC-7
+#[doc = "Trace: FR-043-AC-7"]
 #[test]
 fn a_same_key_different_plan_cannot_advance_binding_state() {
     let first_nodes = one_atom_nodes();
@@ -1656,7 +3349,7 @@ fn a_same_key_different_plan_cannot_advance_binding_state() {
     assert_eq!(state.carried_len(), 0);
 }
 
-// Trace: FR-043-AC-3, FR-043-AC-4, FR-043-AC-7, FR-043-AC-8
+#[doc = "Trace: FR-043-AC-3, FR-043-AC-4, FR-043-AC-7, FR-043-AC-8"]
 #[test]
 fn binding_states_advance_independently_with_bounded_long_prefixes() {
     let nodes = one_atom_nodes();
@@ -1788,7 +3481,7 @@ fn binding_states_advance_independently_with_bounded_long_prefixes() {
     assert_eq!(host_b.reads, 5);
 }
 
-// Trace: FR-043-AC-5, FR-043-AC-6
+#[doc = "Trace: FR-043-AC-5, FR-043-AC-6"]
 #[test]
 fn closed_post_end_is_synthetic_false_and_host_stops_do_not_commit() {
     let nodes = one_atom_nodes();
@@ -1861,7 +3554,7 @@ fn closed_post_end_is_synthetic_false_and_host_stops_do_not_commit() {
     assert_eq!(stopped.carried_len(), 0);
 }
 
-// Trace: FR-043-AC-5, FR-043-AC-8
+#[doc = "Trace: FR-043-AC-5, FR-043-AC-8"]
 #[test]
 fn finite_carry_bound_covers_the_plan_past_reach() {
     let nodes = [
@@ -1911,7 +3604,7 @@ fn finite_carry_bound_covers_the_plan_past_reach() {
     );
 }
 
-// Trace: FR-043-AC-5, FR-043-AC-8
+#[doc = "Trace: FR-043-AC-5, FR-043-AC-8"]
 #[test]
 fn unbounded_past_profile_refuses_a_finite_carry_state() {
     let nodes = [
@@ -1957,7 +3650,7 @@ fn unbounded_past_profile_refuses_a_finite_carry_state() {
 }
 
 #[cfg(feature = "infinite-trace")]
-// Trace: FR-043-AC-9
+#[doc = "Trace: FR-043-AC-9"]
 #[test]
 fn lasso_closure_requires_an_earlier_retained_position() {
     let nodes = one_atom_nodes();
@@ -2094,7 +3787,7 @@ fn lasso_closure_requires_an_earlier_retained_position() {
     );
 }
 
-// Trace: FR-043-AC-1, FR-043-AC-5
+#[doc = "Trace: FR-043-AC-1, FR-043-AC-5"]
 #[test]
 fn preparation_refuses_summary_scratch_over_the_host_limit() {
     let nodes = one_atom_nodes();
@@ -2114,7 +3807,7 @@ fn preparation_refuses_summary_scratch_over_the_host_limit() {
     ));
 }
 
-// Trace: FR-043-AC-1, FR-043-AC-2
+#[doc = "Trace: FR-043-AC-1, FR-043-AC-2"]
 #[test]
 fn detached_atoms_do_not_enter_read_order_and_future_reach_does_not_add_history() {
     let nodes = [
@@ -2420,7 +4113,7 @@ fn detached_atoms_do_not_enter_read_order_and_future_reach_does_not_add_history(
     );
 }
 
-// Trace: FR-043-AC-1, FR-043-AC-5
+#[doc = "Trace: FR-043-AC-1, FR-043-AC-5"]
 #[test]
 fn plan_scratch_reservation_is_host_charged_and_released() {
     let nodes = one_atom_nodes();
@@ -2505,7 +4198,7 @@ fn plan_scratch_reservation_is_host_charged_and_released() {
     assert_eq!(host.reserved.load(Ordering::Relaxed), 0);
 }
 
-// Trace: FR-043-AC-5, FR-043-AC-6
+#[doc = "Trace: FR-043-AC-5, FR-043-AC-6"]
 #[test]
 fn cancel_and_work_stops_preserve_payload_and_leave_binding_unadvanced() {
     let nodes = one_atom_nodes();
@@ -2609,7 +4302,7 @@ fn cancel_and_work_stops_preserve_payload_and_leave_binding_unadvanced() {
     );
 }
 
-// Trace: FR-043-AC-6
+#[doc = "Trace: FR-043-AC-6"]
 #[test]
 fn open_boundary_is_not_committed_even_without_atom_slots() {
     let nodes = [DiscreteNode {
@@ -2671,7 +4364,7 @@ fn open_boundary_is_not_committed_even_without_atom_slots() {
     assert_eq!(state.carried_len(), 0);
     assert_eq!(state.usage().positions, 0);
 }
-// Trace: FR-044-AC-5
+#[doc = "Trace: FR-044-AC-5"]
 #[test]
 fn shared_missing_cell_completions_preserve_correlated_boolean_results() {
     let nodes = [
@@ -2751,7 +4444,7 @@ fn shared_missing_cell_completions_preserve_correlated_boolean_results() {
     assert_eq!(outcome.completed[0].support.len(), 1);
 }
 
-// Trace: FR-044-AC-9
+#[doc = "Trace: FR-044-AC-9"]
 #[test]
 fn invalid_interior_anchor_refuses_before_reading_any_atom() {
     let nodes = [DiscreteNode {
@@ -2820,7 +4513,7 @@ fn invalid_interior_anchor_refuses_before_reading_any_atom() {
 }
 
 #[cfg(feature = "infinite-trace")]
-// Trace: FR-044-AC-3
+#[doc = "Trace: FR-044-AC-3"]
 #[test]
 fn next_position_distinguishes_closed_open_and_admitted_lasso_ends() {
     let atom = one_atom_nodes();
@@ -3008,7 +4701,7 @@ fn next_position_distinguishes_closed_open_and_admitted_lasso_ends() {
 }
 
 #[cfg(feature = "infinite-trace")]
-// Trace: FR-044-AC-3, FR-044-AC-5
+#[doc = "Trace: FR-044-AC-3, FR-044-AC-5"]
 #[test]
 fn unbounded_lasso_future_keeps_large_lower_bounds_in_the_cycle() {
     let nodes = [
@@ -3098,7 +4791,7 @@ fn unbounded_lasso_future_keeps_large_lower_bounds_in_the_cycle() {
 }
 
 #[cfg(feature = "infinite-trace")]
-// Trace: FR-044-AC-3, FR-044-AC-5
+#[doc = "Trace: FR-044-AC-3, FR-044-AC-5"]
 #[test]
 fn unbounded_future_does_not_use_a_fabricated_lasso_tail_as_a_witness() {
     let nodes = [
@@ -3199,7 +4892,7 @@ fn unbounded_future_does_not_use_a_fabricated_lasso_tail_as_a_witness() {
 }
 
 #[cfg(feature = "infinite-trace")]
-// Trace: FR-044-AC-3, FR-044-AC-5
+#[doc = "Trace: FR-044-AC-3, FR-044-AC-5"]
 #[test]
 fn unbounded_future_observes_lasso_past_after_its_transient() {
     let nodes = [
@@ -3300,7 +4993,7 @@ fn unbounded_future_observes_lasso_past_after_its_transient() {
 }
 
 #[cfg(feature = "infinite-trace")]
-// Trace: FR-044-AC-4, FR-044-AC-5
+#[doc = "Trace: FR-044-AC-4, FR-044-AC-5"]
 #[test]
 fn counted_lasso_does_not_invent_progress_on_a_zero_count_cycle() {
     let nodes = [
@@ -3390,7 +5083,7 @@ fn counted_lasso_does_not_invent_progress_on_a_zero_count_cycle() {
 }
 
 #[cfg(feature = "infinite-trace")]
-// Trace: FR-044-AC-5, TC-198
+#[doc = "Trace: FR-044-AC-5, TC-198"]
 #[test]
 fn counted_lasso_keeps_tied_past_visits_until_recurrence() {
     let nodes = [
@@ -3509,7 +5202,7 @@ fn counted_lasso_keeps_tied_past_visits_until_recurrence() {
 }
 
 #[cfg(feature = "infinite-trace")]
-// Trace: FR-044-AC-4, FR-044-AC-5
+#[doc = "Trace: FR-044-AC-4, FR-044-AC-5"]
 #[test]
 fn counted_lasso_past_reach_scales_with_rows_per_counted_cycle() {
     let nodes = [
@@ -3600,7 +5293,7 @@ fn counted_lasso_past_reach_scales_with_rows_per_counted_cycle() {
     );
 }
 
-// Trace: FR-044-AC-3
+#[doc = "Trace: FR-044-AC-3"]
 #[test]
 fn open_cutoff_does_not_turn_a_distant_unavailable_future_into_false() {
     let nodes = [
@@ -3682,7 +5375,7 @@ fn open_cutoff_does_not_turn_a_distant_unavailable_future_into_false() {
     );
 }
 
-// Trace: FR-044-AC-3
+#[doc = "Trace: FR-044-AC-3"]
 #[test]
 fn open_unbounded_future_does_not_treat_the_synthetic_tail_as_closed() {
     let nodes = [
@@ -3851,7 +5544,7 @@ fn evaluate_open_single_row(
 }
 
 #[cfg(feature = "infinite-trace")]
-// Trace: FR-044-AC-3
+#[doc = "Trace: FR-044-AC-3"]
 #[test]
 fn open_future_preserves_compound_witnesses_and_tautologies() {
     let compound_nodes = [
@@ -3928,7 +5621,7 @@ fn open_future_preserves_compound_witnesses_and_tautologies() {
 }
 
 #[cfg(feature = "infinite-trace")]
-// Trace: FR-044-AC-3
+#[doc = "Trace: FR-044-AC-3"]
 #[test]
 fn open_suffix_keeps_alternating_gf_obligations_live() {
     let nodes = [
@@ -4132,7 +5825,7 @@ fn open_suffix_keeps_alternating_gf_obligations_live() {
 }
 
 #[cfg(feature = "infinite-trace")]
-// Trace: FR-044-AC-2
+#[doc = "Trace: FR-044-AC-2"]
 #[test]
 fn release_keeps_the_first_resolved_counterwitness() {
     let slots = one_slot();
@@ -4214,7 +5907,7 @@ fn release_keeps_the_first_resolved_counterwitness() {
 }
 
 #[cfg(feature = "infinite-trace")]
-// Trace: FR-044-AC-3
+#[doc = "Trace: FR-044-AC-3"]
 #[test]
 fn observed_infinite_prefix_future_witness_keeps_its_atom_and_position() {
     let nodes = [
@@ -4294,7 +5987,7 @@ fn observed_infinite_prefix_future_witness_keeps_its_atom_and_position() {
     );
 }
 
-// Trace: FR-044-AC-2, FR-044-AC-6
+#[doc = "Trace: TC-193, FR-044-AC-1, FR-044-AC-2, FR-044-AC-6, FR-044-AC-10"]
 #[cfg(feature = "independent-checking")]
 #[test]
 fn short_three_symbol_words_match_the_independent_closed_oracle_at_every_anchor() {
@@ -4516,13 +6209,53 @@ fn short_three_symbol_words_match_the_independent_closed_oracle_at_every_anchor(
                 first_actual_failure, first_expected_failure,
                 "word={values:?}"
             );
+            let ordered: Vec<u64> = anchors.iter().rev().chain(&anchors[..1]).copied().collect();
+            let reads = host.reads;
+            let observations = host.availability_reads;
+            let limits = DiscreteEvaluationLimits {
+                max_diagnostic_polls: 128,
+                max_work: 100_000,
+                max_completions: 128,
+                max_scratch_bytes: 1_000_000,
+            };
+            let reordered = tl_mltl::evaluate_all(
+                property,
+                &state,
+                &ordered,
+                DistanceMode::Position,
+                limits,
+                &mut host,
+            )
+            .expect("repeated and reversed anchors evaluate");
+            assert!(
+                reordered.stopped_at.is_none(),
+                "word={values:?} anchors={ordered:?}: {:?}",
+                reordered.stopped_at
+            );
+            assert_eq!(reordered.completed.len(), ordered.len());
+            for (&anchor, result) in ordered.iter().zip(&reordered.completed) {
+                assert_eq!(*result, actual.completed[usize::try_from(anchor).unwrap()]);
+            }
+            let empty = tl_mltl::evaluate_all(
+                property,
+                &state,
+                &[],
+                DistanceMode::Position,
+                limits,
+                &mut host,
+            )
+            .expect("empty anchor requests evaluate");
+            assert!(empty.stopped_at.is_none());
+            assert!(empty.completed.is_empty());
+            assert_eq!(host.reads, reads);
+            assert_eq!(host.availability_reads, observations);
             checked_words += 1;
         }
     }
     assert_eq!(checked_words, 120);
 }
 
-// Trace: FR-044-AC-2, FR-044-AC-6
+#[doc = "Trace: FR-044-AC-2, FR-044-AC-6"]
 #[cfg(feature = "independent-checking")]
 #[test]
 fn fourteen_closed_formulae_match_both_oracles_on_all_short_words() {
@@ -4726,7 +6459,7 @@ fn fourteen_closed_formulae_match_both_oracles_on_all_short_words() {
     }
 }
 
-// Trace: FR-044-AC-2, FR-044-AC-6
+#[doc = "Trace: TC-193, FR-044-AC-2, FR-044-AC-6"]
 #[cfg(feature = "independent-checking")]
 #[test]
 fn short_three_symbol_histories_match_origin_complete_oracles_at_every_anchor() {
@@ -4924,7 +6657,7 @@ fn short_three_symbol_histories_match_origin_complete_oracles_at_every_anchor() 
 }
 
 #[cfg(feature = "infinite-trace")]
-// Trace: FR-044-AC-5, FR-044-AC-6
+#[doc = "Trace: TC-193, FR-044-AC-5, FR-044-AC-6"]
 #[cfg(feature = "independent-checking")]
 #[test]
 fn all_short_lasso_decompositions_match_the_independent_fixpoint_oracle() {
@@ -5251,7 +6984,7 @@ fn all_short_lasso_decompositions_match_the_independent_fixpoint_oracle() {
     assert_eq!(checked, 102);
 }
 
-// Trace: FR-044-AC-5, FR-044-AC-6
+#[doc = "Trace: FR-044-AC-5, FR-044-AC-6"]
 #[cfg(feature = "infinite-trace")]
 #[cfg(feature = "independent-checking")]
 #[test]
@@ -5474,7 +7207,7 @@ fn ten_infinite_formulae_match_fixpoints_on_all_short_lassos() {
     }
 }
 
-// Trace: FR-044-AC-2
+#[doc = "Trace: FR-044-AC-2"]
 #[test]
 fn until_lower_bound_excludes_earlier_guard_positions_and_selects_witness() {
     let nodes = [
@@ -5645,7 +7378,7 @@ fn until_lower_bound_excludes_earlier_guard_positions_and_selects_witness() {
     );
 }
 
-// Trace: FR-044-AC-5
+#[doc = "Trace: FR-044-AC-5"]
 #[test]
 fn evaluator_stops_when_the_ring_evicted_required_past_history() {
     let nodes = [
@@ -5722,7 +7455,7 @@ fn evaluator_stops_when_the_ring_evicted_required_past_history() {
     ));
 }
 
-// Trace: FR-044-AC-4
+#[doc = "Trace: FR-044-AC-4"]
 #[test]
 fn counted_previous_uses_counted_distance_not_adjacent_storage_row() {
     let nodes = [
@@ -5808,7 +7541,7 @@ fn counted_previous_uses_counted_distance_not_adjacent_storage_row() {
     );
 }
 
-// Trace: FR-042-AC-1, FR-044-AC-2, FR-044-AC-4
+#[doc = "Trace: FR-042-AC-1, FR-044-AC-2, FR-044-AC-4"]
 #[test]
 fn counted_previous_at_origin_matches_once_over_the_false_extension() {
     let slots = [];

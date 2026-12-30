@@ -590,7 +590,7 @@ mod tests {
         .unwrap()
     }
 
-    // Trace: TC-026, FR-007-AC-2, StR-003-VC-2
+    #[doc = "Trace: TC-026, FR-007-AC-2, StR-003-VC-2"]
     #[test]
     fn contextual_mapping_renders_the_exact_shared_signal_name() {
         let document = formula();
@@ -605,7 +605,7 @@ mod tests {
         );
     }
 
-    // Trace: TC-026, FR-007-AC-2, StR-003-VC-2
+    #[doc = "Trace: TC-026, FR-007-AC-2, StR-003-VC-2"]
     #[test]
     fn contextual_mapping_refuses_reserved_names_without_an_expression() {
         let document = formula();
@@ -618,7 +618,7 @@ mod tests {
         ));
     }
 
-    // Trace: TC-026, FR-007-AC-2, StR-003-VC-2
+    #[doc = "Trace: TC-026, FR-007-AC-2, StR-003-VC-2"]
     #[test]
     fn contextual_public_mapping_refusal_has_no_manifest() {
         let document = formula();
@@ -644,7 +644,7 @@ mod tests {
         ));
     }
 
-    // Trace: TC-026, FR-007-AC-2, StR-003-VC-2
+    #[doc = "Trace: TC-026, FR-007-AC-2, StR-003-VC-2"]
     #[test]
     fn contextual_mapping_covers_each_lexical_and_reserved_name_refusal() {
         let document = formula();
@@ -701,7 +701,7 @@ mod tests {
         }
     }
 
-    // Trace: TC-026, FR-007-AC-2, StR-003-VC-2
+    #[doc = "Trace: TC-026, FR-007-AC-2, StR-003-VC-2"]
     #[test]
     fn contextual_mapping_refuses_an_unresolved_proposition_before_rendering() {
         let document = formula();
@@ -720,7 +720,7 @@ mod tests {
         ));
     }
 
-    // Trace: TC-028, TC-029, FR-007-AC-4, FR-007-AC-5
+    #[doc = "Trace: TC-028, TC-029, FR-007-AC-4, FR-007-AC-5"]
     #[test]
     fn contextual_mapping_emits_a_closed_v2_manifest_with_required_catalog_identity() {
         let document = formula();

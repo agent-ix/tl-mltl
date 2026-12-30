@@ -36,7 +36,7 @@ fn trace_from_bits(length: usize, bits: usize) -> Vec<Vec<PropositionId>> {
         .collect()
 }
 
-// Trace: TC-001, FR-001-AC-1, StR-001-VC-1
+#[doc = "Trace: TC-001, FR-001-AC-1, StR-001-VC-1"]
 #[test]
 fn evaluates_boolean_and_unary_temporal_primitives() {
     let interval = Interval::new(1, 2).unwrap();
@@ -69,7 +69,7 @@ fn evaluates_boolean_and_unary_temporal_primitives() {
     assert_eq!(true_future.verdict, TruthValue::True);
 }
 
-// Trace: TC-002, FR-001-AC-1
+#[doc = "Trace: TC-002, FR-001-AC-1"]
 #[test]
 fn evaluates_until_release_and_closed_boundaries() {
     let interval = Interval::new(1, 2).unwrap();
@@ -165,7 +165,7 @@ fn evaluates_until_release_and_closed_boundaries() {
     assert_eq!(nested.verdict, TruthValue::True);
 }
 
-// Trace: TC-002, FR-001-AC-1
+#[doc = "Trace: TC-002, FR-001-AC-1"]
 #[test]
 #[cfg_attr(
     miri,
@@ -250,7 +250,7 @@ fn temporal_lower_bound_windows_match_an_independent_exhaustive_oracle() {
     }
 }
 
-// Trace: TC-003, TC-009, FR-001-AC-2, FR-003-AC-1, FR-005-AC-2
+#[doc = "Trace: TC-003, TC-009, FR-001-AC-2, FR-003-AC-1, FR-005-AC-2"]
 #[test]
 fn evaluates_and_reports_requested_verdict_time() {
     let nodes = [p(0)];
@@ -281,7 +281,7 @@ fn evaluates_and_reports_requested_verdict_time() {
     assert_eq!(prefix.verdict_time, 1);
 }
 
-// Trace: TC-003, FR-001-AC-2, NFR-001-AC-1
+#[doc = "Trace: TC-003, FR-001-AC-2, NFR-001-AC-1"]
 #[test]
 fn preserves_identities_and_deterministic_outcomes() {
     let nodes = [
@@ -310,7 +310,7 @@ fn preserves_identities_and_deterministic_outcomes() {
     assert_eq!(first.proposition_ids, [2, 9]);
 }
 
-// Trace: TC-004, FR-001-AC-3, NFR-001-AC-2
+#[doc = "Trace: TC-004, FR-001-AC-3, NFR-001-AC-2"]
 #[test]
 fn rejects_profile_mismatch_and_work_limits() {
     let nodes = [
@@ -362,7 +362,7 @@ fn rejects_profile_mismatch_and_work_limits() {
     ));
 }
 
-// Trace: TC-006, FR-002-AC-2, NFR-001-AC-2, StR-002-VC-1
+#[doc = "Trace: TC-006, FR-002-AC-2, NFR-001-AC-2, StR-002-VC-1"]
 #[test]
 fn nested_large_bounds_do_not_wrap() {
     let maximum = Interval::new(u32::MAX, u32::MAX).unwrap();
@@ -386,7 +386,7 @@ fn nested_large_bounds_do_not_wrap() {
     assert_eq!(report.required_buffer, report.lookahead + 1);
 }
 
-// Trace: TC-007, FR-002-AC-3
+#[doc = "Trace: TC-007, FR-002-AC-3"]
 #[test]
 fn horizon_report_retains_identities_and_units() {
     let nodes = [
@@ -408,7 +408,7 @@ fn horizon_report_retains_identities_and_units() {
     assert_eq!((report.lookahead, report.required_buffer), (2, 3));
 }
 
-// Trace: TC-008, TC-009, FR-002-AC-1, FR-003-AC-1, FR-003-AC-3, StR-002-VC-1
+#[doc = "Trace: TC-008, TC-009, FR-002-AC-1, FR-003-AC-1, FR-003-AC-3, StR-002-VC-1"]
 #[test]
 fn prefix_semantics_preserve_pending_and_decide_early() {
     let nodes = [
@@ -454,7 +454,7 @@ fn prefix_semantics_preserve_pending_and_decide_early() {
     assert_eq!(deadline_false.horizon, 2);
 }
 
-// Trace: TC-010, FR-003-AC-2
+#[doc = "Trace: TC-010, FR-003-AC-2"]
 #[test]
 fn closing_prefix_matches_closed_trace_evaluation() {
     let nodes = [

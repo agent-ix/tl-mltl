@@ -25,7 +25,7 @@ fn seeds(target: &str) -> Vec<Vec<u8>> {
     names.iter().map(|path| fs::read(path).unwrap()).collect()
 }
 
-// Trace: TC-141, TC-143, FR-030-AC-1, FR-030-AC-2
+#[doc = "Trace: TC-141, TC-143, FR-030-AC-1, FR-030-AC-2"]
 #[test]
 fn lasso_differential_seeds_agree_with_both_references() {
     let all = seeds("lasso_differential");
@@ -35,7 +35,7 @@ fn lasso_differential_seeds_agree_with_both_references() {
     }
 }
 
-// Trace: TC-143, FR-030-AC-2
+#[doc = "Trace: TC-143, FR-030-AC-2"]
 #[test]
 fn partial_valuation_monotone_seeds_keep_conclusive_verdicts() {
     let all = seeds("partial_valuation_monotone");

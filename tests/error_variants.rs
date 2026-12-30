@@ -33,7 +33,7 @@ impl Serialize for Unserializable {
     }
 }
 
-// Trace: TC-176, NFR-001-AC-4
+#[doc = "Trace: TC-176, NFR-001-AC-4"]
 #[test]
 fn owner_codes_invalid_combination_and_encoding_are_produced() {
     let trace_document = |id: &str, instants: Vec<Vec<PropositionId>>| TraceDocument {
@@ -97,7 +97,7 @@ fn event_history(id: &str, revision: u64, length: u64) -> PositionHistoryDocumen
     .unwrap()
 }
 
-// Trace: TC-176, NFR-001-AC-4
+#[doc = "Trace: TC-176, NFR-001-AC-4"]
 #[test]
 fn exact_number_and_clock_unit_refusals_are_produced() {
     assert_eq!(
@@ -193,7 +193,7 @@ fn report(
     )
 }
 
-// Trace: TC-176, NFR-001-AC-4
+#[doc = "Trace: TC-176, NFR-001-AC-4"]
 #[test]
 fn history_requirement_refusals_are_produced() {
     let nodes = once_nodes();
@@ -220,7 +220,7 @@ fn history_requirement_refusals_are_produced() {
 // The formula-identity document bounds the node table, so a table one past
 // its ceiling cannot be identified. Building it is too heavy for Miri.
 #[cfg(not(miri))]
-// Trace: TC-176, NFR-001-AC-4
+#[doc = "Trace: TC-176, NFR-001-AC-4"]
 #[test]
 fn an_unidentifiable_formula_is_refused_by_requirement_analysis() {
     let count = tl_syntax::MAX_FORMULA_DOCUMENT_NODES + 1;
@@ -232,7 +232,7 @@ fn an_unidentifiable_formula_is_refused_by_requirement_analysis() {
     );
 }
 
-// Trace: TC-176, NFR-001-AC-4
+#[doc = "Trace: TC-176, NFR-001-AC-4"]
 #[test]
 fn past_result_validation_refusals_are_produced() {
     let nodes = once_nodes();
@@ -354,7 +354,7 @@ fn past_result_validation_refusals_are_produced() {
     );
 }
 
-// Trace: TC-176, NFR-001-AC-4
+#[doc = "Trace: TC-176, NFR-001-AC-4"]
 #[test]
 fn past_evaluation_refusals_are_produced() {
     let nodes = once_nodes();
@@ -442,7 +442,7 @@ fn past_evaluation_refusals_are_produced() {
 // Future evaluation.
 // ---------------------------------------------------------------------------
 
-// Trace: TC-176, NFR-001-AC-4
+#[doc = "Trace: TC-176, NFR-001-AC-4"]
 #[test]
 fn an_unordered_trace_instant_is_refused() {
     let nodes = vec![Node::new(NodeKind::Proposition {
@@ -497,7 +497,7 @@ mod contextual {
         .unwrap()
     }
 
-    // Trace: TC-176, NFR-001-AC-4
+    #[doc = "Trace: TC-176, NFR-001-AC-4"]
     #[test]
     fn contextual_operations_surface_binding_and_inner_refusals() {
         let nodes = nodes();

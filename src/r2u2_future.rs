@@ -327,7 +327,7 @@ pub fn run_future(repo: &Path, source: &Source<'_>, out: &Path) -> Result<Report
 mod tests {
     use super::*;
 
-    // Trace: TC-100
+    #[doc = "Trace: TC-100"]
     #[test]
     fn the_worst_status_keeps_the_first_of_equal_rank() {
         let order = [
@@ -350,7 +350,7 @@ mod tests {
         );
     }
 
-    // Trace: TC-100
+    #[doc = "Trace: TC-100"]
     #[test]
     fn verdict_symbols_are_t_f_and_question_mark() {
         assert_eq!(sym(Some(true)), 'T');

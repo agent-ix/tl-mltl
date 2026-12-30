@@ -25,7 +25,7 @@ fn schema() -> Value {
     serde_json::from_slice(RECORD_SCHEMA_BYTES).unwrap()
 }
 
-// Trace: TC-187, FR-005-AC-4
+#[doc = "Trace: TC-187, FR-005-AC-4"]
 #[test]
 fn verdicts_match_the_three_example_outcomes() {
     for (name, verdict, profile) in [
@@ -43,7 +43,7 @@ fn verdicts_match_the_three_example_outcomes() {
     }
 }
 
-// Trace: TC-187, FR-005-AC-4
+#[doc = "Trace: TC-187, FR-005-AC-4"]
 #[test]
 fn trace_and_identity_come_from_the_request_file() {
     for name in ["true", "false", "pending"] {
@@ -67,7 +67,7 @@ fn tl_mltl_sha256_hex(bytes: &[u8]) -> String {
         .collect()
 }
 
-// Trace: TC-187, FR-005-AC-4
+#[doc = "Trace: TC-187, FR-005-AC-4"]
 #[test]
 fn a_changed_trace_changes_the_verdict() {
     let mut request: Value =
@@ -77,7 +77,7 @@ fn a_changed_trace_changes_the_verdict() {
     assert_eq!(serde_json::to_value(record).unwrap()["verdict"], "False");
 }
 
-// Trace: TC-187, FR-005-AC-4
+#[doc = "Trace: TC-187, FR-005-AC-4"]
 #[test]
 fn record_fields_equal_the_schema_fields() {
     let schema = schema();
@@ -138,7 +138,7 @@ fn type_allows(property: &Value, value: &Value) -> bool {
     }
 }
 
-// Trace: TC-187, FR-005-AC-4
+#[doc = "Trace: TC-187, FR-005-AC-4"]
 #[test]
 fn every_record_value_satisfies_its_schema_property() {
     let schema = schema();
@@ -159,7 +159,7 @@ fn every_record_value_satisfies_its_schema_property() {
     }
 }
 
-// Trace: TC-187, FR-005-AC-4
+#[doc = "Trace: TC-187, FR-005-AC-4"]
 #[test]
 fn schema_enums_name_every_verdict_and_profile_the_tool_emits() {
     let schema = schema();
@@ -183,7 +183,7 @@ fn schema_enums_name_every_verdict_and_profile_the_tool_emits() {
     );
 }
 
-// Trace: TC-187, FR-005-AC-4
+#[doc = "Trace: TC-187, FR-005-AC-4"]
 #[test]
 fn formula_interval_is_the_root_operator_interval() {
     for name in ["true", "false", "pending"] {
@@ -198,7 +198,7 @@ fn formula_interval_is_the_root_operator_interval() {
     assert!(serde_json::to_value(record).unwrap()["formulaInterval"].is_null());
 }
 
-// Trace: TC-187, FR-005-AC-4
+#[doc = "Trace: TC-187, FR-005-AC-4"]
 #[test]
 fn a_non_evaluate_request_is_refused() {
     let mut request: Value =
@@ -217,7 +217,7 @@ fn run_example(arguments: &[&std::ffi::OsStr]) -> std::process::Output {
         .unwrap()
 }
 
-// Trace: TC-187, FR-005-AC-4
+#[doc = "Trace: TC-187, FR-005-AC-4"]
 #[test]
 fn the_example_writes_the_same_record_to_stdout_and_to_a_named_file() {
     let request = fixture("pending");
@@ -233,7 +233,7 @@ fn the_example_writes_the_same_record_to_stdout_and_to_a_named_file() {
     assert_eq!(printed, record_of("pending"));
 }
 
-// Trace: TC-187, FR-005-AC-4
+#[doc = "Trace: TC-187, FR-005-AC-4"]
 #[test]
 fn a_refusal_exits_two_with_one_stderr_line_and_no_stdout() {
     let directory = tempfile::tempdir().unwrap();
@@ -257,7 +257,7 @@ fn json_names(directory: &str) -> BTreeSet<String> {
         .collect()
 }
 
-// Trace: TC-187, FR-005-AC-4
+#[doc = "Trace: TC-187, FR-005-AC-4"]
 /// Every request is checked against the manifest and its committed record is compared with the
 /// record the evaluator builds now. `toolchain.version` is normalized to this build's version so a
 /// release bump never requires regenerating the records; every other field must match exactly.
@@ -322,7 +322,7 @@ fn corpus_records_are_regenerated_from_the_corpus_requests() {
     }
 }
 
-// Trace: TC-187, FR-005-AC-4
+#[doc = "Trace: TC-187, FR-005-AC-4"]
 #[test]
 fn figures_bind_only_checked_corpus_records() {
     let figures = std::fs::read_to_string(
