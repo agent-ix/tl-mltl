@@ -2606,6 +2606,24 @@ fn temporal_zero_count_bounded_future_recurs_only_with_owner_admission() {
         )
         .expect("owner-admitted zero-count loop keeps the bounded obligation recurrent");
     assert!(!looped.is_empty());
+    assert_eq!(
+        program.advance_checked_loop(
+            binding,
+            &first[0].state,
+            closure,
+            temporal_limits,
+            &ExactLoopAdmission {
+                target: first[0].state.clone(),
+                root: program.positive_root(),
+                binding,
+                closing_position: 2,
+                counted_edge: false,
+            },
+            None,
+        ),
+        Err(tl_mltl::discrete::TemporalError::InvalidClosure),
+        "a loan scoped to another closing visit is refused"
+    );
 
     let closed_extent = DiscreteExtent::Closed { last: 0 };
     let closed_graph = atom_graph("mltl.closed-trace/v1", closed_extent, &nodes, &slots);
@@ -2643,6 +2661,91 @@ fn temporal_zero_count_bounded_future_recurs_only_with_owner_admission() {
         closed.is_empty(),
         "no successor can extend past finite closure"
     );
+
+    let until_nodes = [
+        DiscreteNode {
+            occurrence_index: 0,
+            subformula: PreparedSubformulaIdentity::new(98_111),
+            kind: DiscreteNodeKind::Atom { slot: 0 },
+        },
+        DiscreteNode {
+            occurrence_index: 1,
+            subformula: PreparedSubformulaIdentity::new(98_112),
+            kind: DiscreteNodeKind::Atom { slot: 1 },
+        },
+        DiscreteNode {
+            occurrence_index: 2,
+            subformula: PreparedSubformulaIdentity::new(98_113),
+            kind: DiscreteNodeKind::Until {
+                interval: DiscreteInterval {
+                    start: 0,
+                    end: Some(0),
+                },
+                left: 0,
+                right: 1,
+            },
+        },
+    ];
+    let until_slots = [
+        DiscreteAtomSlot::new(AtomSlotIdentity::new(98_111)),
+        DiscreteAtomSlot::new(AtomSlotIdentity::new(98_112)),
+    ];
+    let until_graph = atom_graph(
+        "tl-syntax.mixed-finite/v1",
+        extent,
+        &until_nodes,
+        &until_slots,
+    );
+    let (until_plan, _host) = prepare_plan(
+        until_graph,
+        ExecutionRegistryIdentity::new(98_111),
+        limits(),
+    );
+    let until_program =
+        TemporalProgram::compile(until_plan.property()).expect("bounded until compiles");
+    let until_first = until_program
+        .initial_for_binding(
+            until_program.positive_root(),
+            binding,
+            context,
+            TemporalObservation {
+                position: 0,
+                progressed: true,
+                counted_edge: false,
+                active: true,
+                closure: TemporalClosure::Open,
+                atoms: &[AtomCell::Known(true), AtomCell::Known(false)],
+            },
+            temporal_limits,
+        )
+        .expect("until retains its zero-count continuation");
+    assert_eq!(until_first.len(), 1);
+    let until_loop = until_program
+        .advance_checked_loop(
+            binding,
+            &until_first[0].state,
+            TemporalObservation {
+                position: 1,
+                progressed: true,
+                counted_edge: false,
+                active: false,
+                closure: TemporalClosure::Loop {
+                    target: &until_first[0].state,
+                },
+                atoms: &[AtomCell::Known(true), AtomCell::Known(false)],
+            },
+            temporal_limits,
+            &ExactLoopAdmission {
+                target: until_first[0].state.clone(),
+                root: until_program.positive_root(),
+                binding,
+                closing_position: 1,
+                counted_edge: false,
+            },
+            None,
+        )
+        .expect("authorized zero-count U recurrence advances");
+    assert!(!until_loop.is_empty());
 }
 
 #[doc = "Trace: FR-114-AC-2"]
@@ -2873,27 +2976,15 @@ fn temporal_progression_work_limit_covers_all_anchored_samples() {
         closure: TemporalClosure::Open,
         atoms: &[AtomCell::Known(false)],
     };
-    let exact_work = (1..=512)
-        .find(|max_work| {
-            program
-                .advance(
-                    &initial[0].state,
-                    advance_observation,
-                    TemporalLimits {
-                        max_work: *max_work,
-                        ..broad_limits
-                    },
-                )
-                .is_ok()
-        })
-        .expect("nested anchored progression has a finite work bound");
-    println!("nested temporal work threshold: {exact_work}");
+    // Independent short-product count: 15 visits across the parent, past-plan,
+    // anchored-sample and future-branch transitions.
+    const NESTED_WORK_VISITS: u64 = 15;
     assert_eq!(
         program.advance(
             &initial[0].state,
             advance_observation,
             TemporalLimits {
-                max_work: exact_work - 1,
+                max_work: NESTED_WORK_VISITS - 1,
                 ..broad_limits
             }
         ),
@@ -2905,7 +2996,7 @@ fn temporal_progression_work_limit_covers_all_anchored_samples() {
             &initial[0].state,
             advance_observation,
             TemporalLimits {
-                max_work: exact_work,
+                max_work: NESTED_WORK_VISITS,
                 ..broad_limits
             }
         )
