@@ -497,7 +497,7 @@ fn temporal_each_activation_state_advances_only_its_own_lane() {
                 counted_edge: true,
                 active: true,
                 closure: TemporalClosure::Open,
-                atoms: &[AtomCell::Known(false)],
+                atoms: &[AtomCell::Known(true)],
             },
             limits,
         )
