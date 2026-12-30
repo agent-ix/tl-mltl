@@ -1983,7 +1983,7 @@ fn temporal_reference_derives_deferred_future_inside_past_state() {
     let mut nodes = Vec::new();
     let root = lower_discrete_oracle_formula(&formula, &mut nodes);
     let slots = one_slot();
-    let extent = DiscreteExtent::Closed { last: 1 };
+    let extent = DiscreteExtent::Open { origin: 0 };
     let graph = DiscreteGraphInput {
         edition: DISCRETE_GRAPH_V1,
         profile: "tl-syntax.mixed-finite/v1",
@@ -2000,7 +2000,7 @@ fn temporal_reference_derives_deferred_future_inside_past_state() {
         stream: ExecutionStream {
             extent,
             origin: 0,
-            cutoff: Some(1),
+            cutoff: None,
             active: true,
         },
         distance: DistanceMode::Position,
@@ -2118,7 +2118,7 @@ fn temporal_reference_derives_deferred_future_inside_past_state() {
                 progressed: true,
                 counted_edge: true,
                 active: false,
-                closure: TemporalClosure::Finite,
+                closure: TemporalClosure::Open,
                 atoms: &[AtomCell::Known(true)],
             },
             limits,
