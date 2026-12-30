@@ -231,7 +231,7 @@ fn temporal_future_progression_emits_witness_and_continue_successors_in_order() 
 
 #[doc = "Trace: FR-114-AC-6"]
 #[test]
-fn each_activation_state_advances_only_its_own_lane() {
+fn temporal_each_activation_state_advances_only_its_own_lane() {
     let nodes = [DiscreteNode {
         occurrence_index: 0,
         subformula: PreparedSubformulaIdentity::new(329),
@@ -309,7 +309,7 @@ fn each_activation_state_advances_only_its_own_lane() {
 
 #[doc = "Trace: FR-114-AC-2"]
 #[test]
-fn finite_closure_settles_future_intervals_without_synthetic_observations() {
+fn temporal_finite_closure_settles_future_intervals_without_synthetic_observations() {
     let extent = DiscreteExtent::Closed { last: 0 };
     let slots = one_slot();
     let temporal_limits = TemporalLimits {
@@ -408,7 +408,7 @@ fn finite_closure_settles_future_intervals_without_synthetic_observations() {
 
 #[doc = "Trace: FR-114-AC-4, FR-114-AC-7"]
 #[test]
-fn nested_and_dual_acceptance_marks_follow_short_word_equations() {
+fn temporal_nested_and_dual_acceptance_marks_follow_short_word_equations() {
     let slots = one_slot();
     let extent = DiscreteExtent::Open { origin: 0 };
     let context = TemporalBindingContext {
