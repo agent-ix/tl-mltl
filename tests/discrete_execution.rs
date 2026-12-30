@@ -2081,7 +2081,7 @@ fn temporal_same_program_states_keep_binding_local_past_history() {
     ];
     let slots = one_slot();
     let extent = DiscreteExtent::Open { origin: 0 };
-    let graph = atom_graph("mltl.origin-complete-history/v1", extent, &nodes, &slots);
+    let graph = atom_graph("tl-syntax.mixed-finite/v1", extent, &nodes, &slots);
     let (plan, _host) = prepare_plan(graph, ExecutionRegistryIdentity::new(99_001), limits());
     let program = TemporalProgram::compile(plan.property()).expect("shared program compiles");
     let context = TemporalBindingContext {
