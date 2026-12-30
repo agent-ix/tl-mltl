@@ -105,7 +105,7 @@ fn temporal_compiler_exposes_both_polarities_for_every_operator() {
     };
 
     macro_rules! check {
-        ($nodes:expr, $positive:expr, $negative:expr) => {{
+        ($nodes:expr, $positive:expr, $negative:expr $(,)?) => {{
             let nodes = $nodes;
             let program = compile(nodes);
             let positive_root = program.rows()[program.positive_root() as usize];
