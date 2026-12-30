@@ -10,7 +10,8 @@ use tl_mltl::discrete::{
     ExecutionCarryHeader, ExecutionCarryInput, ExecutionCloseError, ExecutionClosure, ExecutionEnd,
     ExecutionRestoreError, ExecutionRestoreHost, ExecutionRollbackError, PreparedPropertyKey,
     TemporalActivationMode, TemporalBindingContext, TemporalBindingIdentity, TemporalClosure,
-    TemporalFormulaKind, TemporalLimits, TemporalMark, TemporalObservation, TemporalProgram,
+    TemporalFormulaKind, TemporalLimits, TemporalLoopAdmission, TemporalLoopScope, TemporalMark,
+    TemporalObservation, TemporalProgram, TemporalState,
 };
 use tl_mltl::{
     AdvanceInput, AdvanceResult, AtomCell, AtomCellIdentity, DiscreteEvaluationLimits,
@@ -2451,7 +2452,8 @@ fn temporal_machine_keeps_counted_distance_and_loop_closure_explicit() {
         )
         .expect("open loop prefix progresses");
     let looped = loop_program
-        .advance(
+        .advance_checked_loop(
+            TemporalBindingIdentity::new(0),
             &first[0].state,
             TemporalObservation {
                 position: 1,
@@ -2464,11 +2466,168 @@ fn temporal_machine_keeps_counted_distance_and_loop_closure_explicit() {
                 atoms: &[AtomCell::Known(false)],
             },
             temporal_limits,
+            &ExactLoopAdmission {
+                target: first[0].state.clone(),
+                root: loop_program.positive_root(),
+                binding: TemporalBindingIdentity::new(0),
+                closing_position: 1,
+                counted_edge: true,
+            },
+            None,
         )
         .expect("explicit loop target is accepted");
     assert!(looped
         .iter()
         .all(|transition| { transition.loop_target.as_ref() == Some(&first[0].state) }));
+}
+
+struct ExactLoopAdmission {
+    target: TemporalState,
+    root: u64,
+    binding: TemporalBindingIdentity,
+    closing_position: u64,
+    counted_edge: bool,
+}
+
+impl TemporalLoopAdmission for ExactLoopAdmission {
+    fn admits(&self, scope: &TemporalLoopScope<'_>) -> bool {
+        scope.target() == &self.target
+            && scope.target_position() == 0
+            && scope.closing_position() == self.closing_position
+            && scope.counted_edge() == self.counted_edge
+            && scope.root() == self.root
+            && scope.binding() == self.binding
+    }
+}
+
+#[doc = "Trace: FR-114-AC-2, FR-114-AC-5"]
+#[test]
+fn temporal_zero_count_bounded_future_recurs_only_with_owner_admission() {
+    let nodes = [
+        DiscreteNode {
+            occurrence_index: 0,
+            subformula: PreparedSubformulaIdentity::new(98_101),
+            kind: DiscreteNodeKind::Atom { slot: 0 },
+        },
+        DiscreteNode {
+            occurrence_index: 1,
+            subformula: PreparedSubformulaIdentity::new(98_102),
+            kind: DiscreteNodeKind::Future {
+                interval: DiscreteInterval {
+                    start: 0,
+                    end: Some(0),
+                },
+                operand: 0,
+            },
+        },
+    ];
+    let slots = one_slot();
+    let extent = DiscreteExtent::Open { origin: 0 };
+    let graph = atom_graph("tl-syntax.mixed-finite/v1", extent, &nodes, &slots);
+    let (plan, _host) = prepare_plan(graph, ExecutionRegistryIdentity::new(98_101), limits());
+    let program = TemporalProgram::compile(plan.property()).expect("bounded formula compiles");
+    let binding = TemporalBindingIdentity::new(98_101);
+    let context = TemporalBindingContext {
+        stream: ExecutionStream {
+            extent,
+            origin: 0,
+            cutoff: None,
+            active: true,
+        },
+        distance: DistanceMode::Counted,
+        activation: TemporalActivationMode::Origin,
+    };
+    let limits = TemporalLimits {
+        max_states: 4,
+        max_marks: 8,
+        max_work: 64,
+        max_past_positions: 2,
+    };
+    let first = program
+        .initial_for_binding(
+            program.positive_root(),
+            binding,
+            context,
+            TemporalObservation {
+                position: 0,
+                progressed: true,
+                counted_edge: false,
+                active: true,
+                closure: TemporalClosure::Open,
+                atoms: &[AtomCell::Known(false)],
+            },
+            limits,
+        )
+        .expect("initial counted position progresses");
+    let closure = TemporalObservation {
+        position: 1,
+        progressed: true,
+        counted_edge: false,
+        active: false,
+        closure: TemporalClosure::Loop {
+            target: &first[0].state,
+        },
+        atoms: &[AtomCell::Known(false)],
+    };
+    assert_eq!(
+        program.advance_for_binding(binding, &first[0].state, closure, limits),
+        Err(tl_mltl::discrete::TemporalError::InvalidClosure),
+        "ordinary loop closure has no owner-issued admission"
+    );
+    let looped = program
+        .advance_checked_loop(
+            binding,
+            &first[0].state,
+            closure,
+            limits,
+            &ExactLoopAdmission {
+                target: first[0].state.clone(),
+                root: program.positive_root(),
+                binding,
+                closing_position: 1,
+                counted_edge: false,
+            },
+            None,
+        )
+        .expect("owner-admitted zero-count loop keeps the bounded obligation recurrent");
+    assert!(!looped.is_empty());
+
+    let closed_extent = DiscreteExtent::Closed { last: 0 };
+    let closed_graph = atom_graph("mltl.closed-trace/v1", closed_extent, &nodes, &slots);
+    let (closed_plan, _host) = prepare_plan(
+        closed_graph,
+        ExecutionRegistryIdentity::new(98_102),
+        limits(),
+    );
+    let closed_program =
+        TemporalProgram::compile(closed_plan.property()).expect("closed bounded formula compiles");
+    let closed = closed_program
+        .initial(
+            TemporalBindingContext {
+                stream: ExecutionStream {
+                    extent: closed_extent,
+                    origin: 0,
+                    cutoff: Some(0),
+                    active: true,
+                },
+                distance: DistanceMode::Counted,
+                activation: TemporalActivationMode::Origin,
+            },
+            TemporalObservation {
+                position: 0,
+                progressed: true,
+                counted_edge: false,
+                active: true,
+                closure: TemporalClosure::Finite,
+                atoms: &[AtomCell::Known(false)],
+            },
+            limits,
+        )
+        .expect("counted finite endpoint settles");
+    assert!(
+        closed.is_empty(),
+        "no successor can extend past finite closure"
+    );
 }
 
 #[doc = "Trace: FR-114-AC-2"]

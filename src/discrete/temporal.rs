@@ -146,6 +146,79 @@ pub enum TemporalClosure<'a> {
     Loop { target: &'a TemporalState },
 }
 
+/// Exact TL loop facts supplied to an embedding-owned protocol authorizer.
+pub struct TemporalLoopScope<'a> {
+    property: super::PreparedPropertyKey,
+    root: u64,
+    binding: TemporalBindingIdentity,
+    context: TemporalBindingContext,
+    target: &'a TemporalState,
+    target_position: u64,
+    closing_observation: TemporalObservation<'a>,
+}
+
+impl TemporalLoopScope<'_> {
+    /// Prepared property identity for the checked state.
+    #[must_use]
+    pub const fn property(&self) -> super::PreparedPropertyKey {
+        self.property
+    }
+
+    /// Selected positive or negative NNF root.
+    #[must_use]
+    pub const fn root(&self) -> u64 {
+        self.root
+    }
+
+    /// Owner-supplied activation or binding identity.
+    #[must_use]
+    pub const fn binding(&self) -> TemporalBindingIdentity {
+        self.binding
+    }
+
+    /// Exact temporal binding context.
+    #[must_use]
+    pub const fn context(&self) -> TemporalBindingContext {
+        self.context
+    }
+
+    /// Exact target state borrowed from the closing observation.
+    #[must_use]
+    pub const fn target(&self) -> &TemporalState {
+        self.target
+    }
+
+    /// Target's semantic position.
+    #[must_use]
+    pub const fn target_position(&self) -> u64 {
+        self.target_position
+    }
+
+    /// Closing observation's semantic position.
+    #[must_use]
+    pub const fn closing_position(&self) -> u64 {
+        self.closing_observation.position
+    }
+
+    /// Whether the closing edge contributes counted distance.
+    #[must_use]
+    pub const fn counted_edge(&self) -> bool {
+        self.closing_observation.counted_edge
+    }
+
+    /// Exact closing observation supplied by the embedding.
+    #[must_use]
+    pub const fn closing_observation(&self) -> TemporalObservation<'a> {
+        self.closing_observation
+    }
+}
+
+/// Embedding-owned check for one exact complete protocol-loop observation.
+pub trait TemporalLoopAdmission {
+    /// Confirms that the embedding's owner-issued loop loan covers this scope.
+    fn admits(&self, scope: &TemporalLoopScope<'_>) -> bool;
+}
+
 /// One complete TL-level observation for an initial or advance step.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct TemporalObservation<'a> {
@@ -918,7 +991,7 @@ impl TemporalProgram {
         if context.activation == TemporalActivationMode::Each && !observation.active {
             return Err(TemporalError::InvalidActivation);
         }
-        self.validate_position(context, observation.position, observation.closure)?;
+        self.validate_position(context, observation.position, observation.closure, false)?;
         if observation.atoms.len() != self.read_order.len() {
             return Err(TemporalError::AtomCountMismatch);
         }
@@ -953,7 +1026,27 @@ impl TemporalProgram {
             past_memory,
             deferred_past: Vec::new(),
         };
-        self.progress(state, observation, limits, cancelled)
+        self.progress(state, observation, limits, false, cancelled)
+    }
+
+    /// Starts a selected binding while observing caller-owned cancellation.
+    pub fn initial_for_binding_cancellable(
+        &self,
+        root: u64,
+        binding: TemporalBindingIdentity,
+        context: TemporalBindingContext,
+        observation: TemporalObservation<'_>,
+        limits: TemporalLimits,
+        cancelled: &AtomicBool,
+    ) -> Result<Vec<TemporalTransition>, TemporalError> {
+        self.initial_with_root_controlled(
+            root,
+            binding,
+            context,
+            observation,
+            limits,
+            Some(cancelled),
+        )
     }
 
     /// Advances one binding-local state by one semantic observation.
@@ -963,7 +1056,7 @@ impl TemporalProgram {
         observation: TemporalObservation<'_>,
         limits: TemporalLimits,
     ) -> Result<Vec<TemporalTransition>, TemporalError> {
-        self.advance_controlled(state, None, observation, limits, None)
+        self.advance_controlled(state, None, observation, limits, None, None)
     }
 
     /// Advances a state only when it belongs to the supplied owner binding.
@@ -974,7 +1067,7 @@ impl TemporalProgram {
         observation: TemporalObservation<'_>,
         limits: TemporalLimits,
     ) -> Result<Vec<TemporalTransition>, TemporalError> {
-        self.advance_controlled(state, Some(binding), observation, limits, None)
+        self.advance_controlled(state, Some(binding), observation, limits, None, None)
     }
 
     /// Advances a binding-local state while observing caller-owned cancellation.
@@ -985,7 +1078,49 @@ impl TemporalProgram {
         limits: TemporalLimits,
         cancelled: &AtomicBool,
     ) -> Result<Vec<TemporalTransition>, TemporalError> {
-        self.advance_controlled(state, None, observation, limits, Some(cancelled))
+        self.advance_controlled(state, None, observation, limits, Some(cancelled), None)
+    }
+
+    /// Advances one owner binding while observing caller-owned cancellation.
+    pub fn advance_for_binding_cancellable(
+        &self,
+        binding: TemporalBindingIdentity,
+        state: &TemporalState,
+        observation: TemporalObservation<'_>,
+        limits: TemporalLimits,
+        cancelled: &AtomicBool,
+    ) -> Result<Vec<TemporalTransition>, TemporalError> {
+        self.advance_controlled(
+            state,
+            Some(binding),
+            observation,
+            limits,
+            Some(cancelled),
+            None,
+        )
+    }
+
+    /// Advances a loop-closing observation after the embedding owner admits its exact scope.
+    pub fn advance_checked_loop(
+        &self,
+        binding: TemporalBindingIdentity,
+        state: &TemporalState,
+        observation: TemporalObservation<'_>,
+        limits: TemporalLimits,
+        admission: &dyn TemporalLoopAdmission,
+        cancelled: Option<&AtomicBool>,
+    ) -> Result<Vec<TemporalTransition>, TemporalError> {
+        if !matches!(observation.closure, TemporalClosure::Loop { .. }) {
+            return Err(TemporalError::InvalidClosure);
+        }
+        self.advance_controlled(
+            state,
+            Some(binding),
+            observation,
+            limits,
+            cancelled,
+            Some(admission),
+        )
     }
 
     fn advance_controlled(
@@ -995,6 +1130,7 @@ impl TemporalProgram {
         observation: TemporalObservation<'_>,
         limits: TemporalLimits,
         cancelled: Option<&AtomicBool>,
+        admission: Option<&dyn TemporalLoopAdmission>,
     ) -> Result<Vec<TemporalTransition>, TemporalError> {
         check_cancellation(cancelled)?;
         if expected_binding.is_some_and(|binding| binding != state.binding) {
@@ -1035,8 +1171,56 @@ impl TemporalProgram {
         if state.context.activation == TemporalActivationMode::Origin && observation.active {
             return Err(TemporalError::InvalidActivation);
         }
-        self.validate_position(state.context, observation.position, observation.closure)?;
-        self.progress(state.try_clone_state()?, observation, limits, cancelled)
+        let checked_loop = if let TemporalClosure::Loop { target } = observation.closure {
+            if target.property != self.property
+                || target.root != state.root
+                || target.binding != state.binding
+                || target.context != state.context
+            {
+                return Err(TemporalError::LoopTargetMismatch);
+            }
+            let target_position = target.position.ok_or(TemporalError::InvalidClosure)?;
+            if target_position >= observation.position {
+                return Err(TemporalError::InvalidClosure);
+            }
+            self.validate_position(
+                state.context,
+                observation.position,
+                observation.closure,
+                true,
+            )?;
+            let Some(admission) = admission else {
+                return Err(TemporalError::InvalidClosure);
+            };
+            let scope = TemporalLoopScope {
+                property: self.property,
+                root: state.root,
+                binding: state.binding,
+                context: state.context,
+                target,
+                target_position,
+                closing_observation: observation,
+            };
+            if !admission.admits(&scope) {
+                return Err(TemporalError::InvalidClosure);
+            }
+            true
+        } else {
+            self.validate_position(
+                state.context,
+                observation.position,
+                observation.closure,
+                false,
+            )?;
+            false
+        };
+        self.progress(
+            state.try_clone_state()?,
+            observation,
+            limits,
+            checked_loop,
+            cancelled,
+        )
     }
 
     fn validate_position(
@@ -1044,6 +1228,7 @@ impl TemporalProgram {
         context: TemporalBindingContext,
         position: u64,
         closure: TemporalClosure<'_>,
+        checked_loop: bool,
     ) -> Result<(), TemporalError> {
         if position < context.stream.origin
             || context
@@ -1068,23 +1253,13 @@ impl TemporalProgram {
             return Err(TemporalError::InvalidClosure);
         }
         if let TemporalClosure::Loop { target } = closure {
+            if !checked_loop {
+                return Err(TemporalError::InvalidClosure);
+            }
             if !matches!(
                 context.distance,
                 DistanceMode::Position | DistanceMode::Counted
             ) {
-                return Err(TemporalError::InvalidClosure);
-            }
-            if self.rows.iter().any(|row| match row.kind {
-                TemporalFormulaKind::Future { interval, .. }
-                | TemporalFormulaKind::Globally { interval, .. }
-                | TemporalFormulaKind::Until { interval, .. }
-                | TemporalFormulaKind::Release { interval, .. }
-                | TemporalFormulaKind::Once { interval, .. }
-                | TemporalFormulaKind::Historically { interval, .. }
-                | TemporalFormulaKind::Since { interval, .. }
-                | TemporalFormulaKind::Triggered { interval, .. } => interval.end.is_some(),
-                _ => false,
-            }) {
                 return Err(TemporalError::InvalidClosure);
             }
             if target
@@ -1260,6 +1435,7 @@ impl TemporalProgram {
     fn start_future_residual(
         &self,
         binding: TemporalBindingIdentity,
+        checked_loop: bool,
         context: TemporalBindingContext,
         root: u64,
         observation: TemporalObservation<'_>,
@@ -1314,7 +1490,14 @@ impl TemporalProgram {
             past_memory,
             deferred_past,
         };
-        let transitions = self.progress_seeded(state, observation, limits, used_work, cancelled)?;
+        let transitions = self.progress_seeded(
+            state,
+            observation,
+            limits,
+            checked_loop,
+            used_work,
+            cancelled,
+        )?;
         let mut states = Vec::new();
         states
             .try_reserve_exact(transitions.len())
@@ -1328,6 +1511,7 @@ impl TemporalProgram {
         residual: &mut TemporalFutureResidual,
         observation: TemporalObservation<'_>,
         limits: TemporalLimits,
+        checked_loop: bool,
         used_work: &mut u64,
         cancelled: Option<&AtomicBool>,
     ) -> Result<(), TemporalError> {
@@ -1339,6 +1523,7 @@ impl TemporalProgram {
                 observation,
                 limits,
                 false,
+                checked_loop,
                 used_work,
                 cancelled,
             )?;
@@ -1363,10 +1548,19 @@ impl TemporalProgram {
         state: TemporalState,
         observation: TemporalObservation<'_>,
         limits: TemporalLimits,
+        checked_loop: bool,
         cancelled: Option<&AtomicBool>,
     ) -> Result<Vec<TemporalTransition>, TemporalError> {
         let mut used_work = 0;
-        self.progress_inner(state, observation, limits, false, &mut used_work, cancelled)
+        self.progress_inner(
+            state,
+            observation,
+            limits,
+            false,
+            checked_loop,
+            &mut used_work,
+            cancelled,
+        )
     }
 
     fn progress_seeded(
@@ -1374,10 +1568,19 @@ impl TemporalProgram {
         state: TemporalState,
         observation: TemporalObservation<'_>,
         limits: TemporalLimits,
+        checked_loop: bool,
         used_work: &mut u64,
         cancelled: Option<&AtomicBool>,
     ) -> Result<Vec<TemporalTransition>, TemporalError> {
-        self.progress_inner(state, observation, limits, true, used_work, cancelled)
+        self.progress_inner(
+            state,
+            observation,
+            limits,
+            true,
+            checked_loop,
+            used_work,
+            cancelled,
+        )
     }
 
     fn progress_inner(
@@ -1386,21 +1589,22 @@ impl TemporalProgram {
         observation: TemporalObservation<'_>,
         limits: TemporalLimits,
         already_seeded: bool,
+        checked_loop: bool,
         used_work: &mut u64,
         cancelled: Option<&AtomicBool>,
     ) -> Result<Vec<TemporalTransition>, TemporalError> {
         check_cancellation(cancelled)?;
         let loop_target = match observation.closure {
             TemporalClosure::Loop { target } => {
+                if !checked_loop {
+                    return Err(TemporalError::InvalidClosure);
+                }
                 if target.property != self.property
                     || target.root != state.root
                     || target.binding != state.binding
                     || target.context != state.context
                 {
                     return Err(TemporalError::LoopTargetMismatch);
-                }
-                if state.context.distance == DistanceMode::Counted && !observation.counted_edge {
-                    return Err(TemporalError::InvalidClosure);
                 }
                 Some(target.try_clone_state()?)
             }
@@ -1487,6 +1691,7 @@ impl TemporalProgram {
                 &self.rows,
                 &self.read_order,
                 state.binding,
+                checked_loop,
                 state.context,
                 &observation,
                 delta,
@@ -1569,6 +1774,7 @@ impl TemporalProgram {
                 &observation,
                 delta,
                 state.context.distance,
+                checked_loop,
                 &active_plans,
                 limits,
                 branch,
@@ -1610,6 +1816,7 @@ impl TemporalProgram {
                     transition.state,
                     synthetic,
                     limits,
+                    false,
                     false,
                     used_work,
                     cancelled,
@@ -1669,6 +1876,7 @@ impl TemporalProgram {
         observation: &TemporalObservation<'_>,
         delta: u64,
         distance: DistanceMode,
+        checked_loop: bool,
         past_plans: &[TemporalPastPlan],
         limits: TemporalLimits,
         mut branch: ExpansionBranch,
@@ -1797,11 +2005,8 @@ impl TemporalProgram {
                 let existential =
                     matches!(row.kind, TemporalFormulaKind::Future { .. }) == task.positive;
                 let continuation = temporal_continuation(task, 0);
-                let can_continue = !task.expired
-                    && match distance {
-                        DistanceMode::Position => task.end.is_none_or(|end| end > 0),
-                        DistanceMode::Counted => true,
-                    };
+                let can_continue =
+                    temporal_can_continue(task, distance, observation.closure, checked_loop);
                 if existential {
                     if can_continue {
                         let mut continuing = branch.try_clone_branch()?;
@@ -1825,18 +2030,59 @@ impl TemporalProgram {
                 let _ = interval;
                 Ok(())
             }
-            TemporalFormulaKind::Until { left, right, .. } if task.positive => {
-                self.expand_until(task, left, right, observation, delta, limits, branch, stack)
-            }
-            TemporalFormulaKind::Until { left, right, .. } => {
-                self.expand_release(task, left, right, observation, delta, limits, branch, stack)
-            }
-            TemporalFormulaKind::Release { left, right, .. } if task.positive => {
-                self.expand_release(task, left, right, observation, delta, limits, branch, stack)
-            }
-            TemporalFormulaKind::Release { left, right, .. } => {
-                self.expand_until(task, left, right, observation, delta, limits, branch, stack)
-            }
+            TemporalFormulaKind::Until { left, right, .. } if task.positive => self.expand_until(
+                task,
+                left,
+                right,
+                observation,
+                delta,
+                distance,
+                observation.closure,
+                checked_loop,
+                limits,
+                branch,
+                stack,
+            ),
+            TemporalFormulaKind::Until { left, right, .. } => self.expand_release(
+                task,
+                left,
+                right,
+                observation,
+                delta,
+                distance,
+                observation.closure,
+                checked_loop,
+                limits,
+                branch,
+                stack,
+            ),
+            TemporalFormulaKind::Release { left, right, .. } if task.positive => self
+                .expand_release(
+                    task,
+                    left,
+                    right,
+                    observation,
+                    delta,
+                    distance,
+                    observation.closure,
+                    checked_loop,
+                    limits,
+                    branch,
+                    stack,
+                ),
+            TemporalFormulaKind::Release { left, right, .. } => self.expand_until(
+                task,
+                left,
+                right,
+                observation,
+                delta,
+                distance,
+                observation.closure,
+                checked_loop,
+                limits,
+                branch,
+                stack,
+            ),
             TemporalFormulaKind::Once { .. }
             | TemporalFormulaKind::Historically { .. }
             | TemporalFormulaKind::StrongPrevious { .. }
@@ -1886,6 +2132,9 @@ impl TemporalProgram {
         right: u64,
         _observation: &TemporalObservation<'_>,
         _delta: u64,
+        distance: DistanceMode,
+        closure: TemporalClosure<'_>,
+        checked_loop: bool,
         limits: TemporalLimits,
         mut branch: ExpansionBranch,
         stack: &mut Vec<ExpansionBranch>,
@@ -1894,7 +2143,7 @@ impl TemporalProgram {
             let mut witness = branch.try_clone_branch()?;
             push_task(&mut witness.work, self.task(right, task.positive)?)?;
             let continuation = temporal_continuation(task, 0);
-            if temporal_has_next(task, 0) {
+            if temporal_can_continue(task, distance, closure, checked_loop) {
                 push_task(&mut branch.work, self.task(left, task.positive)?)?;
                 push_task(&mut branch.next, continuation)?;
                 push_branch(stack, branch, limits)?;
@@ -1903,7 +2152,7 @@ impl TemporalProgram {
             return Ok(());
         }
         let continuation = temporal_continuation(task, 0);
-        let can_continue = temporal_has_next(task, 0);
+        let can_continue = temporal_can_continue(task, distance, closure, checked_loop);
         if can_continue {
             push_task(&mut branch.work, self.task(left, task.positive)?)?;
             push_task(&mut branch.next, continuation)?;
@@ -1919,6 +2168,9 @@ impl TemporalProgram {
         right: u64,
         _observation: &TemporalObservation<'_>,
         _delta: u64,
+        distance: DistanceMode,
+        closure: TemporalClosure<'_>,
+        checked_loop: bool,
         limits: TemporalLimits,
         mut branch: ExpansionBranch,
         stack: &mut Vec<ExpansionBranch>,
@@ -1926,7 +2178,7 @@ impl TemporalProgram {
         if task.start == 0 {
             push_task(&mut branch.work, self.task(right, task.positive)?)?;
             let continuation = temporal_continuation(task, 0);
-            let can_continue = temporal_has_next(task, 0);
+            let can_continue = temporal_can_continue(task, distance, closure, checked_loop);
             if can_continue {
                 let mut left_branch = branch.try_clone_branch()?;
                 push_task(&mut left_branch.work, self.task(left, task.positive)?)?;
@@ -1940,7 +2192,7 @@ impl TemporalProgram {
         }
 
         let continuation = temporal_continuation(task, 0);
-        let can_continue = temporal_has_next(task, 0);
+        let can_continue = temporal_can_continue(task, distance, closure, checked_loop);
         if can_continue {
             let mut continuation_branch = branch.try_clone_branch()?;
             push_task(&mut continuation_branch.next, continuation)?;
@@ -2294,6 +2546,7 @@ fn seed_past_memory(
     rows: &[TemporalFormulaRow],
     read_order: &[u64],
     binding: TemporalBindingIdentity,
+    checked_loop: bool,
     context: TemporalBindingContext,
     observation: &TemporalObservation<'_>,
     delta: u64,
@@ -2327,6 +2580,7 @@ fn seed_past_memory(
                         residual,
                         *observation,
                         limits,
+                        checked_loop,
                         work,
                         cancelled,
                     )?;
@@ -2336,6 +2590,7 @@ fn seed_past_memory(
                         residual,
                         *observation,
                         limits,
+                        checked_loop,
                         work,
                         cancelled,
                     )?;
@@ -2371,6 +2626,7 @@ fn seed_past_memory(
                     if program.formula_contains_future(plan.left)? {
                         let residual = program.start_future_residual(
                             binding,
+                            checked_loop,
                             context,
                             plan.left,
                             *observation,
@@ -2420,6 +2676,7 @@ fn seed_past_memory(
                         } else if program.formula_contains_future(right)? {
                             let residual = program.start_future_residual(
                                 binding,
+                                checked_loop,
                                 context,
                                 right,
                                 *observation,
@@ -3021,7 +3278,9 @@ fn push_branch(
     branch: ExpansionBranch,
     limits: TemporalLimits,
 ) -> Result<(), TemporalError> {
-    if stack.contains(&branch) {
+    if let Some(existing) = stack.iter().position(|queued| queued == &branch) {
+        stack.remove(existing);
+        stack.push(branch);
         return Ok(());
     }
     if stack.len()
@@ -3089,6 +3348,24 @@ fn temporal_continuation(task: TemporalTask, delta: u64) -> TemporalTask {
 
 fn temporal_has_next(task: TemporalTask, delta: u64) -> bool {
     task.end.is_none_or(|end| end >= delta)
+}
+
+fn temporal_can_continue(
+    task: TemporalTask,
+    distance: DistanceMode,
+    closure: TemporalClosure<'_>,
+    checked_loop: bool,
+) -> bool {
+    if task.expired || matches!(closure, TemporalClosure::Finite) {
+        return false;
+    }
+    if matches!(closure, TemporalClosure::Loop { .. }) && !checked_loop {
+        return false;
+    }
+    match distance {
+        DistanceMode::Position => task.end.is_none_or(|end| end > 0),
+        DistanceMode::Counted => temporal_has_next(task, 0),
+    }
 }
 
 fn next_age(age: u64, delta: u64, plans: &[TemporalPastPlan]) -> Result<u64, TemporalError> {

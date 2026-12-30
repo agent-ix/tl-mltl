@@ -7,8 +7,9 @@ mod temporal;
 pub use temporal::{
     TemporalAcceptanceObligation, TemporalActivationMode, TemporalBindingContext,
     TemporalBindingIdentity, TemporalClosure, TemporalCompileError, TemporalError,
-    TemporalFormulaKind, TemporalFormulaRow, TemporalLimits, TemporalMark, TemporalObservation,
-    TemporalProgram, TemporalState, TemporalTransition,
+    TemporalFormulaKind, TemporalFormulaRow, TemporalLimits, TemporalLoopAdmission,
+    TemporalLoopScope, TemporalMark, TemporalObservation, TemporalProgram, TemporalState,
+    TemporalTransition,
 };
 
 use tl_syntax::formula::discrete::{
