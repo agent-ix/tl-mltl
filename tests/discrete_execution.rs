@@ -1573,6 +1573,12 @@ fn temporal_reference_derives_full_boolean_future_successors_and_marks() {
     for (case_index, formula) in cases.iter().enumerate() {
         let mut nodes = Vec::new();
         let graph_root = lower_discrete_oracle_formula(formula, &mut nodes);
+        let root_occurrence = match nodes[usize::try_from(graph_root).expect("root index")].kind {
+            DiscreteNodeKind::Not { operand } => {
+                nodes[usize::try_from(operand).expect("negated operand index")].occurrence_index
+            }
+            _ => nodes[usize::try_from(graph_root).expect("root index")].occurrence_index,
+        };
         let graph = DiscreteGraphInput {
             edition: DISCRETE_GRAPH_V1,
             profile: "mltl.closed-trace/v1",
@@ -1637,7 +1643,7 @@ fn temporal_reference_derives_full_boolean_future_successors_and_marks() {
                 });
                 expected.push((
                     TemporalQualificationState {
-                        root_occurrence: graph_root,
+                        root_occurrence: root_occurrence as u64,
                         binding: TemporalBindingIdentity::new(0),
                         context,
                         position: Some(0),
