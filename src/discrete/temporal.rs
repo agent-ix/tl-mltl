@@ -2075,7 +2075,7 @@ fn constrain_memory_residual(
             if !merge_resolutions(&mut next_branch, &state.resolutions)? {
                 continue;
             }
-            let mut next_memory = try_clone_past_memory(memory)?;
+            let mut next_memory = try_clone_past_memory(&memory)?;
             let sample = next_memory
                 .samples
                 .get_mut(sample_index)
