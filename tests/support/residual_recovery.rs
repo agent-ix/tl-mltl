@@ -401,7 +401,7 @@ fn atom_callbacks(host: &TestHost) -> (u64, u64) {
 }
 
 #[cfg(feature = "infinite-trace")]
-#[doc = "Trace: TC-214, FR-044-AC-15"]
+#[doc = "Trace: TC-214, FR-044-AC-15, FR-044-AC-16"]
 #[test]
 fn open_global_keeps_first_concrete_breach_after_eviction() {
     let nodes = [
@@ -466,6 +466,17 @@ fn open_global_keeps_first_concrete_breach_after_eviction() {
                 residual.settle_open(evaluate, &mut host),
                 Err(ResidualError::MissingAnchor)
             );
+            host.available = false;
+            host.cell = Some(AtomCell::Known(false));
+            let reads = host.reads;
+            let (unobserved, undo) = residual
+                .advance_with_breach(transition_input(0), &mut host)
+                .unwrap();
+            assert_eq!(unobserved.visit, AdvanceResult::OpenBoundary);
+            assert_eq!(unobserved.concrete_breach, None);
+            assert!(undo.is_none());
+            assert_eq!(host.reads, reads);
+            host.available = true;
             assert!(matches!(
                 tl_mltl::evaluate_at(
                     property,
@@ -487,8 +498,15 @@ fn open_global_keeps_first_concrete_breach_after_eviction() {
                 let input = transition_input(position);
                 host.cell = Some(cell);
                 retained.advance(property, input, &mut host).unwrap();
-                let (advanced, undo) = residual.advance(input, &mut host).unwrap();
-                assert_eq!(advanced, AdvanceResult::Observed);
+                let (advanced, undo) = residual.advance_with_breach(input, &mut host).unwrap();
+                assert_eq!(advanced.visit, AdvanceResult::Observed);
+                assert_eq!(
+                    advanced.concrete_breach,
+                    (cell == AtomCell::Known(false)).then_some(AtomCellKey {
+                        position,
+                        slot: slots[0].identity(),
+                    })
+                );
                 let settled = assert_open_matches_retained(
                     property, &retained, &residual, evaluate, &mut host,
                 );
@@ -498,16 +516,39 @@ fn open_global_keeps_first_concrete_breach_after_eviction() {
                         residual.execution().carried_position(0).unwrap().position,
                         position
                     );
-                    let (restored, mut restore_host) = owner.restore(&residual_data(&residual));
+                    let (mut restored, mut restore_host) = owner.restore(&residual_data(&residual));
                     assert_eq!(
                         restored.settle_open(evaluate, &mut restore_host).unwrap(),
                         residual.settle_open(evaluate, &mut host).unwrap()
                     );
                     assert_eq!(atom_callbacks(&restore_host), (0, 0));
                     if position == 5 {
+                        restore_host.cell = Some(AtomCell::Known(false));
+                        let (new_visit, restored_undo) = restored
+                            .advance_with_breach(transition_input(7), &mut restore_host)
+                            .unwrap();
+                        assert_eq!(
+                            new_visit.concrete_breach,
+                            Some(AtomCellKey {
+                                position: 7,
+                                slot: slots[0].identity(),
+                            })
+                        );
+                        assert_eq!(
+                            restored
+                                .settle_open(evaluate, &mut restore_host)
+                                .unwrap()
+                                .concrete_breach,
+                            advanced.concrete_breach
+                        );
+                        restored.rollback(&mut restored_undo.unwrap()).unwrap();
                         breach_undo = undo;
                     } else {
                         residual.rollback(&mut undo.unwrap()).unwrap();
+                        let (retried, retry_undo) =
+                            residual.advance_with_breach(input, &mut host).unwrap();
+                        assert_eq!(retried, advanced);
+                        residual.rollback(&mut retry_undo.unwrap()).unwrap();
                         assert_eq!(
                             residual
                                 .settle_open(evaluate, &mut host)
