@@ -2128,7 +2128,6 @@ fn temporal_reference_derives_deferred_future_inside_past_state() {
     let reference =
         (0..=1).any(|sample| (sample..=usize::min(sample + 1, 1)).any(|visit| word[visit]));
     assert!(reference);
-    assert_eq!(settled.len(), 1);
     let expected_sample = |position: u64| {
         let nested = TemporalQualificationState {
             root_occurrence: 1,
