@@ -730,16 +730,6 @@ impl TemporalProgram {
                 .map_err(|_| TemporalError::Allocation)?;
             pending.push(self.task(root, true)?);
         }
-        let mut deferred_past = Vec::new();
-        deferred_past
-            .try_reserve_exact(seed.deferred_past.len())
-            .map_err(|_| TemporalError::Allocation)?;
-        deferred_past.extend(
-            seed.deferred_past
-                .iter()
-                .filter(|deferred| plans.iter().any(|plan| plan.row == deferred.task.row))
-                .copied(),
-        );
         let state = TemporalState {
             property: self.property,
             context,
@@ -902,8 +892,7 @@ impl TemporalProgram {
                     pending.push(left);
                     pending.push(right);
                 }
-                TemporalFormulaKind::Not { operand }
-                | TemporalFormulaKind::Once { operand, .. }
+                TemporalFormulaKind::Once { operand, .. }
                 | TemporalFormulaKind::Historically { operand, .. }
                 | TemporalFormulaKind::StrongPrevious { operand }
                 | TemporalFormulaKind::WeakPrevious { operand } => pending.push(operand),
@@ -963,8 +952,7 @@ impl TemporalProgram {
                 | TemporalFormulaKind::Once { operand, .. }
                 | TemporalFormulaKind::Historically { operand, .. }
                 | TemporalFormulaKind::StrongPrevious { operand }
-                | TemporalFormulaKind::WeakPrevious { operand }
-                | TemporalFormulaKind::Not { operand } => pending.push(operand),
+                | TemporalFormulaKind::WeakPrevious { operand } => pending.push(operand),
                 TemporalFormulaKind::False
                 | TemporalFormulaKind::True
                 | TemporalFormulaKind::Literal { .. } => {}
@@ -1017,6 +1005,16 @@ impl TemporalProgram {
                 });
             past_memory.push(memory);
         }
+        let mut deferred_past = Vec::new();
+        deferred_past
+            .try_reserve_exact(seed.deferred_past.len())
+            .map_err(|_| TemporalError::Allocation)?;
+        deferred_past.extend(
+            seed.deferred_past
+                .iter()
+                .filter(|deferred| plans.iter().any(|plan| plan.row == deferred.task.row))
+                .copied(),
+        );
         let state = TemporalState {
             property: self.property,
             context,
@@ -1802,7 +1800,11 @@ fn seed_past_memory(
                 choices = constrain_memory_residual(choices, sample_index, false, limits)?;
             }
             for (branch, memory) in choices {
-                let left_branches = if program.formula_contains_future(plan.left)? {
+                let left_branches: Vec<(
+                    ExpansionBranch,
+                    bool,
+                    Option<Box<TemporalFutureResidual>>,
+                )> = if program.formula_contains_future(plan.left)? {
                     let residual = program.start_future_residual(
                         context,
                         plan.left,
@@ -1830,7 +1832,11 @@ fn seed_past_memory(
                     .collect()
                 };
                 for (left_branch, left_value, left_future) in left_branches {
-                    let right_branches = if let Some(right) = plan.right {
+                    let right_branches: Vec<(
+                        ExpansionBranch,
+                        bool,
+                        Option<Box<TemporalFutureResidual>>,
+                    )> = if let Some(right) = plan.right {
                         if right == plan.left {
                             let mut only = Vec::new();
                             only.try_reserve_exact(1)
@@ -2112,12 +2118,6 @@ fn evaluate_past(
             .right_future
             .as_deref()
             .map_or_else(|| bool_truth(sample.right), residual_truth)
-    };
-    let left = |sample: &TemporalPastSample| {
-        sample
-            .left_future
-            .as_deref()
-            .map_or_else(|| bool_truth(sample.left), residual_truth)
     };
     let value = match plan.kind {
         TemporalPastKind::Once => {
