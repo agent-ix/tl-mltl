@@ -25,7 +25,7 @@ fn within_seconds<T: Send + 'static>(seconds: u64, work: impl FnOnce() -> T + Se
         .expect("the computation must terminate")
 }
 
-// Trace: TC-176
+#[doc = "Trace: TC-176"]
 #[test]
 fn exact_numbers_expose_their_parts_and_normalize_sums() {
     within_seconds(20, exact_number_checks);
@@ -45,7 +45,7 @@ fn exact_number_checks() {
     assert_eq!((shifted.numerator(), shifted.denominator()), (5, 2));
 }
 
-// Trace: TC-176
+#[doc = "Trace: TC-176"]
 #[test]
 fn error_values_render_a_nonempty_message() {
     let messages = [
@@ -92,7 +92,7 @@ fn document(
     PositionHistoryDocument::new("h", 1, 0, through, Some(clock), observations)
 }
 
-// Trace: TC-176
+#[doc = "Trace: TC-176"]
 #[test]
 fn clock_bindings_and_samples_are_validated() {
     within_seconds(20, clock_binding_checks);
@@ -158,7 +158,7 @@ fn event(positions: &[u64]) -> Result<PositionHistoryDocument, HistoryError> {
     )
 }
 
-// Trace: TC-176
+#[doc = "Trace: TC-176"]
 #[test]
 fn history_positions_must_be_consecutive_and_ascending() {
     assert!(event(&[0, 1, 2]).is_ok());
@@ -182,7 +182,7 @@ fn history_positions_must_be_consecutive_and_ascending() {
     );
 }
 
-// Trace: TC-176
+#[doc = "Trace: TC-176"]
 #[test]
 fn history_accessors_return_their_stored_values() {
     let history = PositionHistoryDocument::new(
@@ -222,7 +222,7 @@ fn nested(inner: u32, outer: u32) -> Vec<Node> {
     ]
 }
 
-// Trace: TC-176
+#[doc = "Trace: TC-176"]
 #[test]
 fn required_history_adds_operand_requirements_and_bounds_the_identity() {
     let nodes = nested(5, 2);
@@ -255,7 +255,7 @@ fn required_history_adds_operand_requirements_and_bounds_the_identity() {
     assert!(empty.validate().is_err());
 }
 
-// Trace: TC-176
+#[doc = "Trace: TC-176"]
 #[test]
 fn deserializer_errors_name_what_they_expected() {
     let unit = serde_json::from_value::<ClockSample>(
@@ -288,7 +288,7 @@ fn deserializer_errors_name_what_they_expected() {
     );
 }
 
-// Trace: TC-176
+#[doc = "Trace: TC-176"]
 #[test]
 fn sample_instants_with_unit_denominators_terminate() {
     let instant = within_seconds(20, || {
@@ -297,7 +297,7 @@ fn sample_instants_with_unit_denominators_terminate() {
     assert_eq!((instant.numerator(), instant.denominator()), (2, 1));
 }
 
-// Trace: TC-176
+#[doc = "Trace: TC-176"]
 #[test]
 fn the_longest_formula_identity_validates_in_a_requirement_report() {
     let nodes = nested(5, 2);

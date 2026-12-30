@@ -92,7 +92,7 @@ fn verdict_value() -> Value {
     })
 }
 
-// Trace: TC-098, TC-099, FR-009-AC-1
+#[doc = "Trace: TC-098, TC-099, FR-009-AC-1"]
 #[test]
 fn canonical_and_retained_records_with_a_missing_or_unknown_field_are_refused() {
     let history = history_value();
@@ -152,7 +152,7 @@ fn replay(dir: &Path) -> Result<tl_mltl::r2u2_live::Report, String> {
     run_future(Path::new(REPO), &Source::Recorded, dir)
 }
 
-// Trace: TC-099, TC-101, FR-009-AC-3
+#[doc = "Trace: TC-099, TC-101, FR-009-AC-3"]
 #[test]
 fn a_removed_or_changed_recorded_result_fails_replay_and_names_the_fixture() {
     let clean = future_copy();
@@ -231,7 +231,7 @@ fn a_removed_or_changed_recorded_result_fails_replay_and_names_the_fixture() {
         .all(|c| c.group == group && c.id.ends_with(group)));
 }
 
-// Trace: TC-099, FR-009-AC-5
+#[doc = "Trace: TC-099, FR-009-AC-5"]
 #[test]
 fn retained_corpus_bytes_match_the_identities_recorded_with_them() {
     let root = Path::new(REPO).join("corpus/r2u2-live-v1");

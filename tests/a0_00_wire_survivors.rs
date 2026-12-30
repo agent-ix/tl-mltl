@@ -26,7 +26,7 @@ fn within_seconds<T: Send + 'static>(seconds: u64, work: impl FnOnce() -> T + Se
         .expect("the computation must terminate")
 }
 
-// Trace: TC-090
+#[doc = "Trace: TC-090"]
 #[test]
 fn owner_maxima_and_error_labels_are_exact() {
     within_seconds(30, owner_maxima_and_error_labels_are_exact_body);
@@ -75,7 +75,7 @@ fn owner_maxima_and_error_labels_are_exact_body() {
     assert_eq!((lowered.max_depth, lowered.max_input_bytes), (3, 8_388_608));
 }
 
-// Trace: TC-090
+#[doc = "Trace: TC-090"]
 #[test]
 fn hex_digests_match_known_vectors_and_the_validity_check_is_exact() {
     within_seconds(
@@ -121,7 +121,7 @@ fn expected_identity(contract: &str, preimage: &str) -> String {
     format!("{:x}", digest.finalize())
 }
 
-// Trace: TC-090
+#[doc = "Trace: TC-090"]
 #[test]
 fn identity_omits_exactly_the_named_member_wherever_it_sits() {
     within_seconds(
@@ -179,7 +179,7 @@ struct Only {
 #[derive(Serialize)]
 struct Empty {}
 
-// Trace: TC-090
+#[doc = "Trace: TC-090"]
 #[test]
 fn identity_refuses_what_it_cannot_split() {
     within_seconds(30, identity_refuses_what_it_cannot_split_body);
@@ -209,7 +209,7 @@ fn identity_refuses_what_it_cannot_split_body() {
     }
 }
 
-// Trace: TC-090
+#[doc = "Trace: TC-090"]
 #[test]
 fn the_lexical_scan_measures_depth_strings_and_fields() {
     within_seconds(30, the_lexical_scan_measures_depth_strings_and_fields_body);
@@ -247,7 +247,7 @@ mod erased {
     }
 }
 
-// Trace: TC-090
+#[doc = "Trace: TC-090"]
 #[test]
 fn whitespace_and_unterminated_strings_neither_hang_nor_panic() {
     within_seconds(
@@ -280,7 +280,7 @@ fn whitespace_and_unterminated_strings_neither_hang_nor_panic_body() {
     );
 }
 
-// Trace: TC-090
+#[doc = "Trace: TC-090"]
 #[test]
 fn produce_reports_the_bytes_it_attempted_to_write() {
     within_seconds(30, produce_reports_the_bytes_it_attempted_to_write_body);
@@ -320,7 +320,7 @@ fn trace_document(id: &str, instants: Vec<Vec<PropositionId>>) -> TraceDocument 
     }
 }
 
-// Trace: TC-090
+#[doc = "Trace: TC-090"]
 #[test]
 fn a_trace_reports_counts_and_enforces_each_ceiling_inclusively() {
     within_seconds(
@@ -421,7 +421,7 @@ fn command_document(formula_id: &str, trace: Option<&TraceDocument>) -> CommandD
     .unwrap()
 }
 
-// Trace: TC-090
+#[doc = "Trace: TC-090"]
 #[test]
 fn a_command_reports_its_parts_and_is_read_only_against_the_expected_document() {
     within_seconds(
@@ -460,7 +460,7 @@ fn a_command_reports_its_parts_and_is_read_only_against_the_expected_document_bo
     assert_eq!((bare.usage().positions, bare.usage().propositions), (0, 0));
 }
 
-// Trace: TC-090
+#[doc = "Trace: TC-090"]
 #[test]
 fn a_command_formula_identity_is_bounded_inclusively() {
     within_seconds(30, a_command_formula_identity_is_bounded_inclusively_body);
@@ -491,7 +491,7 @@ fn a_command_formula_identity_is_bounded_inclusively_body() {
     );
 }
 
-// Trace: TC-090
+#[doc = "Trace: TC-090"]
 #[test]
 fn a_member_value_with_an_escaped_quote_followed_by_a_comma_is_skipped_whole() {
     within_seconds(30, || {
@@ -516,7 +516,7 @@ fn a_member_value_with_an_escaped_quote_followed_by_a_comma_is_skipped_whole() {
     });
 }
 
-// Trace: TC-090
+#[doc = "Trace: TC-090"]
 #[test]
 fn empty_containers_count_no_fields_and_the_depth_limit_is_one_past_the_ceiling() {
     within_seconds(30, || {

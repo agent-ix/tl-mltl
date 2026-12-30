@@ -359,7 +359,7 @@ mod tests {
         ContextualHorizonSchemaVersion, HorizonError,
     };
 
-    // Trace: TC-176, NFR-001-AC-4
+    #[doc = "Trace: TC-176, NFR-001-AC-4"]
     #[test]
     fn horizon_bound_addition_is_checked() {
         assert_eq!(add_bound(NodeId(1), 2, 3), Ok(5));
@@ -369,7 +369,7 @@ mod tests {
         );
     }
 
-    // Trace: TC-025, TC-029, FR-007-AC-1, FR-007-AC-5
+    #[doc = "Trace: TC-025, TC-029, FR-007-AC-1, FR-007-AC-5"]
     #[test]
     fn contextual_horizon_binds_context_and_rejects_missing_request_identity() {
         let document = FormulaDocument::new(

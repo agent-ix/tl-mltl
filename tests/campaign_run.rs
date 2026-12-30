@@ -57,7 +57,7 @@ fn sets(names: &[&str]) -> BTreeSet<String> {
     names.iter().map(|s| (*s).to_owned()).collect()
 }
 
-// Trace: TC-127
+#[doc = "Trace: TC-127"]
 #[test]
 fn real_member_list_covers_every_evidence_target() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -71,7 +71,7 @@ fn real_member_list_covers_every_evidence_target() {
     assert!(findings.is_empty(), "{findings:?}");
 }
 
-// Trace: TC-127
+#[doc = "Trace: TC-127"]
 #[test]
 fn inventory_refuses_uncovered_targets_and_duplicates() {
     let file = parse_members(MEMBERS).unwrap();
@@ -85,7 +85,7 @@ fn inventory_refuses_uncovered_targets_and_duplicates() {
     assert!(f.iter().any(|x| x.contains("duplicate")), "{f:?}");
 }
 
-// Trace: TC-127
+#[doc = "Trace: TC-127"]
 #[test]
 fn run_records_every_member_and_never_passes_a_missing_one() {
     let dir = fixture(MEMBERS);
@@ -120,7 +120,7 @@ fn failed_required_member_rejects() {
     assert_eq!(aggregate(&report.members), "reject");
 }
 
-// Trace: TC-103, NFR-004-AC-1
+#[doc = "Trace: TC-103, NFR-004-AC-1"]
 #[test]
 fn replay_reproduces_exact_members_despite_volatile_evidence() {
     let dir = fixture(MEMBERS);
@@ -136,7 +136,7 @@ fn replay_reproduces_exact_members_despite_volatile_evidence() {
     );
 }
 
-// Trace: TC-121, NFR-004-AC-1
+#[doc = "Trace: TC-121, NFR-004-AC-1"]
 #[test]
 fn replay_refuses_a_moved_dirty_or_tampered_source() {
     let dir = fixture(MEMBERS);
@@ -211,7 +211,7 @@ fn fuzz_fixture(state: &str, stop: &str) -> tempfile::TempDir {
     dir
 }
 
-// Trace: TC-121
+#[doc = "Trace: TC-121"]
 #[test]
 fn fuzz_run_records_are_bound_into_the_report_and_replay_compares_them() {
     let dir = fuzz_fixture("completed", "growth_observed");
@@ -307,7 +307,7 @@ fn kani_record_json(outcome: &str, satisfied: u32) -> String {
     )
 }
 
-// Trace: TC-121, FR-023-AC-3
+#[doc = "Trace: TC-121, FR-023-AC-3"]
 #[test]
 fn kani_proof_records_are_bound_into_the_report_and_replay_compares_them() {
     let cmd = format!(
@@ -333,7 +333,7 @@ fn kani_proof_records_are_bound_into_the_report_and_replay_compares_them() {
     assert!(compare_member(member, &slower).is_empty());
 }
 
-// Trace: TC-121, FR-023-AC-3
+#[doc = "Trace: TC-121, FR-023-AC-3"]
 #[test]
 fn a_proof_that_did_not_verify_fails_the_member_under_its_own_name() {
     let all = [
@@ -364,7 +364,7 @@ fn a_proof_that_did_not_verify_fails_the_member_under_its_own_name() {
     }
 }
 
-// Trace: TC-121, FR-023-AC-3
+#[doc = "Trace: TC-121, FR-023-AC-3"]
 #[test]
 fn a_listed_harness_without_a_record_fails_the_member() {
     let dir = kani_member(&format!(
@@ -417,7 +417,7 @@ fn fuzz_run_json(seed: u64, executions: u64, edges: u64, state: &str) -> String 
     )
 }
 
-// Trace: TC-121, NFR-005-AC-1
+#[doc = "Trace: TC-121, NFR-005-AC-1"]
 // A stochastic member that repeats a run keeps each repetition as its own run with its own seed
 // and counts, and replay compares every repetition separately.
 #[test]

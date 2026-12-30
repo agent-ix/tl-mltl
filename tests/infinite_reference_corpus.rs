@@ -182,7 +182,7 @@ impl Tally {
     }
 }
 
-// Trace: TC-141, TC-145, TC-146, TC-147, TC-148, TC-151, FR-030-AC-1, FR-031-AC-1, FR-031-AC-2, FR-032-AC-1
+#[doc = "Trace: TC-141, TC-145, TC-146, TC-147, TC-148, TC-151, FR-030-AC-1, FR-031-AC-1, FR-031-AC-2, FR-032-AC-1"]
 #[test]
 fn provider_agrees_with_both_references_on_the_complete_lasso_corpus() {
     let formulas = single_operator_formulas();
@@ -214,7 +214,7 @@ fn provider_agrees_with_both_references_on_the_complete_lasso_corpus() {
     assert_eq!(summary.refused, 0);
 }
 
-// Trace: TC-141, TC-148, TC-150, FR-031-AC-2, FR-032-AC-1
+#[doc = "Trace: TC-141, TC-148, TC-150, FR-031-AC-2, FR-032-AC-1"]
 #[test]
 fn provider_agrees_with_both_references_on_nested_formulas() {
     let formulas = nested_formulas();
@@ -241,7 +241,7 @@ fn provider_agrees_with_both_references_on_nested_formulas() {
     assert_eq!(summary.refused, 0);
 }
 
-// Trace: TC-142, TC-143, TC-144, TC-152, TC-153, FR-030-AC-1, FR-030-AC-2, FR-032-AC-2
+#[doc = "Trace: TC-142, TC-143, TC-144, TC-152, TC-153, FR-030-AC-1, FR-030-AC-2, FR-032-AC-2"]
 #[test]
 fn provider_agrees_on_partial_evidence_with_and_without_fairness() {
     let claims: Vec<T> = single_operator_formulas().into_iter().step_by(5).collect();
@@ -340,7 +340,7 @@ fn prefix_result(
     })
 }
 
-// Trace: TC-089, TC-140, TC-156, TC-157, FR-029-AC-2, FR-033-AC-1, FR-033-AC-2
+#[doc = "Trace: TC-089, TC-140, TC-156, TC-157, FR-029-AC-2, FR-033-AC-1, FR-033-AC-2"]
 #[test]
 fn finite_evidence_never_settles_a_liveness_claim_as_satisfied() {
     let mut checked = 0u64;
@@ -395,7 +395,7 @@ fn finite_evidence_never_settles_a_liveness_claim_as_satisfied() {
     assert!(refuted > 0, "the safety claims must produce refutations");
 }
 
-// Trace: TC-139, TC-158, TC-159, FR-033-AC-3, FR-034-AC-2
+#[doc = "Trace: TC-139, TC-158, TC-159, FR-033-AC-3, FR-034-AC-2"]
 #[test]
 fn an_exhausted_budget_or_expired_deadline_on_a_lasso_never_settles_satisfied() {
     let word = lasso(&[[Tr, Tr]], &[[Tr, Tr], [M, Tr]]);

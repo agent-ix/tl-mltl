@@ -1,17 +1,17 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{
-        atomic::{AtomicU64, Ordering},
         Arc,
+        atomic::{AtomicU64, Ordering},
     },
 };
 
 use tl_mltl::discrete::{
     ExecutionCarryHeader, ExecutionCarryInput, ExecutionCloseError, ExecutionClosure, ExecutionEnd,
     ExecutionRestoreError, ExecutionRestoreHost, ExecutionRollbackError, PreparedPropertyKey,
-    ResidualCheckpointHeader, ResidualCheckpointInput, ResidualDetail, ResidualError,
-    ResidualExecution, ResidualInstruction, ResidualLimits, ResidualProgram, ResidualRestoreError,
-    ResidualRestoreHost, ResidualRestoreRequest, RESIDUAL_PROGRAM_V1,
+    RESIDUAL_PROGRAM_V1, ResidualCheckpointHeader, ResidualCheckpointInput, ResidualDetail,
+    ResidualError, ResidualExecution, ResidualInstruction, ResidualLimits, ResidualProgram,
+    ResidualRestoreError, ResidualRestoreHost, ResidualRestoreRequest,
 };
 use tl_mltl::{
     AdvanceInput, AdvanceResult, AtomCell, AtomCellIdentity, DiscreteEvaluationLimits,
@@ -21,12 +21,12 @@ use tl_mltl::{
     HostStop, PlanPreparationError, PreparationError, PreparationLimits, PreparedPlan,
     PreparedProperty, StorageReservation,
 };
-use tl_syntax::formula::discrete::{
-    AtomSlotIdentity, DiscreteAtomSlot, DiscreteExtent, DiscreteGraphInput, DiscreteGraphLimits,
-    DiscreteInterval, DiscreteNode, DiscreteNodeKind, PreparedFormulaIdentity,
-    PreparedSubformulaIdentity, DISCRETE_GRAPH_V1,
-};
 use tl_syntax::PropositionId;
+use tl_syntax::formula::discrete::{
+    AtomSlotIdentity, DISCRETE_GRAPH_V1, DiscreteAtomSlot, DiscreteExtent, DiscreteGraphInput,
+    DiscreteGraphLimits, DiscreteInterval, DiscreteNode, DiscreteNodeKind, PreparedFormulaIdentity,
+    PreparedSubformulaIdentity,
+};
 #[path = "support/finite_harness.rs"]
 mod finite_harness;
 #[path = "support/residual_recovery.rs"]
@@ -51,7 +51,7 @@ fn limits() -> PreparationLimits {
 }
 
 #[cfg(feature = "infinite-trace")]
-// Trace: FR-044-AC-5
+#[doc = "Trace: FR-044-AC-5"]
 #[test]
 fn fairness_filters_common_completions_and_never_settles_vacuously() {
     let nodes = [
@@ -181,7 +181,7 @@ fn fairness_filters_common_completions_and_never_settles_vacuously() {
 }
 
 #[cfg(feature = "infinite-trace")]
-// Trace: FR-043-AC-1, FR-044-AC-5
+#[doc = "Trace: FR-043-AC-1, FR-044-AC-5"]
 #[test]
 fn prepared_fairness_roots_read_atoms_outside_the_property_root() {
     let nodes = [
@@ -264,7 +264,7 @@ fn prepared_fairness_roots_read_atoms_outside_the_property_root() {
 }
 
 #[cfg(feature = "infinite-trace")]
-// Trace: FR-044-AC-5, TC-205
+#[doc = "Trace: FR-044-AC-5, TC-205"]
 #[test]
 fn fairness_uses_settled_past_values_on_a_self_loop() {
     let nodes = [
@@ -336,7 +336,7 @@ fn fairness_uses_settled_past_values_on_a_self_loop() {
 }
 
 #[cfg(feature = "infinite-trace")]
-// Trace: FR-044-AC-5, TC-205
+#[doc = "Trace: FR-044-AC-5, TC-205"]
 #[test]
 fn fairness_includes_nested_previous_reach_before_loop_settlement() {
     let nodes = [
@@ -434,7 +434,7 @@ fn fairness_includes_nested_previous_reach_before_loop_settlement() {
 }
 
 #[cfg(feature = "infinite-trace")]
-// Trace: FR-044-AC-5, TC-205
+#[doc = "Trace: FR-044-AC-5, TC-205"]
 #[test]
 fn evicted_unbounded_fairness_history_stops_at_reach() {
     let nodes = [
@@ -526,7 +526,7 @@ fn evicted_unbounded_fairness_history_stops_at_reach() {
 }
 
 #[cfg(feature = "infinite-trace")]
-// Trace: FR-044-AC-5, TC-205
+#[doc = "Trace: FR-044-AC-5, TC-205"]
 #[test]
 fn unbounded_fairness_preserves_its_lower_bound_before_settling() {
     let nodes = [
@@ -605,7 +605,7 @@ fn unbounded_fairness_preserves_its_lower_bound_before_settling() {
 }
 
 #[cfg(feature = "infinite-trace")]
-// Trace: FR-044-AC-5, TC-205
+#[doc = "Trace: FR-044-AC-5, TC-205"]
 #[test]
 fn fairness_future_lookahead_does_not_accept_vacuous_tail_truth() {
     let nodes = [
@@ -716,7 +716,7 @@ fn fairness_future_lookahead_does_not_accept_vacuous_tail_truth() {
 }
 
 #[cfg(feature = "infinite-trace")]
-// Trace: FR-044-AC-5, TC-205
+#[doc = "Trace: FR-044-AC-5, TC-205"]
 #[test]
 fn nested_unbounded_future_does_not_reach_a_vacuous_tail() {
     let nodes = [
@@ -838,7 +838,7 @@ fn nested_unbounded_future_does_not_reach_a_vacuous_tail() {
 }
 
 #[cfg(feature = "infinite-trace")]
-// Trace: FR-044-AC-5
+#[doc = "Trace: FR-044-AC-5"]
 #[test]
 fn boolean_only_lasso_does_not_pay_for_unbounded_future_windows() {
     let mut nodes = Vec::new();
@@ -920,7 +920,7 @@ fn boolean_only_lasso_does_not_pay_for_unbounded_future_windows() {
 }
 
 #[cfg(feature = "infinite-trace")]
-// Trace: FR-044-AC-4, TC-191
+#[doc = "Trace: FR-044-AC-4, TC-191"]
 #[test]
 fn zero_count_bounded_future_scans_the_recurrent_tied_positions() {
     let nodes = [
@@ -1023,7 +1023,7 @@ fn zero_count_bounded_future_scans_the_recurrent_tied_positions() {
 }
 
 #[cfg(feature = "infinite-trace")]
-// Trace: FR-044-AC-4, FR-044-AC-5, TC-191
+#[doc = "Trace: FR-044-AC-4, FR-044-AC-5, TC-191"]
 #[test]
 fn zero_count_past_keeps_the_stem_witness_across_loop_visits() {
     let nodes = [
@@ -1504,7 +1504,7 @@ fn transition_input(position: u64) -> AdvanceInput {
     }
 }
 
-// Trace: TC-211, FR-043-AC-13
+#[doc = "Trace: TC-211, FR-043-AC-13"]
 #[test]
 fn bounded_future_checkpoint_restores_evicted_facts_without_observation_reads() {
     let nodes = [
@@ -1688,7 +1688,7 @@ fn closure_at(position: u64) -> ExecutionClosure {
     }
 }
 
-// Trace: TC-212, FR-043-AC-13
+#[doc = "Trace: TC-212, FR-043-AC-13"]
 #[test]
 fn bounded_future_checkpoint_refuses_impossible_evicted_history() {
     #[derive(Clone, Copy)]
@@ -1998,7 +1998,7 @@ fn check_checkpoint_refusals(
     );
 }
 
-// Trace: TC-207, FR-043-AC-10
+#[doc = "Trace: TC-207, FR-043-AC-10"]
 #[test]
 fn handoff_restores_wrapped_carry_and_checks_owner_limits_before_replay() {
     let nodes = one_atom_nodes();
@@ -2195,7 +2195,7 @@ fn handoff_restores_wrapped_carry_and_checks_owner_limits_before_replay() {
     assert_eq!(restored_host.reads, 2);
 }
 
-// Trace: TC-208, FR-043-AC-11
+#[doc = "Trace: TC-208, FR-043-AC-11"]
 #[test]
 fn handoff_undo_restores_overwritten_rows_and_requires_original_lifo_state() {
     let nodes = one_atom_nodes();
@@ -2285,7 +2285,7 @@ fn handoff_undo_restores_overwritten_rows_and_requires_original_lifo_state() {
     );
 }
 
-// Trace: TC-207, TC-208, FR-043-AC-10, FR-043-AC-11
+#[doc = "Trace: TC-207, TC-208, FR-043-AC-10, FR-043-AC-11"]
 #[test]
 fn handoff_closed_synthetic_overwrite_restores_carry_without_observing() {
     let nodes = one_atom_nodes();
@@ -2358,7 +2358,7 @@ fn handoff_closed_synthetic_overwrite_restores_carry_without_observing() {
     assert_eq!(carry_data(&state), prior);
 }
 
-// Trace: TC-207, FR-043-AC-10
+#[doc = "Trace: TC-207, FR-043-AC-10"]
 #[test]
 fn handoff_closed_wrapped_usage_respects_cutoff_and_sparse_positions() {
     let nodes = one_atom_nodes();
@@ -2429,7 +2429,7 @@ fn handoff_closed_wrapped_usage_respects_cutoff_and_sparse_positions() {
 }
 
 #[cfg(feature = "infinite-trace")]
-// Trace: TC-207, FR-043-AC-10
+#[doc = "Trace: TC-207, FR-043-AC-10"]
 #[test]
 fn handoff_restores_lasso_closing_row_without_observing() {
     let nodes = one_atom_nodes();
@@ -2487,7 +2487,7 @@ fn handoff_restores_lasso_closing_row_without_observing() {
     assert_eq!(carry_data(&restored), (header, rows, cells));
 }
 
-// Trace: TC-210, FR-044-AC-13
+#[doc = "Trace: TC-210, FR-044-AC-13"]
 #[test]
 fn bounded_future_residual_checks_finite_tail_position() {
     let nodes = [
@@ -2592,7 +2592,7 @@ fn bounded_future_residual_checks_finite_tail_position() {
     }
 }
 
-// Trace: TC-210, FR-044-AC-13
+#[doc = "Trace: TC-210, FR-044-AC-13"]
 #[test]
 fn bounded_future_residual_preserves_evicted_origin_and_ordered_evidence() {
     let nodes = [
@@ -2929,7 +2929,7 @@ fn assert_residual_retention_refusals(
     assert_eq!(host.reads, reads);
 }
 
-// Trace: TC-209, FR-043-AC-12, FR-044-AC-12
+#[doc = "Trace: TC-209, FR-043-AC-12, FR-044-AC-12"]
 #[test]
 fn handoff_explicit_close_uses_same_evaluator_without_fabricating_a_sample() {
     let nodes = [
@@ -3056,7 +3056,7 @@ fn handoff_explicit_close_uses_same_evaluator_without_fabricating_a_sample() {
     assert_eq!(host.reads, reads);
 }
 
-// Trace: FR-043-AC-1, FR-043-AC-2, FR-043-AC-7
+#[doc = "Trace: FR-043-AC-1, FR-043-AC-2, FR-043-AC-7"]
 #[test]
 fn prepared_property_is_registry_scoped_and_preserves_occurrence_identity() {
     let nodes = one_atom_nodes();
@@ -3090,7 +3090,7 @@ fn prepared_property_is_registry_scoped_and_preserves_occurrence_identity() {
     );
 }
 
-// Trace: FR-043-AC-2, FR-043-AC-4
+#[doc = "Trace: FR-043-AC-2, FR-043-AC-4"]
 #[test]
 fn repeated_occurrences_keep_distinct_identities_while_reusing_one_slot_read() {
     let nodes = [
@@ -3150,7 +3150,7 @@ fn repeated_occurrences_keep_distinct_identities_while_reusing_one_slot_read() {
     assert_eq!(host.reads, 1);
 }
 
-// Trace: FR-043-AC-2, FR-043-AC-4
+#[doc = "Trace: FR-043-AC-2, FR-043-AC-4"]
 #[test]
 fn unknown_cells_keep_their_binding_local_slot_keys() {
     let nodes = [
@@ -3279,7 +3279,7 @@ fn unknown_cells_keep_their_binding_local_slot_keys() {
     );
 }
 
-// Trace: FR-043-AC-7
+#[doc = "Trace: FR-043-AC-7"]
 #[test]
 fn a_same_key_different_plan_cannot_advance_binding_state() {
     let first_nodes = one_atom_nodes();
@@ -3349,7 +3349,7 @@ fn a_same_key_different_plan_cannot_advance_binding_state() {
     assert_eq!(state.carried_len(), 0);
 }
 
-// Trace: FR-043-AC-3, FR-043-AC-4, FR-043-AC-7, FR-043-AC-8
+#[doc = "Trace: FR-043-AC-3, FR-043-AC-4, FR-043-AC-7, FR-043-AC-8"]
 #[test]
 fn binding_states_advance_independently_with_bounded_long_prefixes() {
     let nodes = one_atom_nodes();
@@ -3481,7 +3481,7 @@ fn binding_states_advance_independently_with_bounded_long_prefixes() {
     assert_eq!(host_b.reads, 5);
 }
 
-// Trace: FR-043-AC-5, FR-043-AC-6
+#[doc = "Trace: FR-043-AC-5, FR-043-AC-6"]
 #[test]
 fn closed_post_end_is_synthetic_false_and_host_stops_do_not_commit() {
     let nodes = one_atom_nodes();
@@ -3554,7 +3554,7 @@ fn closed_post_end_is_synthetic_false_and_host_stops_do_not_commit() {
     assert_eq!(stopped.carried_len(), 0);
 }
 
-// Trace: FR-043-AC-5, FR-043-AC-8
+#[doc = "Trace: FR-043-AC-5, FR-043-AC-8"]
 #[test]
 fn finite_carry_bound_covers_the_plan_past_reach() {
     let nodes = [
@@ -3604,7 +3604,7 @@ fn finite_carry_bound_covers_the_plan_past_reach() {
     );
 }
 
-// Trace: FR-043-AC-5, FR-043-AC-8
+#[doc = "Trace: FR-043-AC-5, FR-043-AC-8"]
 #[test]
 fn unbounded_past_profile_refuses_a_finite_carry_state() {
     let nodes = [
@@ -3650,7 +3650,7 @@ fn unbounded_past_profile_refuses_a_finite_carry_state() {
 }
 
 #[cfg(feature = "infinite-trace")]
-// Trace: FR-043-AC-9
+#[doc = "Trace: FR-043-AC-9"]
 #[test]
 fn lasso_closure_requires_an_earlier_retained_position() {
     let nodes = one_atom_nodes();
@@ -3787,7 +3787,7 @@ fn lasso_closure_requires_an_earlier_retained_position() {
     );
 }
 
-// Trace: FR-043-AC-1, FR-043-AC-5
+#[doc = "Trace: FR-043-AC-1, FR-043-AC-5"]
 #[test]
 fn preparation_refuses_summary_scratch_over_the_host_limit() {
     let nodes = one_atom_nodes();
@@ -3807,7 +3807,7 @@ fn preparation_refuses_summary_scratch_over_the_host_limit() {
     ));
 }
 
-// Trace: FR-043-AC-1, FR-043-AC-2
+#[doc = "Trace: FR-043-AC-1, FR-043-AC-2"]
 #[test]
 fn detached_atoms_do_not_enter_read_order_and_future_reach_does_not_add_history() {
     let nodes = [
@@ -4113,7 +4113,7 @@ fn detached_atoms_do_not_enter_read_order_and_future_reach_does_not_add_history(
     );
 }
 
-// Trace: FR-043-AC-1, FR-043-AC-5
+#[doc = "Trace: FR-043-AC-1, FR-043-AC-5"]
 #[test]
 fn plan_scratch_reservation_is_host_charged_and_released() {
     let nodes = one_atom_nodes();
@@ -4198,7 +4198,7 @@ fn plan_scratch_reservation_is_host_charged_and_released() {
     assert_eq!(host.reserved.load(Ordering::Relaxed), 0);
 }
 
-// Trace: FR-043-AC-5, FR-043-AC-6
+#[doc = "Trace: FR-043-AC-5, FR-043-AC-6"]
 #[test]
 fn cancel_and_work_stops_preserve_payload_and_leave_binding_unadvanced() {
     let nodes = one_atom_nodes();
@@ -4302,7 +4302,7 @@ fn cancel_and_work_stops_preserve_payload_and_leave_binding_unadvanced() {
     );
 }
 
-// Trace: FR-043-AC-6
+#[doc = "Trace: FR-043-AC-6"]
 #[test]
 fn open_boundary_is_not_committed_even_without_atom_slots() {
     let nodes = [DiscreteNode {
@@ -4364,7 +4364,7 @@ fn open_boundary_is_not_committed_even_without_atom_slots() {
     assert_eq!(state.carried_len(), 0);
     assert_eq!(state.usage().positions, 0);
 }
-// Trace: FR-044-AC-5
+#[doc = "Trace: FR-044-AC-5"]
 #[test]
 fn shared_missing_cell_completions_preserve_correlated_boolean_results() {
     let nodes = [
@@ -4444,7 +4444,7 @@ fn shared_missing_cell_completions_preserve_correlated_boolean_results() {
     assert_eq!(outcome.completed[0].support.len(), 1);
 }
 
-// Trace: FR-044-AC-9
+#[doc = "Trace: FR-044-AC-9"]
 #[test]
 fn invalid_interior_anchor_refuses_before_reading_any_atom() {
     let nodes = [DiscreteNode {
@@ -4513,7 +4513,7 @@ fn invalid_interior_anchor_refuses_before_reading_any_atom() {
 }
 
 #[cfg(feature = "infinite-trace")]
-// Trace: FR-044-AC-3
+#[doc = "Trace: FR-044-AC-3"]
 #[test]
 fn next_position_distinguishes_closed_open_and_admitted_lasso_ends() {
     let atom = one_atom_nodes();
@@ -4701,7 +4701,7 @@ fn next_position_distinguishes_closed_open_and_admitted_lasso_ends() {
 }
 
 #[cfg(feature = "infinite-trace")]
-// Trace: FR-044-AC-3, FR-044-AC-5
+#[doc = "Trace: FR-044-AC-3, FR-044-AC-5"]
 #[test]
 fn unbounded_lasso_future_keeps_large_lower_bounds_in_the_cycle() {
     let nodes = [
@@ -4791,7 +4791,7 @@ fn unbounded_lasso_future_keeps_large_lower_bounds_in_the_cycle() {
 }
 
 #[cfg(feature = "infinite-trace")]
-// Trace: FR-044-AC-3, FR-044-AC-5
+#[doc = "Trace: FR-044-AC-3, FR-044-AC-5"]
 #[test]
 fn unbounded_future_does_not_use_a_fabricated_lasso_tail_as_a_witness() {
     let nodes = [
@@ -4892,7 +4892,7 @@ fn unbounded_future_does_not_use_a_fabricated_lasso_tail_as_a_witness() {
 }
 
 #[cfg(feature = "infinite-trace")]
-// Trace: FR-044-AC-3, FR-044-AC-5
+#[doc = "Trace: FR-044-AC-3, FR-044-AC-5"]
 #[test]
 fn unbounded_future_observes_lasso_past_after_its_transient() {
     let nodes = [
@@ -4993,7 +4993,7 @@ fn unbounded_future_observes_lasso_past_after_its_transient() {
 }
 
 #[cfg(feature = "infinite-trace")]
-// Trace: FR-044-AC-4, FR-044-AC-5
+#[doc = "Trace: FR-044-AC-4, FR-044-AC-5"]
 #[test]
 fn counted_lasso_does_not_invent_progress_on_a_zero_count_cycle() {
     let nodes = [
@@ -5083,7 +5083,7 @@ fn counted_lasso_does_not_invent_progress_on_a_zero_count_cycle() {
 }
 
 #[cfg(feature = "infinite-trace")]
-// Trace: FR-044-AC-5, TC-198
+#[doc = "Trace: FR-044-AC-5, TC-198"]
 #[test]
 fn counted_lasso_keeps_tied_past_visits_until_recurrence() {
     let nodes = [
@@ -5202,7 +5202,7 @@ fn counted_lasso_keeps_tied_past_visits_until_recurrence() {
 }
 
 #[cfg(feature = "infinite-trace")]
-// Trace: FR-044-AC-4, FR-044-AC-5
+#[doc = "Trace: FR-044-AC-4, FR-044-AC-5"]
 #[test]
 fn counted_lasso_past_reach_scales_with_rows_per_counted_cycle() {
     let nodes = [
@@ -5293,7 +5293,7 @@ fn counted_lasso_past_reach_scales_with_rows_per_counted_cycle() {
     );
 }
 
-// Trace: FR-044-AC-3
+#[doc = "Trace: FR-044-AC-3"]
 #[test]
 fn open_cutoff_does_not_turn_a_distant_unavailable_future_into_false() {
     let nodes = [
@@ -5375,7 +5375,7 @@ fn open_cutoff_does_not_turn_a_distant_unavailable_future_into_false() {
     );
 }
 
-// Trace: FR-044-AC-3
+#[doc = "Trace: FR-044-AC-3"]
 #[test]
 fn open_unbounded_future_does_not_treat_the_synthetic_tail_as_closed() {
     let nodes = [
@@ -5544,7 +5544,7 @@ fn evaluate_open_single_row(
 }
 
 #[cfg(feature = "infinite-trace")]
-// Trace: FR-044-AC-3
+#[doc = "Trace: FR-044-AC-3"]
 #[test]
 fn open_future_preserves_compound_witnesses_and_tautologies() {
     let compound_nodes = [
@@ -5621,7 +5621,7 @@ fn open_future_preserves_compound_witnesses_and_tautologies() {
 }
 
 #[cfg(feature = "infinite-trace")]
-// Trace: FR-044-AC-3
+#[doc = "Trace: FR-044-AC-3"]
 #[test]
 fn open_suffix_keeps_alternating_gf_obligations_live() {
     let nodes = [
@@ -5825,7 +5825,7 @@ fn open_suffix_keeps_alternating_gf_obligations_live() {
 }
 
 #[cfg(feature = "infinite-trace")]
-// Trace: FR-044-AC-2
+#[doc = "Trace: FR-044-AC-2"]
 #[test]
 fn release_keeps_the_first_resolved_counterwitness() {
     let slots = one_slot();
@@ -5907,7 +5907,7 @@ fn release_keeps_the_first_resolved_counterwitness() {
 }
 
 #[cfg(feature = "infinite-trace")]
-// Trace: FR-044-AC-3
+#[doc = "Trace: FR-044-AC-3"]
 #[test]
 fn observed_infinite_prefix_future_witness_keeps_its_atom_and_position() {
     let nodes = [
@@ -5987,7 +5987,7 @@ fn observed_infinite_prefix_future_witness_keeps_its_atom_and_position() {
     );
 }
 
-// Trace: FR-044-AC-2, FR-044-AC-6
+#[doc = "Trace: TC-193, FR-044-AC-1, FR-044-AC-2, FR-044-AC-6, FR-044-AC-10"]
 #[cfg(feature = "independent-checking")]
 #[test]
 fn short_three_symbol_words_match_the_independent_closed_oracle_at_every_anchor() {
@@ -6209,13 +6209,49 @@ fn short_three_symbol_words_match_the_independent_closed_oracle_at_every_anchor(
                 first_actual_failure, first_expected_failure,
                 "word={values:?}"
             );
+            let ordered: Vec<u64> = anchors.iter().rev().chain(&anchors[..1]).copied().collect();
+            let reads = host.reads;
+            let observations = host.availability_reads;
+            let limits = DiscreteEvaluationLimits {
+                max_diagnostic_polls: 128,
+                max_work: 10_000,
+                max_completions: 64,
+                max_scratch_bytes: 1_000_000,
+            };
+            let reordered = tl_mltl::evaluate_all(
+                property,
+                &state,
+                &ordered,
+                DistanceMode::Position,
+                limits,
+                &mut host,
+            )
+            .expect("repeated and reversed anchors evaluate");
+            assert!(reordered.stopped_at.is_none());
+            assert_eq!(reordered.completed.len(), ordered.len());
+            for (&anchor, result) in ordered.iter().zip(&reordered.completed) {
+                assert_eq!(*result, actual.completed[usize::try_from(anchor).unwrap()]);
+            }
+            let empty = tl_mltl::evaluate_all(
+                property,
+                &state,
+                &[],
+                DistanceMode::Position,
+                limits,
+                &mut host,
+            )
+            .expect("empty anchor requests evaluate");
+            assert!(empty.stopped_at.is_none());
+            assert!(empty.completed.is_empty());
+            assert_eq!(host.reads, reads);
+            assert_eq!(host.availability_reads, observations);
             checked_words += 1;
         }
     }
     assert_eq!(checked_words, 120);
 }
 
-// Trace: FR-044-AC-2, FR-044-AC-6
+#[doc = "Trace: FR-044-AC-2, FR-044-AC-6"]
 #[cfg(feature = "independent-checking")]
 #[test]
 fn fourteen_closed_formulae_match_both_oracles_on_all_short_words() {
@@ -6419,7 +6455,7 @@ fn fourteen_closed_formulae_match_both_oracles_on_all_short_words() {
     }
 }
 
-// Trace: FR-044-AC-2, FR-044-AC-6
+#[doc = "Trace: TC-193, FR-044-AC-2, FR-044-AC-6"]
 #[cfg(feature = "independent-checking")]
 #[test]
 fn short_three_symbol_histories_match_origin_complete_oracles_at_every_anchor() {
@@ -6617,7 +6653,7 @@ fn short_three_symbol_histories_match_origin_complete_oracles_at_every_anchor() 
 }
 
 #[cfg(feature = "infinite-trace")]
-// Trace: FR-044-AC-5, FR-044-AC-6
+#[doc = "Trace: TC-193, FR-044-AC-5, FR-044-AC-6"]
 #[cfg(feature = "independent-checking")]
 #[test]
 fn all_short_lasso_decompositions_match_the_independent_fixpoint_oracle() {
@@ -6944,7 +6980,7 @@ fn all_short_lasso_decompositions_match_the_independent_fixpoint_oracle() {
     assert_eq!(checked, 102);
 }
 
-// Trace: FR-044-AC-5, FR-044-AC-6
+#[doc = "Trace: FR-044-AC-5, FR-044-AC-6"]
 #[cfg(feature = "infinite-trace")]
 #[cfg(feature = "independent-checking")]
 #[test]
@@ -7167,7 +7203,7 @@ fn ten_infinite_formulae_match_fixpoints_on_all_short_lassos() {
     }
 }
 
-// Trace: FR-044-AC-2
+#[doc = "Trace: FR-044-AC-2"]
 #[test]
 fn until_lower_bound_excludes_earlier_guard_positions_and_selects_witness() {
     let nodes = [
@@ -7338,7 +7374,7 @@ fn until_lower_bound_excludes_earlier_guard_positions_and_selects_witness() {
     );
 }
 
-// Trace: FR-044-AC-5
+#[doc = "Trace: FR-044-AC-5"]
 #[test]
 fn evaluator_stops_when_the_ring_evicted_required_past_history() {
     let nodes = [
@@ -7415,7 +7451,7 @@ fn evaluator_stops_when_the_ring_evicted_required_past_history() {
     ));
 }
 
-// Trace: FR-044-AC-4
+#[doc = "Trace: FR-044-AC-4"]
 #[test]
 fn counted_previous_uses_counted_distance_not_adjacent_storage_row() {
     let nodes = [
@@ -7501,7 +7537,7 @@ fn counted_previous_uses_counted_distance_not_adjacent_storage_row() {
     );
 }
 
-// Trace: FR-042-AC-1, FR-044-AC-2, FR-044-AC-4
+#[doc = "Trace: FR-042-AC-1, FR-044-AC-2, FR-044-AC-4"]
 #[test]
 fn counted_previous_at_origin_matches_once_over_the_false_extension() {
     let slots = [];

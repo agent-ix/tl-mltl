@@ -264,7 +264,7 @@ fn expect(result: &InfiniteResult, truth: bool, context: &str) {
     assert_eq!(result.disposition, expected, "{context}");
 }
 
-// Trace: TC-146; FR-031-AC-1
+#[doc = "Trace: TC-146, FR-031-AC-1"]
 #[test]
 fn until_release_match_direct_word_oracle_induction_and_duality_with_nonzero_lower_bounds() {
     let mut checked = 0_u32;
@@ -487,7 +487,7 @@ fn brute_force(
     (disposition, admitted)
 }
 
-// Trace: TC-142, TC-144; FR-030-AC-1, FR-030-AC-3
+#[doc = "Trace: TC-142, TC-144, FR-030-AC-1, FR-030-AC-3"]
 #[test]
 fn partial_cells_yield_exactly_the_common_completion_possibilities() {
     let mut checked = 0;
@@ -512,7 +512,7 @@ fn partial_cells_yield_exactly_the_common_completion_possibilities() {
     assert!(checked >= 60, "{checked}");
 }
 
-// Trace: TC-143; FR-030-AC-2
+#[doc = "Trace: TC-143, FR-030-AC-2"]
 #[test]
 fn missing_and_conflicting_share_possibilities_but_keep_reason_and_closure_and_never_flip() {
     let mut conclusive_checked = 0;
@@ -630,7 +630,7 @@ fn missing_and_conflicting_share_possibilities_but_keep_reason_and_closure_and_n
     assert_ne!(empty.disposition, Disposition::Refuted);
 }
 
-// Trace: TC-144; FR-030-AC-3
+#[doc = "Trace: TC-144, FR-030-AC-3"]
 #[test]
 fn foreign_proposition_map_clock_and_profile_refuse_before_evaluation() {
     let mut g = Graph::new();
@@ -698,7 +698,7 @@ fn foreign_proposition_map_clock_and_profile_refuse_before_evaluation() {
     .is_err());
 }
 
-// Trace: TC-152, TC-153; FR-032-AC-2
+#[doc = "Trace: TC-152, TC-153, FR-032-AC-2"]
 #[test]
 fn fairness_admission_matches_brute_force_and_empty_set_admits_everything() {
     let mut checked = 0;
@@ -747,7 +747,7 @@ fn fairness_admission_matches_brute_force_and_empty_set_admits_everything() {
     assert!(checked >= 60, "{checked}");
 }
 
-// Trace: TC-154; FR-032-AC-3
+#[doc = "Trace: TC-154, FR-032-AC-3"]
 #[test]
 fn malformed_and_foreign_fairness_and_lasso_identities_refuse_without_a_result() {
     let mut g = Graph::new();
@@ -821,7 +821,7 @@ fn malformed_and_foreign_fairness_and_lasso_identities_refuse_without_a_result()
     assert!(registry.settle_detailed(&graph, subject).is_err());
 }
 
-// Trace: TC-156; FR-033-AC-1
+#[doc = "Trace: TC-156, FR-033-AC-1"]
 #[test]
 fn witness_and_counterexample_details_replay_against_the_full_admitted_loop() {
     let mut replayed = 0;
@@ -905,7 +905,7 @@ fn witness_and_counterexample_details_replay_against_the_full_admitted_loop() {
     assert!(replayed > 300, "{replayed}");
 }
 
-// Trace: TC-158, TC-175; FR-033-AC-3, NFR-001-AC-3
+#[doc = "Trace: TC-158, TC-175, FR-033-AC-3, NFR-001-AC-3"]
 #[test]
 fn unsupported_and_both_failed_dispositions_keep_exact_axes_through_the_public_routes() {
     let mut g = Graph::new();

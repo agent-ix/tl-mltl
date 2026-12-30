@@ -1,12 +1,12 @@
 use proptest::prelude::*;
 use serde_json::json;
 use tl_mltl::{
-    analyze_horizon, analyze_required_history, evaluate_closed, evaluate_past,
-    fixed_sample_instant, ClockBinding, ClockError, ClockSample, EvaluationError, EvaluationLimits,
-    ExactNumber, ExactNumberError, HistoryError, HistoryRequirementError, HorizonError,
-    OwnerHistoryState, PastEvaluationError, PastEvaluationLimits, PastEvaluationRelationInput,
-    PastEvaluationReport, PastResultRelationKind, PastResultValidationError,
-    PositionHistoryDocument, PositionHistorySource, PositionObservation, UnsupportedClockKind,
+    ClockBinding, ClockError, ClockSample, EvaluationError, EvaluationLimits, ExactNumber,
+    ExactNumberError, HistoryError, HistoryRequirementError, HorizonError, OwnerHistoryState,
+    PastEvaluationError, PastEvaluationLimits, PastEvaluationRelationInput, PastEvaluationReport,
+    PastResultRelationKind, PastResultValidationError, PositionHistoryDocument,
+    PositionHistorySource, PositionObservation, UnsupportedClockKind, analyze_horizon,
+    analyze_required_history, evaluate_closed, evaluate_past, fixed_sample_instant,
 };
 use tl_syntax::{
     Formula, Interval, Node, NodeId, NodeKind, PropositionId, SemanticProfile, SourceSpan,
@@ -223,47 +223,89 @@ proptest! {
         }
     }
 
-    // Trace: TC-180, TC-181, FR-042-AC-3, FR-042-AC-4
-    #[test]
-    fn triggered_dual_and_strong_previous_equivalence_hold_at_every_boundary(
-        values in prop::collection::vec((any::<bool>(), any::<bool>()), 1..20),
-        anchor_seed in 0usize..40,
-        left in 0u32..10,
-        right in 0u32..10,
-    ) {
-        let anchor = anchor_seed % values.len();
-        let anchor_u64 = u64::try_from(anchor).unwrap();
-        let (start, end) = if left <= right { (left, right) } else { (right, left) };
-        let interval = Interval::new(start, end).unwrap();
-        let triggered = binary_nodes(|p, q| NodeKind::Triggered { interval, left: p, right: q });
-        let dual = vec![
-            triggered[0],
-            triggered[1],
-            Node::new(NodeKind::Not { operand: NodeId(0) }),
-            Node::new(NodeKind::Not { operand: NodeId(1) }),
-            Node::new(NodeKind::Since { interval, left: NodeId(2), right: NodeId(3) }),
-            Node::new(NodeKind::Not { operand: NodeId(4) }),
-        ];
-        let event = event_history(&values, 1);
-        let fixed = fixed_history(&values);
-
-        let previous = unary_nodes(|operand| NodeKind::StrongPrevious { operand });
-        let once = unary_nodes(|operand| NodeKind::Once {
-            interval: Interval::new(1, 1).unwrap(),
-            operand,
-        });
-        for history in [&event, &fixed] {
-            prop_assert_eq!(evaluate(&triggered, history, anchor_u64), evaluate(&dual, history, anchor_u64));
-            prop_assert_eq!(
-                evaluate(&triggered, history, anchor_u64),
-                oracle(&triggered, &values, NodeId(2), i128::try_from(anchor).unwrap())
-            );
-            prop_assert_eq!(evaluate(&previous, history, anchor_u64), evaluate(&once, history, anchor_u64));
-        }
-    }
 }
 
-// Trace: TC-179, FR-042-AC-2
+#[doc = "Trace: TC-180, TC-181, FR-042-AC-3, FR-042-AC-4"]
+#[test]
+fn triggered_dual_and_strong_previous_equivalence_hold_at_every_boundary() {
+    let config = proptest::test_runner::contextualize_config(ProptestConfig {
+        cases: if cfg!(miri) { 4 } else { 192 },
+        ..ProptestConfig::default()
+    });
+    let mut runner = proptest::test_runner::TestRunner::new(ProptestConfig {
+        source_file: Some(file!()),
+        test_name: Some(concat!(
+            module_path!(),
+            "::triggered_dual_and_strong_previous_equivalence_hold_at_every_boundary"
+        )),
+        ..config
+    });
+    let strategy = (
+        prop::collection::vec((any::<bool>(), any::<bool>()), 1..20),
+        0usize..40,
+        0u32..10,
+        0u32..10,
+    );
+    runner
+        .run(&strategy, |(values, anchor_seed, left, right)| {
+            let anchor = anchor_seed % values.len();
+            let anchor_u64 = u64::try_from(anchor).unwrap();
+            let (start, end) = if left <= right {
+                (left, right)
+            } else {
+                (right, left)
+            };
+            let interval = Interval::new(start, end).unwrap();
+            let triggered = binary_nodes(|p, q| NodeKind::Triggered {
+                interval,
+                left: p,
+                right: q,
+            });
+            let dual = vec![
+                triggered[0],
+                triggered[1],
+                Node::new(NodeKind::Not { operand: NodeId(0) }),
+                Node::new(NodeKind::Not { operand: NodeId(1) }),
+                Node::new(NodeKind::Since {
+                    interval,
+                    left: NodeId(2),
+                    right: NodeId(3),
+                }),
+                Node::new(NodeKind::Not { operand: NodeId(4) }),
+            ];
+            let event = event_history(&values, 1);
+            let fixed = fixed_history(&values);
+
+            let previous = unary_nodes(|operand| NodeKind::StrongPrevious { operand });
+            let once = unary_nodes(|operand| NodeKind::Once {
+                interval: Interval::new(1, 1).unwrap(),
+                operand,
+            });
+            for history in [&event, &fixed] {
+                prop_assert_eq!(
+                    evaluate(&triggered, history, anchor_u64),
+                    evaluate(&dual, history, anchor_u64)
+                );
+                prop_assert_eq!(
+                    evaluate(&triggered, history, anchor_u64),
+                    oracle(
+                        &triggered,
+                        &values,
+                        NodeId(2),
+                        i128::try_from(anchor).unwrap()
+                    )
+                );
+                prop_assert_eq!(
+                    evaluate(&previous, history, anchor_u64),
+                    evaluate(&once, history, anchor_u64)
+                );
+            }
+            Ok(())
+        })
+        .expect("triggered dual and strong previous agree on every generated case");
+}
+
+#[doc = "Trace: TC-179, FR-042-AC-2"]
 #[test]
 fn since_ignores_offsets_before_nonzero_lower_bound_and_accepts_both_endpoints() {
     let interval = Interval::new(2, 4).unwrap();
@@ -289,7 +331,7 @@ fn since_ignores_offsets_before_nonzero_lower_bound_and_accepts_both_endpoints()
     assert!(evaluate(&nodes, &event_history(&values, 1), 2));
 }
 
-// Trace: TC-178, TC-181, FR-042-AC-1, FR-042-AC-4
+#[doc = "Trace: TC-178, TC-181, FR-042-AC-1, FR-042-AC-4"]
 #[test]
 fn constants_and_boolean_nests_recurse_across_pre_origin_positions() {
     let interval = Interval::new(1, 3).unwrap();
@@ -339,7 +381,7 @@ fn constants_and_boolean_nests_recurse_across_pre_origin_positions() {
     }
 }
 
-// Trace: TC-182, FR-042-AC-5
+#[doc = "Trace: TC-182, FR-042-AC-5"]
 #[test]
 fn history_admission_refuses_every_completeness_and_identity_dimension() {
     let clock = Some(ClockBinding::EventPosition);
@@ -619,7 +661,7 @@ fn results_bind_all_dimensions_and_validate_direct_corrections() {
     );
 }
 
-// Trace: TC-183, FR-042-AC-6
+#[doc = "Trace: TC-183, FR-042-AC-6"]
 #[test]
 fn required_history_uses_checked_recursive_equations_and_ignores_spans() {
     let i24 = Interval::new(2, 4).unwrap();
@@ -713,7 +755,7 @@ fn future_analysis_and_evaluation_refuse_the_closed_past_profile() {
     ));
 }
 
-// Trace: TC-186, FR-042-AC-9
+#[doc = "Trace: TC-186, FR-042-AC-9"]
 #[test]
 fn evaluation_enforces_each_resource_limit_without_a_fallback_verdict() {
     let interval = Interval::new(0, 5).unwrap();
@@ -791,7 +833,7 @@ fn evaluation_enforces_each_resource_limit_without_a_fallback_verdict() {
     );
 }
 
-// Trace: TC-185, FR-042-AC-8
+#[doc = "Trace: TC-185, FR-042-AC-8"]
 #[test]
 fn clock_admission_is_exact_and_owner_nonvalues_are_preserved() {
     let values = [(false, false), (true, false), (false, true)];
@@ -1003,7 +1045,7 @@ fn clock_admission_is_exact_and_owner_nonvalues_are_preserved() {
     }
 }
 
-// Trace: TC-182, FR-042-AC-5
+#[doc = "Trace: TC-182, FR-042-AC-5"]
 #[test]
 fn anchors_are_explicit_final_originals_and_silence_advances_nothing() {
     let nodes = vec![

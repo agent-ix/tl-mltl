@@ -89,7 +89,7 @@ fn refusal(mutate: impl FnOnce(&mut PastEvaluationReport)) -> Refusal {
     changed.validate().unwrap_err()
 }
 
-// Trace: TC-176, NFR-001-AC-4
+#[doc = "Trace: TC-176, NFR-001-AC-4"]
 #[test]
 fn every_identity_is_bounded_on_both_sides() {
     assert_eq!(original().validate(), Ok(()));
@@ -105,7 +105,7 @@ fn every_identity_is_bounded_on_both_sides() {
     );
 }
 
-// Trace: TC-176, NFR-001-AC-4
+#[doc = "Trace: TC-176, NFR-001-AC-4"]
 #[test]
 fn each_statistic_is_checked_on_its_own() {
     let out = Refusal::StatisticsOutOfRange;
@@ -151,7 +151,7 @@ fn each_statistic_is_checked_on_its_own() {
     );
 }
 
-// Trace: TC-176, NFR-001-AC-4
+#[doc = "Trace: TC-176, NFR-001-AC-4"]
 #[test]
 fn the_anchor_and_origin_are_checked_on_their_own() {
     assert_eq!(
@@ -187,7 +187,7 @@ fn second_refusal(mutate: impl FnOnce(&mut PastEvaluationReport)) -> Refusal {
     second.validate().unwrap_err()
 }
 
-// Trace: TC-176, NFR-001-AC-4
+#[doc = "Trace: TC-176, NFR-001-AC-4"]
 #[test]
 fn a_predecessor_must_be_strictly_earlier_in_each_revision() {
     let (first, second) = correction_chain();
@@ -244,7 +244,7 @@ fn reference_of(report: &PastEvaluationReport) -> PastResultReference {
     }
 }
 
-// Trace: TC-176, NFR-001-AC-4
+#[doc = "Trace: TC-176, NFR-001-AC-4"]
 #[test]
 fn a_correction_must_share_every_context_field_with_its_predecessor() {
     type Tamper = Box<dyn Fn(&mut PastEvaluationReport)>;
@@ -295,7 +295,7 @@ fn a_correction_must_share_every_context_field_with_its_predecessor() {
     }
 }
 
-// Trace: TC-176, NFR-001-AC-4
+#[doc = "Trace: TC-176, NFR-001-AC-4"]
 #[test]
 fn an_original_carries_neither_a_predecessor_nor_a_corrected_history() {
     let (first, second) = correction_chain();
@@ -311,7 +311,7 @@ fn an_original_carries_neither_a_predecessor_nor_a_corrected_history() {
     drop(first);
 }
 
-// Trace: TC-176, NFR-001-AC-4
+#[doc = "Trace: TC-176, NFR-001-AC-4"]
 #[test]
 fn the_evaluator_counts_temporal_work_and_bounds_identities() {
     let stats = original().stats;
@@ -340,7 +340,7 @@ fn the_evaluator_counts_temporal_work_and_bounds_identities() {
     assert!(run("").is_err());
 }
 
-// Trace: TC-176
+#[doc = "Trace: TC-176"]
 #[test]
 fn validation_errors_render_a_nonempty_message() {
     for error in [
@@ -384,7 +384,7 @@ fn history_named(name: &str, revision: u64, positions: u64) -> PositionHistoryDo
     .unwrap()
 }
 
-// Trace: TC-176, NFR-001-AC-4
+#[doc = "Trace: TC-176, NFR-001-AC-4"]
 #[test]
 fn a_correction_of_a_history_with_a_maximum_length_identity_is_accepted() {
     let name = "h".repeat(MAX_IDENTITY_BYTES);

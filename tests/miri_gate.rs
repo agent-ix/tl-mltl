@@ -6,7 +6,7 @@ fn makefile() -> String {
     fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/Makefile")).unwrap()
 }
 
-// Trace: TC-177, NFR-001-AC-5
+#[doc = "Trace: TC-177, NFR-001-AC-5"]
 #[test]
 fn miri_is_a_pinned_nightly_gate_in_the_ci_prerequisites() {
     let text = makefile();

@@ -54,7 +54,7 @@ fn prop(id: u32) -> Node {
     })
 }
 
-// Trace: TC-160
+#[doc = "Trace: TC-160"]
 #[test]
 fn the_render_work_limit_is_inclusive_and_binary_forms_render_both_operands() {
     assert_eq!(map(&[prop(0)], 1).unwrap(), "p");
@@ -83,7 +83,7 @@ fn the_render_work_limit_is_inclusive_and_binary_forms_render_both_operands() {
     );
 }
 
-// Trace: TC-160
+#[doc = "Trace: TC-160"]
 #[test]
 fn mapping_errors_render_their_variant() {
     let message = PastMappingError::TargetOriginMismatch.to_string();

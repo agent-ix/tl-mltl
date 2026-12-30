@@ -20,7 +20,7 @@ fn sample_trace() -> TraceDocument {
     }
 }
 
-// Trace: TC-090, FR-018-AC-1
+#[doc = "Trace: TC-090, FR-018-AC-1"]
 #[test]
 fn every_retained_contract_publishes_schema_bytes_matching_its_digest() {
     for (name, bytes, digest) in [
@@ -48,7 +48,7 @@ fn every_retained_contract_publishes_schema_bytes_matching_its_digest() {
     }
 }
 
-// Trace: TC-090, FR-018-AC-1, FR-018-AC-2
+#[doc = "Trace: TC-090, FR-018-AC-1, FR-018-AC-2"]
 #[test]
 fn trace_reader_accepts_only_canonical_bytes_and_refuses_with_typed_errors() {
     let limits = OwnerLimits::default();
@@ -103,7 +103,7 @@ fn trace_reader_accepts_only_canonical_bytes_and_refuses_with_typed_errors() {
     );
 }
 
-// Trace: TC-090, FR-018-AC-2
+#[doc = "Trace: TC-090, FR-018-AC-2"]
 #[test]
 fn owner_ceilings_are_enforced_before_acceptance() {
     let document = sample_trace();
@@ -132,7 +132,7 @@ fn owner_ceilings_are_enforced_before_acceptance() {
     );
 }
 
-// Trace: TC-090, FR-018-AC-3
+#[doc = "Trace: TC-090, FR-018-AC-3"]
 #[test]
 fn crate_has_no_filament_ecosystem_dependency() {
     let manifest = include_str!("../Cargo.toml");

@@ -1,7 +1,10 @@
 ---
 id: MRS-002
 title: "MLTL corpus coverage and interoperability campaign"
-type: MasterRequirements
+type: master-requirements
+name: tl-mltl
+org: agent-ix
+component_type: library
 relationships:
   - target: ix://agent-ix/tl-mltl/MRS-001
     type: depends_on
@@ -11,7 +14,7 @@ relationships:
     type: depends_on
 ---
 
-# MLTL corpus coverage and interoperability campaign
+# Master Requirements Specification
 
 ## Purpose
 
@@ -63,7 +66,14 @@ in `filament-mltl`. See
 - Treating parser acceptance, differential agreement, local gates, or coverage
   ratios as source release, qualification, certification, or human approval.
 
-## Requirements architecture
+## System Overview
+
+The MLTL corpus and retained observations are the inputs to this campaign.
+The gap check verifies the cell list, the independent oracle checks stored
+expectations, and comparison reports distinguish agreement, disagreement,
+and cases that cannot be compared.
+
+## Requirements Architecture
 
 [FR-008](./requirements/FR-008-corpus-coverage-model.md) defines the cell list,
 the gap check, and oracle agreement.
@@ -83,3 +93,8 @@ The cell list covers the future profiles (`mltl.closed-trace/v1` and
 their own: they lower to primitive graphs that FR-016 verifies. A graph that
 mixes future and past operators is refused by profile validation and has no
 cell.
+
+## References
+
+- [TL evaluator master requirements](./spec.md)
+- [Corpus campaign test matrix](./corpus-campaign-test-matrix.md)

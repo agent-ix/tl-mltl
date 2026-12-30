@@ -20,7 +20,7 @@ fn document() -> PositionHistoryDocument {
     .unwrap()
 }
 
-// Trace: TC-090
+#[doc = "Trace: TC-090"]
 #[test]
 fn history_usage_counts_positions_propositions_and_span() {
     let owner = history::derive(&document(), OwnerLimits::default()).unwrap();
@@ -40,7 +40,7 @@ fn history_usage_counts_positions_propositions_and_span() {
     );
 }
 
-// Trace: TC-090
+#[doc = "Trace: TC-090"]
 #[test]
 fn each_history_ceiling_is_inclusive_and_refuses_one_below() {
     let default = OwnerLimits::default();

@@ -204,7 +204,7 @@ fn derived_cases(cases: &[Value]) -> Vec<&Value> {
         .collect()
 }
 
-// Trace: TC-081, FR-017-AC-1
+#[doc = "Trace: TC-081, FR-017-AC-1"]
 #[test]
 fn lowered_wm_graphs_export_to_c2po_exactly_as_direct_canonical_graphs() {
     let cases = cases();
@@ -294,7 +294,7 @@ fn lowered_wm_graphs_export_to_c2po_exactly_as_direct_canonical_graphs() {
     assert_ne!(from_swapped, from_direct);
 }
 
-// Trace: TC-082, FR-017-AC-2, NFR-002-AC-1
+#[doc = "Trace: TC-082, FR-017-AC-2, NFR-002-AC-1"]
 #[test]
 fn unpreservable_targets_and_refused_lowerings_emit_no_manifest() {
     let cases = cases();
@@ -343,7 +343,7 @@ fn unpreservable_targets_and_refused_lowerings_emit_no_manifest() {
     assert_eq!(lowering_refusals, 16);
 }
 
-// Trace: TC-083, FR-017-AC-3
+#[doc = "Trace: TC-083, FR-017-AC-3"]
 #[test]
 fn foreign_parser_and_monitor_acceptance_is_never_qualification_evidence() {
     let cases = cases();

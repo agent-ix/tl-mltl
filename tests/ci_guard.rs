@@ -48,7 +48,7 @@ fn run_guard(dir: &Path) -> Output {
 
 // An unmodified fixture, clean environment, every gate genuinely passing —
 // zero exit, no violation.
-// Trace: TC-136, NFR-006-AC-7
+#[doc = "Trace: TC-136, NFR-006-AC-7"]
 #[test]
 fn clean_makefile_passes() {
     let dir = tempfile::tempdir().unwrap();
@@ -72,7 +72,7 @@ fn clean_makefile_passes() {
 // A `for`/`case` recipe using ordinary shell control-flow semicolons must not
 // be over-flagged — the positive control also exercises this directly rather
 // than only the library-level unit test.
-// Trace: TC-136, NFR-006-AC-7
+#[doc = "Trace: TC-136, NFR-006-AC-7"]
 #[test]
 fn clean_makefile_with_control_flow_semicolons_passes() {
     let dir = tempfile::tempdir().unwrap();
@@ -99,7 +99,7 @@ fn clean_makefile_with_control_flow_semicolons_passes() {
 // First reproduction of the tracked measurement: `.IGNORE:` prepended — the
 // entry point refuses before Make ever runs, via static inspection, not via
 // reconciliation.
-// Trace: TC-135, NFR-006-AC-6
+#[doc = "Trace: TC-135, NFR-006-AC-6"]
 #[test]
 fn ignore_directive_is_refused_before_make_runs() {
     let dir = tempfile::tempdir().unwrap();
@@ -128,7 +128,7 @@ fn ignore_directive_is_refused_before_make_runs() {
 // still refuses — this time via reconciliation, because the failing gate
 // never wrote a completion record, proving reconciliation is a distinct,
 // independently effective mechanism from the static scan.
-// Trace: TC-135, NFR-006-AC-6
+#[doc = "Trace: TC-135, NFR-006-AC-6"]
 #[test]
 fn all_failing_recipes_are_refused_via_reconciliation() {
     let dir = tempfile::tempdir().unwrap();
@@ -149,7 +149,7 @@ fn all_failing_recipes_are_refused_via_reconciliation() {
 // A real recipe writes its own completion record only on its own successful
 // completion — the failing gate above wrote none; this confirms the positive
 // half directly, independent of the reconciliation check that consumes it.
-// Trace: TC-132, NFR-006-AC-3
+#[doc = "Trace: TC-132, NFR-006-AC-3"]
 #[test]
 fn successful_recipe_writes_its_own_record_only() {
     let dir = tempfile::tempdir().unwrap();
@@ -190,7 +190,7 @@ fn successful_recipe_writes_its_own_record_only() {
 // scan to flag a bare `;` command separator, built in from the start rather
 // than discovered as a later review finding; this test would have observed
 // a false success (exit 0) without that fix.
-// Trace: TC-135, NFR-006-AC-1, NFR-006-AC-6
+#[doc = "Trace: TC-135, NFR-006-AC-1, NFR-006-AC-6"]
 #[test]
 fn semicolon_chained_check_and_record_is_refused() {
     let dir = tempfile::tempdir().unwrap();
@@ -225,7 +225,7 @@ fn semicolon_chained_check_and_record_is_refused() {
 // pass for the current run — the guard resets the gates directory before
 // every invocation (NFR-006-AC-5's defense-in-depth alongside the run-id
 // check already unit-tested in src/ci_guard.rs).
-// Trace: TC-134, NFR-006-AC-5
+#[doc = "Trace: TC-134, NFR-006-AC-5"]
 #[test]
 fn stale_record_from_a_prior_run_does_not_leak_into_a_pass() {
     let dir = tempfile::tempdir().unwrap();
@@ -250,7 +250,7 @@ fn stale_record_from_a_prior_run_does_not_leak_into_a_pass() {
 // a pass — the entry point reads records only once, after Make returns, so
 // this exercises reconciliation's own absence handling directly rather than
 // only via a wrong run id.
-// Trace: TC-134, NFR-006-AC-5
+#[doc = "Trace: TC-134, NFR-006-AC-5"]
 #[test]
 fn removed_record_is_treated_as_absent() {
     let dir = tempfile::tempdir().unwrap();
@@ -285,7 +285,7 @@ fn removed_record_is_treated_as_absent() {
 // -i/-k-equivalent value, including a bundled form, is refused before Make
 // ever runs — demonstrated end-to-end against the real compiled binary,
 // independent of the static-text check (NFR-006-AC-2's own control).
-// Trace: TC-131, NFR-006-AC-2
+#[doc = "Trace: TC-131, NFR-006-AC-2"]
 #[test]
 fn bundled_makeflags_ignore_errors_is_refused_before_make_runs() {
     let dir = tempfile::tempdir().unwrap();
@@ -320,7 +320,7 @@ fn bundled_makeflags_ignore_errors_is_refused_before_make_runs() {
 // gets written for a gate whose own check failed — unless the static scan
 // recognizes `-` anywhere in the leading prefix run, not only as the
 // literal first character.
-// Trace: TC-135, NFR-006-AC-1, NFR-006-AC-6
+#[doc = "Trace: TC-135, NFR-006-AC-1, NFR-006-AC-6"]
 #[test]
 fn at_dash_prefixed_recipe_is_refused() {
     let dir = tempfile::tempdir().unwrap();
@@ -350,7 +350,7 @@ fn at_dash_prefixed_recipe_is_refused() {
 
 // The `+-` ordering (always-run, then ignore-errors) is the same class as
 // `@-`, with a different silent/always-run prefix character first.
-// Trace: TC-135, NFR-006-AC-1, NFR-006-AC-6
+#[doc = "Trace: TC-135, NFR-006-AC-1, NFR-006-AC-6"]
 #[test]
 fn plus_dash_prefixed_recipe_is_refused() {
     let dir = tempfile::tempdir().unwrap();
@@ -383,7 +383,7 @@ fn plus_dash_prefixed_recipe_is_refused() {
 // characters and still applies them, so `@ -false` ignores the recipe's
 // failure exactly like `@-false` — a gap in the first fix, which stopped
 // its scan at the first space.
-// Trace: TC-135, NFR-006-AC-1, NFR-006-AC-6
+#[doc = "Trace: TC-135, NFR-006-AC-1, NFR-006-AC-6"]
 #[test]
 fn at_space_dash_prefixed_recipe_is_refused() {
     let dir = tempfile::tempdir().unwrap();
@@ -412,7 +412,7 @@ fn at_space_dash_prefixed_recipe_is_refused() {
 }
 
 // Same class with `+` as the leading prefix character instead of `@`.
-// Trace: TC-135, NFR-006-AC-1, NFR-006-AC-6
+#[doc = "Trace: TC-135, NFR-006-AC-1, NFR-006-AC-6"]
 #[test]
 fn plus_space_dash_prefixed_recipe_is_refused() {
     let dir = tempfile::tempdir().unwrap();
@@ -447,7 +447,7 @@ fn plus_space_dash_prefixed_recipe_is_refused() {
 // MAKEFLAGS check because it is set from inside the Makefile rather than
 // inherited. The bare (non-`export`) form was already refused before this
 // fix, isolating `export` as the exact gap this test closes.
-// Trace: TC-135, NFR-006-AC-1, NFR-006-AC-6
+#[doc = "Trace: TC-135, NFR-006-AC-1, NFR-006-AC-6"]
 #[test]
 fn exported_makeflags_directive_is_refused_before_make_runs() {
     let dir = tempfile::tempdir().unwrap();
@@ -474,7 +474,7 @@ fn exported_makeflags_directive_is_refused_before_make_runs() {
 
 // README and CLAUDE.md name the guarded entry point, and no hosted workflow
 // step runs a bare `make ci`.
-// Trace: TC-137, NFR-006-AC-8
+#[doc = "Trace: TC-137, NFR-006-AC-8"]
 #[test]
 fn documented_and_hosted_gate_invocations_name_the_guarded_entry_point() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));

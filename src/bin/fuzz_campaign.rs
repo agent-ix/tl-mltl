@@ -488,7 +488,7 @@ mod tests {
         }
     }
 
-    // Trace: TC-109, FR-021-AC-1
+    #[doc = "Trace: TC-109, FR-021-AC-1"]
     #[test]
     fn the_default_campaign_covers_every_target_under_three_distinct_seeds_with_full_records() {
         let args = parse_args(&["out".to_owned()]).unwrap();

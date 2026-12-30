@@ -1397,7 +1397,7 @@ mod tests {
         }
     }
 
-    // Trace: TC-159, FR-034-AC-2
+    #[doc = "Trace: TC-159, FR-034-AC-2"]
     #[test]
     fn a_valuation_set_without_a_loop_is_an_invalid_lasso() {
         let graph = tl_syntax::InfiniteFormulaDocument::new(
@@ -1432,7 +1432,7 @@ mod tests {
         assert_eq!(looped.map(|(truth, _, _)| truth), Ok(true));
     }
 
-    // Trace: TC-176, NFR-001-AC-4
+    #[doc = "Trace: TC-176, NFR-001-AC-4"]
     #[test]
     fn an_exhausted_work_limit_is_resource_incomplete() {
         let graph = tl_syntax::InfiniteFormulaDocument::new(
@@ -1459,7 +1459,7 @@ mod tests {
         assert_eq!(evaluated, Err(InfiniteError::ResourceIncomplete));
     }
 
-    // Trace: TC-176, NFR-001-AC-4
+    #[doc = "Trace: TC-176, NFR-001-AC-4"]
     #[test]
     fn a_graph_outside_the_safety_fragment_is_an_invalid_formula() {
         let graph = tl_syntax::InfiniteFormulaDocument::new(
@@ -1475,7 +1475,7 @@ mod tests {
         );
     }
 
-    // Trace: TC-158, FR-033-AC-3
+    #[doc = "Trace: TC-158, FR-033-AC-3"]
     #[test]
     fn provider_fault_and_resource_exhaustion_have_distinct_execution_axes() {
         let fault = provider_fault(identity(), 3);
@@ -1507,7 +1507,7 @@ mod tests {
         }
     }
 
-    // Trace: TC-159
+    #[doc = "Trace: TC-159"]
     #[test]
     fn raw_validation_refuses_each_fault_on_its_own() {
         use tl_syntax::{InfiniteClock, InfiniteNode, SemanticProfile};

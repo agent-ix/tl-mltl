@@ -159,7 +159,7 @@ fn load() -> (Manifest, Cases) {
     (manifest, cases)
 }
 
-// Trace: TC-098, FR-009-AC-2
+#[doc = "Trace: TC-098, FR-009-AC-2"]
 #[test]
 fn exact_shared_corpus_replays_history_analysis_evaluation_and_corrections() {
     let (manifest, cases) = load();
@@ -280,7 +280,7 @@ fn exact_shared_corpus_replays_history_analysis_evaluation_and_corrections() {
     }
 }
 
-// Trace: TC-098, FR-009-AC-1
+#[doc = "Trace: TC-098, FR-009-AC-1"]
 #[test]
 fn manifest_and_history_mutations_are_refused_for_their_reason() {
     let root = Path::new(tl_syntax::CORPUS_DIR).join(DIRECTORY);
@@ -344,7 +344,7 @@ fn manifest_and_history_mutations_are_refused_for_their_reason() {
     assert!(error.contains("unexpectedField"), "{error}");
 }
 
-// Trace: TC-095, FR-008-AC-3
+#[doc = "Trace: TC-095, FR-008-AC-3"]
 #[test]
 fn every_shared_refusal_case_exercises_its_native_boundary() {
     let (_, cases) = load();

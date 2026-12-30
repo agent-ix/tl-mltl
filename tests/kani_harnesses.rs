@@ -90,7 +90,7 @@ fn all_found() -> Vec<(String, String)> {
         .collect()
 }
 
-// Trace: TC-120, FR-023-AC-1
+#[doc = "Trace: TC-120, FR-023-AC-1"]
 #[test]
 fn listed_harnesses_match_the_source_by_exact_name() {
     let found: Vec<String> = all_found().into_iter().map(|(name, _)| name).collect();
@@ -104,7 +104,7 @@ fn listed_harnesses_match_the_source_by_exact_name() {
     );
 }
 
-// Trace: TC-120, FR-023-AC-1
+#[doc = "Trace: TC-120, FR-023-AC-1"]
 #[test]
 fn name_check_fails_for_a_renamed_or_missing_harness() {
     let found: Vec<String> = all_found().into_iter().map(|(name, _)| name).collect();
@@ -116,7 +116,7 @@ fn name_check_fails_for_a_renamed_or_missing_harness() {
     assert!(mismatch(&found, &found).is_empty());
 }
 
-// Trace: TC-120, FR-023-AC-1
+#[doc = "Trace: TC-120, FR-023-AC-1"]
 #[test]
 fn every_harness_states_its_bounds_and_non_claims() {
     for (name, doc) in all_found() {
@@ -128,7 +128,7 @@ fn every_harness_states_its_bounds_and_non_claims() {
     }
 }
 
-// Trace: TC-120, FR-023-AC-1
+#[doc = "Trace: TC-120, FR-023-AC-1"]
 #[test]
 fn combinator_harness_name_and_doc_say_the_evaluator_entry_is_stubbed() {
     let (name, doc) = all_found()
@@ -142,7 +142,7 @@ fn combinator_harness_name_and_doc_say_the_evaluator_entry_is_stubbed() {
 // The campaign record gives unwinding failure, timeout and unsupported construct their own
 // statuses (kani_record); the gate reports each failing harness by name. The gate binary's
 // timeout is exercised below with a fake `cargo`.
-// Trace: TC-120, FR-023-AC-2
+#[doc = "Trace: TC-120, FR-023-AC-2"]
 #[test]
 fn gate_runs_each_listed_harness_exactly_and_every_proof_is_covered() {
     let makefile = read("Makefile");
@@ -184,7 +184,7 @@ fn fn_body(source: &str, name: &str) -> String {
 // Partly backs FR-023-AC-4: it checks the manifest, lockfile and cfg(kani)
 // confinement only; MSRV divergence detection and Java, Node or Electron
 // dependencies are not checked here.
-// Trace: TC-123, FR-023-AC-4
+#[doc = "Trace: TC-123, FR-023-AC-4"]
 #[test]
 fn no_verifier_dependency_in_the_manifest_and_cfg_kani_is_confined() {
     let manifest = read("Cargo.toml");
@@ -260,7 +260,7 @@ fn mentions_kani_cfg(text: &str) -> bool {
     false
 }
 
-// Trace: TC-123, FR-023-AC-4
+#[doc = "Trace: TC-123, FR-023-AC-4"]
 #[test]
 fn kani_cfg_detection_catches_every_attribute_form() {
     for form in [
@@ -284,7 +284,7 @@ fn kani_cfg_detection_catches_every_attribute_form() {
     }
 }
 
-// Trace: TC-120, FR-023-AC-1
+#[doc = "Trace: TC-120, FR-023-AC-1"]
 #[test]
 #[should_panic(expected = "cannot read src/no/such/file.rs")]
 fn unreadable_proof_source_path_fails_with_a_clear_message() {
@@ -316,7 +316,7 @@ fn run_gate_with_fake_cargo(script: &str, budget_secs: &str) -> (Option<i32>, St
     )
 }
 
-// Trace: TC-120, FR-023-AC-2, NFR-005-AC-2
+#[doc = "Trace: TC-120, FR-023-AC-2, NFR-005-AC-2"]
 #[test]
 fn gate_binary_fails_a_harness_that_outlives_its_budget_and_passes_a_verified_one() {
     let (code, stderr) = run_gate_with_fake_cargo("sleep 60", "1");
@@ -330,7 +330,7 @@ fn gate_binary_fails_a_harness_that_outlives_its_budget_and_passes_a_verified_on
     assert_eq!(code, Some(0), "{stderr}");
 }
 
-// Trace: TC-120, FR-023-AC-2
+#[doc = "Trace: TC-120, FR-023-AC-2"]
 #[test]
 fn gate_binary_refuses_a_zero_or_unparsable_budget_instead_of_using_the_default() {
     for bad in ["0", "soon"] {

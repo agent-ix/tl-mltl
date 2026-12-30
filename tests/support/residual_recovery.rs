@@ -129,7 +129,7 @@ impl<'plan, 'graph> Owner<'plan, 'graph> {
     }
 }
 
-// Trace: TC-213, FR-043-AC-14, FR-044-AC-14
+#[doc = "Trace: TC-213, FR-043-AC-14, FR-044-AC-14"]
 #[test]
 fn sparse_bounded_future_recovers_at_checkpoint_quartiles() {
     let nodes = [
@@ -401,7 +401,7 @@ fn atom_callbacks(host: &TestHost) -> (u64, u64) {
 }
 
 #[cfg(feature = "infinite-trace")]
-// Trace: TC-214, FR-044-AC-15
+#[doc = "Trace: TC-214, FR-044-AC-15"]
 #[test]
 fn open_global_keeps_first_concrete_breach_after_eviction() {
     let nodes = [
@@ -569,7 +569,7 @@ fn open_global_keeps_first_concrete_breach_after_eviction() {
 }
 
 #[cfg(feature = "infinite-trace")]
-// Trace: TC-214, FR-044-AC-15
+#[doc = "Trace: TC-214, FR-044-AC-15"]
 #[test]
 fn open_global_checks_convergence_coordinates_and_completions() {
     let nodes = [

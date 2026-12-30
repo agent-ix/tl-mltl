@@ -22,7 +22,7 @@ fn findings(list: &str, makefile: &str, fuzz: &[&str]) -> Vec<String> {
 
 const OK: &str = r#"{"id":"a","technique":"t","kind":"test","command":["rustc","--version"],"determinism":"exact"}"#;
 
-// Trace: TC-127
+#[doc = "Trace: TC-127"]
 #[test]
 fn a_registered_member_needs_a_command() {
     let none = r#"{"id":"a","technique":"t","kind":"test","determinism":"exact"}"#;
@@ -35,7 +35,7 @@ fn a_registered_member_needs_a_command() {
     assert!(findings(OK, "", &[]).is_empty());
 }
 
-// Trace: TC-127
+#[doc = "Trace: TC-127"]
 #[test]
 fn a_planned_member_needs_a_ticket_and_no_command() {
     let planned = |extra: &str| {
@@ -57,7 +57,7 @@ fn a_planned_member_needs_a_ticket_and_no_command() {
     assert!(needs(&findings(&planned(r#","command":["x"]"#), "", &[])));
 }
 
-// Trace: TC-127
+#[doc = "Trace: TC-127"]
 #[test]
 fn a_covers_entry_must_name_an_existing_target() {
     let covering = |c: &str| {

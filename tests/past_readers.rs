@@ -81,7 +81,7 @@ fn text(bytes: &[u8]) -> String {
 // history-requirement/v1
 // ---------------------------------------------------------------------------
 
-// Trace: TC-090, FR-018-AC-1
+#[doc = "Trace: TC-090, FR-018-AC-1"]
 #[test]
 fn requirement_round_trips_through_derive_and_read() {
     let report = requirement_report();
@@ -99,7 +99,7 @@ fn requirement_round_trips_through_derive_and_read() {
     assert!(read.usage().depth >= 1);
 }
 
-// Trace: TC-090, FR-018-AC-2
+#[doc = "Trace: TC-090, FR-018-AC-2"]
 #[test]
 fn requirement_reader_refuses_noncanonical_and_malformed_bytes() {
     let report = requirement_report();
@@ -154,7 +154,7 @@ fn requirement_reader_refuses_noncanonical_and_malformed_bytes() {
     );
 }
 
-// Trace: TC-090, FR-018-AC-2
+#[doc = "Trace: TC-090, FR-018-AC-2"]
 #[test]
 fn requirement_reader_refuses_wrong_schema_and_stale_identity() {
     let report = requirement_report();
@@ -209,7 +209,7 @@ fn requirement_reader_refuses_wrong_schema_and_stale_identity() {
     );
 }
 
-// Trace: TC-090, FR-018-AC-2
+#[doc = "Trace: TC-090, FR-018-AC-2"]
 #[test]
 fn requirement_producer_refuses_an_invalid_report() {
     let mut report = requirement_report();
@@ -220,7 +220,7 @@ fn requirement_producer_refuses_an_invalid_report() {
     );
 }
 
-// Trace: TC-090, FR-018-AC-2
+#[doc = "Trace: TC-090, FR-018-AC-2"]
 #[test]
 fn requirement_ceilings_are_enforced_on_read_and_derive() {
     let report = requirement_report();
@@ -317,7 +317,7 @@ fn requirement_ceilings_are_enforced_on_read_and_derive() {
 // past-evaluation/v1
 // ---------------------------------------------------------------------------
 
-// Trace: TC-090, FR-018-AC-1
+#[doc = "Trace: TC-090, FR-018-AC-1"]
 #[test]
 fn result_round_trips_through_derive_and_read() {
     let report = result_report();
@@ -337,7 +337,7 @@ fn result_round_trips_through_derive_and_read() {
     assert_eq!(owner.usage(), usage);
 }
 
-// Trace: TC-090, FR-018-AC-2
+#[doc = "Trace: TC-090, FR-018-AC-2"]
 #[test]
 fn result_reader_refuses_noncanonical_and_malformed_bytes() {
     let report = result_report();
@@ -379,7 +379,7 @@ fn result_reader_refuses_noncanonical_and_malformed_bytes() {
     );
 }
 
-// Trace: TC-090, FR-018-AC-2
+#[doc = "Trace: TC-090, FR-018-AC-2"]
 #[test]
 fn result_reader_refuses_wrong_schema_and_stale_digest() {
     let report = result_report();
@@ -434,7 +434,7 @@ fn result_reader_refuses_wrong_schema_and_stale_digest() {
     );
 }
 
-// Trace: TC-090, FR-018-AC-2
+#[doc = "Trace: TC-090, FR-018-AC-2"]
 #[test]
 fn result_ceilings_are_enforced_per_dimension_and_inclusively() {
     let report = result_report();

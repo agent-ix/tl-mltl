@@ -100,7 +100,7 @@ fn collect_keys(value: &serde_json::Value, out: &mut Vec<String>) {
     }
 }
 
-// Trace: TC-122, NFR-005-AC-3
+#[doc = "Trace: TC-122, NFR-005-AC-3"]
 #[test]
 fn report_carries_the_standard_non_claims() {
     let standard = standard_non_claims();
@@ -111,7 +111,7 @@ fn report_carries_the_standard_non_claims() {
     assert_eq!(report.non_claims, standard);
 }
 
-// Trace: TC-122, NFR-005-AC-3
+#[doc = "Trace: TC-122, NFR-005-AC-3"]
 #[test]
 fn report_states_populations_seeds_tools_and_limitations_before_any_ratio() {
     let report = report();
@@ -142,7 +142,7 @@ fn report_states_populations_seeds_tools_and_limitations_before_any_ratio() {
     }
 }
 
-// Trace: TC-122, NFR-005-AC-3
+#[doc = "Trace: TC-122, NFR-005-AC-3"]
 #[test]
 fn report_makes_no_release_or_certification_claim() {
     let report = report();
@@ -161,7 +161,7 @@ fn report_makes_no_release_or_certification_claim() {
     }
 }
 
-// Trace: TC-122, NFR-005-AC-3
+#[doc = "Trace: TC-122, NFR-005-AC-3"]
 #[test]
 fn a_member_that_claims_certification_is_refused_not_passed() {
     let report = report_for(CLAIMING_MEMBER);
@@ -169,7 +169,7 @@ fn a_member_that_claims_certification_is_refused_not_passed() {
     assert_eq!(report.aggregate, "reject");
 }
 
-// Trace: TC-122, NFR-005-AC-3
+#[doc = "Trace: TC-122, NFR-005-AC-3"]
 #[test]
 fn the_claim_detector_separates_claims_from_negations() {
     assert!(affirms("This build is certified for release", "certif"));
@@ -185,7 +185,7 @@ fn the_claim_detector_separates_claims_from_negations() {
     assert!(!key_tokens("generatedAt").iter().any(|t| t == "rate"));
 }
 
-// Trace: TC-122, FR-021-AC-5
+#[doc = "Trace: TC-122, FR-021-AC-5"]
 #[test]
 fn a_report_with_fuzz_runs_keeps_its_non_claims_and_carries_no_verdict_key() {
     let members = r#"{"schemaVersion": "tl-mltl.campaign-members/v1", "tools": [], "members": [

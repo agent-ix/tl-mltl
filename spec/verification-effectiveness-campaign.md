@@ -1,7 +1,10 @@
 ---
 id: MRS-003
 title: "MLTL verification-effectiveness and bounded-proof campaign"
-type: MasterRequirements
+type: master-requirements
+name: tl-mltl
+org: agent-ix
+component_type: library
 relationships:
   - target: ix://agent-ix/tl-mltl/MRS-001
     type: depends_on
@@ -9,7 +12,7 @@ relationships:
     type: depends_on
 ---
 
-# MLTL verification-effectiveness and bounded-proof campaign
+# Master Requirements Specification
 
 ## Purpose
 
@@ -59,7 +62,13 @@ crate stays independent of the agent-ix/Filament ecosystem.
 - Executing R2U2, C2PO, FRET/Electron, Java, Node, or another foreign runtime in
   a production or qualification path.
 
-## Requirements architecture
+## System Overview
+
+The campaign runs property laws, fuzz tests, mutation tests, and bounded
+proofs as separate evidence sources. Reports retain each method's inputs,
+outcomes, and claim boundary.
+
+## Requirements Architecture
 
 [FR-020](./requirements/FR-020-property-obligation-ledger.md) owns the evaluator
 property laws, their seeds, and the independent-oracle comparison.
@@ -87,3 +96,9 @@ whole.
 Any changed semantics discovered while running these techniques returns to
 `/specify` and `/spec-review` before implementation. Each repository versions
 its own result files.
+
+## References
+
+- [TL evaluator master requirements](./spec.md)
+- [Corpus coverage and interoperability campaign](./corpus-campaign.md)
+- [Verification-effectiveness test matrix](./verification-effectiveness-test-matrix.md)

@@ -94,7 +94,7 @@ fn passing_population() -> Vec<String> {
     ]
 }
 
-// Trace: TC-113, FR-022-AC-1, FR-022
+#[doc = "Trace: TC-113, FR-022-AC-1, FR-022"]
 #[test]
 fn the_campaign_mutates_the_core_and_the_crate_and_excludes_the_plumbing_by_configuration() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -114,7 +114,7 @@ fn the_campaign_mutates_the_core_and_the_crate_and_excludes_the_plumbing_by_conf
     assert!(mutants.contains("ci_guard"));
 }
 
-// Trace: TC-114, FR-022-AC-2, NFR-005-AC-1
+#[doc = "Trace: TC-114, FR-022-AC-2, NFR-005-AC-1"]
 #[test]
 fn mutation_gate_refuses_a_failing_baseline() {
     let dir = scratch("baseline");
@@ -128,7 +128,7 @@ fn mutation_gate_refuses_a_failing_baseline() {
     assert_eq!(gate(&dir, &toml).status, 0);
 }
 
-// Trace: TC-115, FR-022-AC-3
+#[doc = "Trace: TC-115, FR-022-AC-3"]
 #[test]
 fn mutation_gate_reports_each_outcome_class_and_fails_an_unknown_one() {
     let dir = scratch("classes");
@@ -164,7 +164,7 @@ fn mutation_gate_reports_each_outcome_class_and_fails_an_unknown_one() {
     assert_eq!(gate(&dir, &toml).status, 1);
 }
 
-// Trace: TC-116, FR-022-AC-3, FR-022-AC-4
+#[doc = "Trace: TC-116, FR-022-AC-3, FR-022-AC-4"]
 #[test]
 fn mutation_gate_computes_the_kill_rate_and_enforces_a_floor() {
     let dir = scratch("rate");
@@ -188,7 +188,7 @@ fn mutation_gate_computes_the_kill_rate_and_enforces_a_floor() {
     assert_eq!(gate(&dir, &above).status, 1);
 }
 
-// Trace: TC-117, FR-022-AC-5
+#[doc = "Trace: TC-117, FR-022-AC-5"]
 #[test]
 fn mutation_gate_requires_a_reason_for_each_survivor() {
     let dir = scratch("reason");
@@ -207,7 +207,7 @@ fn mutation_gate_requires_a_reason_for_each_survivor() {
     assert_eq!(gate(&dir, &thresholds(&dir, 0.0, 0.0, &blank)).status, 1);
 }
 
-// Trace: TC-118, FR-022-AC-4, NFR-005-AC-2
+#[doc = "Trace: TC-118, FR-022-AC-4, NFR-005-AC-2"]
 #[test]
 fn mutation_gate_fails_a_weakened_test_selection() {
     let dir = scratch("weakened");
@@ -234,7 +234,7 @@ fn mutation_gate_fails_a_weakened_test_selection() {
     );
 }
 
-// Trace: TC-114, FR-022-AC-2, NFR-005-AC-1
+#[doc = "Trace: TC-114, FR-022-AC-2, NFR-005-AC-1"]
 // The runner (tl-syntax `tl-gate mutants`) performs the extra unmutated run and merges its
 // outcome into the input; its own N-run behavior is tested in tl-syntax. This test covers the
 // gate's judgement over the merged outcomes.
@@ -298,7 +298,7 @@ fn floor_violations(thresholds_text: &str) -> Vec<String> {
     violations
 }
 
-// Trace: TC-116, FR-022-AC-4
+#[doc = "Trace: TC-116, FR-022-AC-4"]
 #[test]
 fn the_real_thresholds_keep_the_core_and_crate_floors() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -306,7 +306,7 @@ fn the_real_thresholds_keep_the_core_and_crate_floors() {
     assert_eq!(floor_violations(&text), Vec::<String>::new());
 }
 
-// Trace: TC-116, FR-022-AC-4
+#[doc = "Trace: TC-116, FR-022-AC-4"]
 #[test]
 fn the_floor_check_fails_a_lowered_or_missing_floor() {
     let group = |name: &str, min: &str| {

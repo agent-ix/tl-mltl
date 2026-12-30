@@ -42,7 +42,7 @@ fn failed(result: Result<InfiniteResult, InfiniteError>) -> bool {
     r.disposition == Disposition::Failed && r.reason == Some(ResultReason::ResourceIncomplete)
 }
 
-// Trace: TC-159, FR-034-AC-2
+#[doc = "Trace: TC-159, FR-034-AC-2"]
 #[test]
 fn every_prefix_work_limit_is_inclusive_and_independent() {
     let built = safety();
@@ -113,7 +113,7 @@ fn every_prefix_work_limit_is_inclusive_and_independent() {
     assert!(failed(route(&built, &prefix, expired)));
 }
 
-// Trace: TC-157, FR-033-AC-2
+#[doc = "Trace: TC-157, FR-033-AC-2"]
 #[test]
 fn a_prefix_is_refuted_only_if_no_completion_satisfies_the_body() {
     // Body: neither proposition holds. Both cells of the single prefix row are
@@ -136,7 +136,7 @@ fn a_prefix_is_refuted_only_if_no_completion_satisfies_the_body() {
     assert_eq!(refuted.admitted_completions, 4);
 }
 
-// Trace: TC-159, FR-034-AC-1
+#[doc = "Trace: TC-159, FR-034-AC-1"]
 #[test]
 fn each_prefix_identity_axis_refuses_on_its_own() {
     let built = safety();

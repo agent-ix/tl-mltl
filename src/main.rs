@@ -95,7 +95,7 @@ fn main() -> ExitCode {
 mod tests {
     use super::*;
 
-    // Trace: TC-014, FR-005-AC-1
+    #[doc = "Trace: TC-014, FR-005-AC-1"]
     #[test]
     fn source_identity_refuses_a_state_outside_the_closed_vocabulary() {
         assert!(source_identity("abc", "clean").is_ok());

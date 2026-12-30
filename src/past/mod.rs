@@ -2334,7 +2334,7 @@ mod limit_register {
             .collect()
     }
 
-    // Trace: TC-175, NFR-001-AC-3
+    #[doc = "Trace: TC-175, NFR-001-AC-3"]
     #[test]
     fn identity_bytes_limit_accepts_the_limit_and_refuses_one_past() {
         history(&"a".repeat(MAX_IDENTITY_BYTES), empty_positions(1)).unwrap();
@@ -2347,7 +2347,7 @@ mod limit_register {
         );
     }
 
-    // Trace: TC-175, NFR-001-AC-3
+    #[doc = "Trace: TC-175, NFR-001-AC-3"]
     #[test]
     fn unit_bytes_limit_accepts_the_limit_and_refuses_one_past() {
         validate_unit(&"u".repeat(MAX_UNIT_BYTES)).unwrap();
@@ -2360,7 +2360,7 @@ mod limit_register {
         );
     }
 
-    // Trace: TC-175, NFR-001-AC-3
+    #[doc = "Trace: TC-175, NFR-001-AC-3"]
     #[test]
     fn history_position_limit_accepts_the_limit_and_refuses_one_past() {
         history("h", empty_positions(MAX_HISTORY_POSITIONS)).unwrap();
@@ -2373,7 +2373,7 @@ mod limit_register {
         );
     }
 
-    // Trace: TC-175, NFR-001-AC-3
+    #[doc = "Trace: TC-175, NFR-001-AC-3"]
     #[test]
     fn proposition_limit_accepts_the_limit_and_refuses_one_past() {
         let at_position = |count: usize| {
@@ -2394,7 +2394,7 @@ mod limit_register {
         );
     }
 
-    // Trace: TC-176, NFR-001-AC-4
+    #[doc = "Trace: TC-176, NFR-001-AC-4"]
     #[test]
     fn required_history_arithmetic_is_checked() {
         assert_eq!(add_required(NodeId(3), 1, 2), Ok(3));
@@ -2404,7 +2404,7 @@ mod limit_register {
         );
     }
 
-    // Trace: TC-175, NFR-001-AC-3
+    #[doc = "Trace: TC-175, NFR-001-AC-3"]
     #[test]
     fn hard_maxima_admit_themselves_and_clamp_anything_above() {
         let at = PastEvaluationLimits {
@@ -2426,7 +2426,7 @@ mod limit_register {
     // A formula cannot reach the overflow through `analyze_required_history`: it needs
     // about 2^32 nested nodes at `u32::MAX` each, past the node-table bound. The checked
     // addition every temporal node uses is therefore asserted directly at its boundary.
-    // Trace: TC-184, FR-042-AC-7
+    #[doc = "Trace: TC-184, FR-042-AC-7"]
     #[test]
     fn required_history_addition_refuses_u64_overflow() {
         assert_eq!(add_required(NodeId(3), u64::MAX - 1, 1), Ok(u64::MAX));
