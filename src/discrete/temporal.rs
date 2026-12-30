@@ -1636,19 +1636,92 @@ impl TemporalProgram {
     }
 
     fn finite_false_extension_steps(&self) -> Result<u64, TemporalError> {
-        self.rows.iter().try_fold(0_u64, |total, row| {
-            let end = match row.kind {
-                TemporalFormulaKind::Future { interval, .. }
-                | TemporalFormulaKind::Globally { interval, .. }
-                | TemporalFormulaKind::Until { interval, .. }
-                | TemporalFormulaKind::Release { interval, .. } => interval.end,
-                _ => None,
-            };
-            match end {
-                Some(end) => total.checked_add(end).ok_or(TemporalError::CountOverflow),
-                None => Ok(total),
+        let mut horizons = Vec::new();
+        horizons
+            .try_reserve_exact(self.rows.len())
+            .map_err(|_| TemporalError::Allocation)?;
+        horizons.resize(self.rows.len(), None);
+        let mut max_horizon = 0;
+        for index in 0..self.rows.len() {
+            max_horizon = max_horizon.max(self.finite_false_extension_for_row(
+                u64::try_from(index).map_err(|_| TemporalError::CountOverflow)?,
+                &mut horizons,
+                0,
+            )?);
+        }
+        Ok(max_horizon)
+    }
+
+    fn finite_false_extension_for_row(
+        &self,
+        row_id: u64,
+        horizons: &mut [Option<u64>],
+        depth: u32,
+    ) -> Result<u64, TemporalError> {
+        if depth > crate::MAX_RECURSION_DEPTH {
+            return Err(TemporalError::WorkLimit);
+        }
+        let index = usize::try_from(row_id).map_err(|_| TemporalError::CountOverflow)?;
+        if let Some(horizon) = horizons
+            .get(index)
+            .ok_or(TemporalError::InvalidProgramRow)?
+        {
+            return Ok(*horizon);
+        }
+        let row = self
+            .rows
+            .get(index)
+            .ok_or(TemporalError::InvalidProgramRow)?;
+        let child_max = |left: u64,
+                         right: Option<u64>,
+                         horizons: &mut [Option<u64>]|
+         -> Result<u64, TemporalError> {
+            let left = self.finite_false_extension_for_row(left, horizons, depth + 1)?;
+            if let Some(right) = right {
+                Ok(left.max(self.finite_false_extension_for_row(right, horizons, depth + 1)?))
+            } else {
+                Ok(left)
             }
-        })
+        };
+        let horizon = match row.kind {
+            TemporalFormulaKind::Future { interval, operand }
+            | TemporalFormulaKind::Globally { interval, operand } => interval
+                .end
+                .unwrap_or(0)
+                .checked_add(self.finite_false_extension_for_row(operand, horizons, depth + 1)?)
+                .ok_or(TemporalError::CountOverflow)?,
+            TemporalFormulaKind::Until {
+                interval,
+                left,
+                right,
+            }
+            | TemporalFormulaKind::Release {
+                interval,
+                left,
+                right,
+            } => interval
+                .end
+                .unwrap_or(0)
+                .checked_add(child_max(left, Some(right), horizons)?)
+                .ok_or(TemporalError::CountOverflow)?,
+            TemporalFormulaKind::Since { left, right, .. }
+            | TemporalFormulaKind::Triggered { left, right, .. }
+            | TemporalFormulaKind::And { left, right }
+            | TemporalFormulaKind::Or { left, right } => child_max(left, Some(right), horizons)?,
+            TemporalFormulaKind::Once { operand, .. }
+            | TemporalFormulaKind::Historically { operand, .. }
+            | TemporalFormulaKind::StrongPrevious { operand }
+            | TemporalFormulaKind::WeakPrevious { operand } => {
+                self.finite_false_extension_for_row(operand, horizons, depth + 1)?
+            }
+            TemporalFormulaKind::False
+            | TemporalFormulaKind::True
+            | TemporalFormulaKind::Literal { .. } => 0,
+        };
+        *horizons
+            .get_mut(index)
+            .ok_or(TemporalError::InvalidProgramRow)? = Some(horizon);
+        Ok(horizon)
     }
 
     fn formula_contains_future(&self, root: u64) -> Result<bool, TemporalError> {
