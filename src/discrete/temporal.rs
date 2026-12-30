@@ -76,7 +76,7 @@ pub struct TemporalFormulaRow {
     pub kind: TemporalFormulaKind,
 }
 
-/// One unbounded-until acceptance obligation in source traversal order.
+/// One unbounded existential-future acceptance obligation in source traversal order.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct TemporalAcceptanceObligation {
     /// Stable zero-based obligation identity within this program.
@@ -566,6 +566,18 @@ fn acceptance_obligations(
                 pending.push(right);
                 pending.push(left);
             }
+            TemporalFormulaKind::Future { interval, operand } => {
+                if interval.end.is_none() {
+                    let id = u64::try_from(result.len())
+                        .map_err(|_| TemporalCompileError::CountOverflow)?;
+                    result.push(TemporalAcceptanceObligation {
+                        id,
+                        source_occurrence: row.source_occurrence,
+                        formula_row: row_id,
+                    });
+                }
+                pending.push(operand);
+            }
             TemporalFormulaKind::And { left, right }
             | TemporalFormulaKind::Or { left, right }
             | TemporalFormulaKind::Release { left, right, .. }
@@ -574,8 +586,7 @@ fn acceptance_obligations(
                 pending.push(right);
                 pending.push(left);
             }
-            TemporalFormulaKind::Future { operand, .. }
-            | TemporalFormulaKind::Globally { operand, .. }
+            TemporalFormulaKind::Globally { operand, .. }
             | TemporalFormulaKind::Once { operand, .. }
             | TemporalFormulaKind::Historically { operand, .. }
             | TemporalFormulaKind::StrongPrevious { operand }

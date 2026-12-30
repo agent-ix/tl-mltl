@@ -94,7 +94,7 @@ fn temporal_program_compiles_implication_to_deterministic_nnf() {
 
 #[doc = "Trace: FR-114-AC-1, FR-114-AC-4"]
 #[test]
-fn temporal_program_extracts_reachable_unbounded_until_obligation() {
+fn temporal_program_extracts_reachable_unbounded_future_obligations() {
     let nodes = [
         DiscreteNode {
             occurrence_index: 0,
@@ -118,6 +118,22 @@ fn temporal_program_extracts_reachable_unbounded_until_obligation() {
                 right: 1,
             },
         },
+        DiscreteNode {
+            occurrence_index: 3,
+            subformula: PreparedSubformulaIdentity::new(314),
+            kind: DiscreteNodeKind::Future {
+                interval: DiscreteInterval {
+                    start: 0,
+                    end: None,
+                },
+                operand: 0,
+            },
+        },
+        DiscreteNode {
+            occurrence_index: 4,
+            subformula: PreparedSubformulaIdentity::new(315),
+            kind: DiscreteNodeKind::And { left: 2, right: 3 },
+        },
     ];
     let slots = [
         DiscreteAtomSlot::new(AtomSlotIdentity::new(511)),
@@ -131,9 +147,11 @@ fn temporal_program_extracts_reachable_unbounded_until_obligation() {
     );
     let (plan, _host) = prepare_plan(graph, ExecutionRegistryIdentity::new(311), limits());
     let program = TemporalProgram::compile(plan.property()).expect("admitted graph compiles");
-    assert_eq!(program.acceptance_obligations().len(), 1);
+    assert_eq!(program.acceptance_obligations().len(), 2);
     assert_eq!(program.acceptance_obligations()[0].id, 0);
     assert_eq!(program.acceptance_obligations()[0].source_occurrence, 2);
+    assert_eq!(program.acceptance_obligations()[1].id, 1);
+    assert_eq!(program.acceptance_obligations()[1].source_occurrence, 3);
 }
 
 #[cfg(feature = "infinite-trace")]
