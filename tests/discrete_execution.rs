@@ -1963,6 +1963,177 @@ fn temporal_reference_derives_retained_past_states_across_visits() {
     }
 }
 
+#[doc = "Trace: FR-114-AC-2, FR-114-AC-3, FR-114-AC-7"]
+#[cfg(feature = "independent-checking")]
+#[test]
+fn temporal_reference_derives_deferred_future_inside_past_state() {
+    use tl_oracle::{Formula as F, Interval as I};
+
+    let formula = F::Once(
+        I::Closed { start: 0, end: 1 },
+        Box::new(F::Future(
+            I::Closed { start: 0, end: 1 },
+            Box::new(F::Atom(PropositionId(0))),
+        )),
+    );
+    let mut nodes = Vec::new();
+    let root = lower_discrete_oracle_formula(&formula, &mut nodes);
+    let slots = one_slot();
+    let extent = DiscreteExtent::Closed { last: 1 };
+    let graph = DiscreteGraphInput {
+        edition: DISCRETE_GRAPH_V1,
+        profile: "mltl.origin-complete-history/v1",
+        extent,
+        root,
+        prepared_formula: PreparedFormulaIdentity::new(97_701),
+        nodes: &nodes,
+        atom_slots: &slots,
+    };
+    let (plan, _host) = prepare_plan(graph, ExecutionRegistryIdentity::new(97_701), limits());
+    let program = TemporalProgram::compile(plan.property()).expect("nested formula compiles");
+    let binding = TemporalBindingIdentity::new(97_701);
+    let context = TemporalBindingContext {
+        stream: ExecutionStream {
+            extent,
+            origin: 0,
+            cutoff: Some(1),
+            active: true,
+        },
+        distance: DistanceMode::Position,
+        activation: TemporalActivationMode::Origin,
+    };
+    let limits = TemporalLimits {
+        max_states: 16,
+        max_marks: 32,
+        max_work: 256,
+        max_past_positions: 8,
+    };
+    let initial = program
+        .initial_for_binding(
+            program.positive_root(),
+            binding,
+            context,
+            TemporalObservation {
+                position: 0,
+                progressed: true,
+                counted_edge: false,
+                active: true,
+                closure: TemporalClosure::Open,
+                atoms: &[AtomCell::Known(false)],
+            },
+            limits,
+        )
+        .expect("open nested sample retains a deferred outer check");
+    let initial_expected = TemporalQualificationState {
+        root_occurrence: 2,
+        binding,
+        context,
+        position: Some(0),
+        age: 0,
+        total_age: 0,
+        pending: Vec::new(),
+        resolutions: Vec::new(),
+        past_banks: vec![TemporalQualificationPastBank {
+            source_occurrence: 2,
+            samples: vec![TemporalQualificationPastSample {
+                distance: 0,
+                total_age: 0,
+                position: 0,
+                left: false,
+                right: false,
+                shared_future: true,
+                left_future: vec![TemporalQualificationState {
+                    root_occurrence: 1,
+                    binding,
+                    context,
+                    position: Some(0),
+                    age: 0,
+                    total_age: 0,
+                    pending: vec![tl_mltl::discrete::TemporalQualificationTask {
+                        source_occurrence: 1,
+                        positive: true,
+                        start: 0,
+                        end: Some(1),
+                        expired: false,
+                    }],
+                    resolutions: Vec::new(),
+                    past_banks: Vec::new(),
+                    deferred_past: Vec::new(),
+                }],
+                right_future: Vec::new(),
+            }],
+        }],
+        deferred_past: vec![tl_mltl::discrete::TemporalQualificationDeferredPast {
+            source_occurrence: 2,
+            positive: true,
+            anchor_position: 0,
+            anchor_age: 0,
+        }],
+    };
+    assert_eq!(initial.len(), 1);
+    assert_eq!(
+        program
+            .qualification_snapshot(&initial[0].state)
+            .expect("full deferred state description"),
+        initial_expected
+    );
+    assert_eq!(
+        initial[0].marks,
+        vec![TemporalMark::Acceptance {
+            obligation: 0,
+            accepting: false,
+        }]
+    );
+    let settled = program
+        .advance_for_binding(
+            binding,
+            &initial[0].state,
+            TemporalObservation {
+                position: 1,
+                progressed: true,
+                counted_edge: true,
+                active: false,
+                closure: TemporalClosure::Finite,
+                atoms: &[AtomCell::Known(true)],
+            },
+            limits,
+        )
+        .expect("later witness resolves the retained sample and current sample");
+    let reference = tl_oracle::evaluate_origin_complete(
+        &formula,
+        &[
+            BTreeMap::from([(PropositionId(0), false)]),
+            BTreeMap::from([(PropositionId(0), true)]),
+        ],
+        1,
+        tl_oracle::Limits::default(),
+    )
+    .expect("independent nested future-past equation is admitted");
+    assert!(reference);
+    assert_eq!(settled.len(), 1);
+    assert!(settled[0].marks.contains(&TemporalMark::Acceptance {
+        obligation: 0,
+        accepting: true,
+    }));
+    let final_snapshot = program
+        .qualification_snapshot(&settled[0].state)
+        .expect("full settled nested state description");
+    assert_eq!(final_snapshot.root_occurrence, 2);
+    assert_eq!(final_snapshot.position, Some(1));
+    assert!(final_snapshot.deferred_past.is_empty());
+    assert_eq!(final_snapshot.past_banks.len(), 1);
+    assert_eq!(final_snapshot.past_banks[0].samples.len(), 2);
+    assert!(final_snapshot
+        .past_banks
+        .iter()
+        .flat_map(|bank| &bank.samples)
+        .all(|sample| sample
+            .left_future
+            .iter()
+            .chain(&sample.right_future)
+            .all(|state| state.pending.is_empty())));
+}
+
 #[doc = "Trace: FR-114-AC-2, FR-114-AC-4, FR-114-AC-7"]
 #[cfg(feature = "independent-checking")]
 #[test]
