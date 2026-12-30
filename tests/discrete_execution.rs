@@ -2449,7 +2449,7 @@ fn temporal_machine_keeps_counted_distance_and_loop_closure_explicit() {
             cutoff: None,
             active: true,
         },
-        distance: DistanceMode::Position,
+        distance: DistanceMode::Counted,
         activation: TemporalActivationMode::Origin,
     };
     let first = loop_program
@@ -2467,13 +2467,13 @@ fn temporal_machine_keeps_counted_distance_and_loop_closure_explicit() {
         )
         .expect("open loop prefix progresses");
     let looped = loop_program
-        .advance_checked_loop(
+        .advance_for_binding(
             TemporalBindingIdentity::new(0),
             &first[0].state,
             TemporalObservation {
                 position: 1,
                 progressed: true,
-                counted_edge: true,
+                counted_edge: false,
                 active: false,
                 closure: TemporalClosure::Loop {
                     target: &first[0].state,
@@ -2481,16 +2481,8 @@ fn temporal_machine_keeps_counted_distance_and_loop_closure_explicit() {
                 atoms: &[AtomCell::Known(false)],
             },
             temporal_limits,
-            &ExactLoopAdmission {
-                target: first[0].state.clone(),
-                root: loop_program.positive_root(),
-                binding: TemporalBindingIdentity::new(0),
-                closing_position: 1,
-                counted_edge: true,
-            },
-            None,
         )
-        .expect("explicit loop target is accepted");
+        .expect("ordinary unbounded loop needs no protocol loan");
     assert!(looped
         .iter()
         .all(|transition| { transition.loop_target.as_ref() == Some(&first[0].state) }));
@@ -2512,6 +2504,15 @@ impl TemporalLoopAdmission for ExactLoopAdmission {
             && scope.counted_edge() == self.counted_edge
             && scope.root() == self.root
             && scope.binding() == self.binding
+    }
+}
+
+struct CountingLoopAdmission(AtomicU64);
+
+impl TemporalLoopAdmission for CountingLoopAdmission {
+    fn admits(&self, _scope: &TemporalLoopScope<'_>) -> bool {
+        self.0.fetch_add(1, Ordering::AcqRel);
+        true
     }
 }
 
@@ -2584,6 +2585,23 @@ fn temporal_zero_count_bounded_future_recurs_only_with_owner_admission() {
         },
         atoms: &[AtomCell::Known(false)],
     };
+    let counted_edge_admission = CountingLoopAdmission(AtomicU64::new(0));
+    assert_eq!(
+        program.advance_checked_loop(
+            binding,
+            &first[0].state,
+            TemporalObservation {
+                counted_edge: true,
+                ..closure
+            },
+            temporal_limits,
+            &counted_edge_admission,
+            None,
+        ),
+        Err(tl_mltl::discrete::TemporalError::InvalidClosure),
+        "the TL boundary rejects a positive-count closing edge before admission"
+    );
+    assert_eq!(counted_edge_admission.0.load(Ordering::Acquire), 0);
     assert_eq!(
         program.advance_for_binding(binding, &first[0].state, closure, temporal_limits),
         Err(tl_mltl::discrete::TemporalError::InvalidClosure),
@@ -2606,6 +2624,18 @@ fn temporal_zero_count_bounded_future_recurs_only_with_owner_admission() {
         )
         .expect("owner-admitted zero-count loop keeps the bounded obligation recurrent");
     assert!(!looped.is_empty());
+    assert!(
+        looped
+            .iter()
+            .any(|transition| transition.marks.iter().any(|mark| matches!(
+                mark,
+                TemporalMark::Acceptance {
+                    accepting: false,
+                    ..
+                }
+            ))),
+        "an unmet bounded F obligation rejects a zero-count recurrent cycle"
+    );
     assert_eq!(
         program.advance_checked_loop(
             binding,
@@ -2666,6 +2696,60 @@ fn temporal_zero_count_bounded_future_recurs_only_with_owner_admission() {
         ),
         Err(tl_mltl::discrete::TemporalError::InvalidClosure),
         "loan for another exact target visit cannot authorize this loop"
+    );
+
+    let fulfilled = program
+        .initial_for_binding(
+            program.positive_root(),
+            binding,
+            context,
+            TemporalObservation {
+                position: 0,
+                progressed: true,
+                counted_edge: false,
+                active: true,
+                closure: TemporalClosure::Open,
+                atoms: &[AtomCell::Known(true)],
+            },
+            temporal_limits,
+        )
+        .expect("the bounded obligation is fulfilled at its eligible row");
+    let fulfilled_loop = program
+        .advance_checked_loop(
+            binding,
+            &fulfilled[0].state,
+            TemporalObservation {
+                position: 1,
+                progressed: true,
+                counted_edge: false,
+                active: false,
+                closure: TemporalClosure::Loop {
+                    target: &fulfilled[0].state,
+                },
+                atoms: &[AtomCell::Known(true)],
+            },
+            temporal_limits,
+            &ExactLoopAdmission {
+                target: fulfilled[0].state.clone(),
+                root: program.positive_root(),
+                binding,
+                closing_position: 1,
+                counted_edge: false,
+            },
+            None,
+        )
+        .expect("fulfilled zero-count loop passes the owner protocol");
+    assert!(
+        fulfilled_loop
+            .iter()
+            .any(|transition| transition.marks.iter().any(|mark| matches!(
+                mark,
+                TemporalMark::Acceptance {
+                    accepting: true,
+                    ..
+                }
+            ))),
+        "a fulfilled bounded F obligation accepts the cycle"
     );
 
     let closed_extent = DiscreteExtent::Closed { last: 0 };
@@ -3575,7 +3659,7 @@ fn temporal_machine_refusals_are_typed_and_leave_states_reusable() {
     );
 }
 
-#[doc = "Trace: FR-114-AC-5, SR-027-FND-002"]
+#[doc = "Trace: FR-114-AC-1, SR-027-FND-002"]
 #[test]
 fn malformed_prepared_graph_refuses_before_host_observation() {
     let nodes = [DiscreteNode {

@@ -848,7 +848,7 @@ impl TemporalProgram {
         let root = roots
             .get(root_index)
             .ok_or(TemporalCompileError::InvalidPreparedGraph)?;
-        let acceptance = acceptance_obligations(&rows, root[0])?;
+        let acceptance = acceptance_obligations(&rows, root[0], false)?;
         let mut combined_past_plans = past_plans(&rows, root[0])?;
         let negative_past_plans = past_plans(&rows, root[1])?;
         combined_past_plans
@@ -911,7 +911,7 @@ impl TemporalProgram {
         {
             return Err(TemporalCompileError::InvalidPreparedGraph);
         }
-        acceptance_obligations(&self.rows, root)
+        acceptance_obligations(&self.rows, root, false)
     }
 
     /// Starts a binding at its admitted origin and consumes its first observation.
@@ -1126,6 +1126,12 @@ impl TemporalProgram {
         if !matches!(observation.closure, TemporalClosure::Loop { .. }) {
             return Err(TemporalError::InvalidClosure);
         }
+        if state.context.distance != DistanceMode::Counted
+            || observation.counted_edge
+            || !self.root_has_bounded_temporal(state.root)?
+        {
+            return Err(TemporalError::InvalidClosure);
+        }
         self.advance_controlled(
             state,
             Some(binding),
@@ -1196,35 +1202,35 @@ impl TemporalProgram {
             if target_position >= observation.position {
                 return Err(TemporalError::InvalidClosure);
             }
-            self.validate_position(
-                state.context,
-                observation.position,
-                observation.closure,
-                true,
-            )?;
-            let Some(admission) = admission else {
-                return Err(TemporalError::InvalidClosure);
-            };
-            let scope = TemporalLoopScope {
-                property: self.property,
-                root: state.root,
-                binding: state.binding,
-                context: state.context,
-                target,
-                target_position,
-                closing_observation: observation,
-            };
-            if !admission.admits(&scope) {
-                return Err(TemporalError::InvalidClosure);
+            self.validate_position(state.context, observation.position, observation.closure)?;
+            if let Some(admission) = admission {
+                if state.context.distance != DistanceMode::Counted
+                    || observation.counted_edge
+                    || !self.root_has_bounded_temporal(state.root)?
+                {
+                    return Err(TemporalError::InvalidClosure);
+                }
+                let scope = TemporalLoopScope {
+                    property: self.property,
+                    root: state.root,
+                    binding: state.binding,
+                    context: state.context,
+                    target,
+                    target_position,
+                    closing_observation: observation,
+                };
+                if !admission.admits(&scope) {
+                    return Err(TemporalError::InvalidClosure);
+                }
+                true
+            } else {
+                if self.root_has_bounded_temporal(state.root)? {
+                    return Err(TemporalError::InvalidClosure);
+                }
+                false
             }
-            true
         } else {
-            self.validate_position(
-                state.context,
-                observation.position,
-                observation.closure,
-                false,
-            )?;
+            self.validate_position(state.context, observation.position, observation.closure)?;
             false
         };
         self.progress(
@@ -1241,7 +1247,6 @@ impl TemporalProgram {
         context: TemporalBindingContext,
         position: u64,
         closure: TemporalClosure<'_>,
-        checked_loop: bool,
     ) -> Result<(), TemporalError> {
         if position < context.stream.origin
             || context
@@ -1266,9 +1271,6 @@ impl TemporalProgram {
             return Err(TemporalError::InvalidClosure);
         }
         if let TemporalClosure::Loop { target } = closure {
-            if !checked_loop {
-                return Err(TemporalError::InvalidClosure);
-            }
             if !matches!(
                 context.distance,
                 DistanceMode::Position | DistanceMode::Counted
@@ -1283,6 +1285,82 @@ impl TemporalProgram {
             }
         }
         Ok(())
+    }
+
+    fn root_has_bounded_temporal(&self, root: u64) -> Result<bool, TemporalError> {
+        let mut visited = Vec::new();
+        visited
+            .try_reserve_exact(self.rows.len())
+            .map_err(|_| TemporalError::Allocation)?;
+        visited.resize(self.rows.len(), false);
+        let mut pending = Vec::new();
+        pending
+            .try_reserve_exact(self.rows.len())
+            .map_err(|_| TemporalError::Allocation)?;
+        pending.push(root);
+        while let Some(row_id) = pending.pop() {
+            let index = usize::try_from(row_id).map_err(|_| TemporalError::CountOverflow)?;
+            let seen = visited
+                .get_mut(index)
+                .ok_or(TemporalError::InvalidProgramRow)?;
+            if *seen {
+                continue;
+            }
+            *seen = true;
+            let row = self
+                .rows
+                .get(index)
+                .ok_or(TemporalError::InvalidProgramRow)?;
+            let mut child = |id| pending.push(id);
+            match row.kind {
+                TemporalFormulaKind::Future { interval, operand }
+                | TemporalFormulaKind::Globally { interval, operand }
+                | TemporalFormulaKind::Once { interval, operand }
+                | TemporalFormulaKind::Historically { interval, operand } => {
+                    if interval.end.is_some() {
+                        return Ok(true);
+                    }
+                    child(operand);
+                }
+                TemporalFormulaKind::Until {
+                    interval,
+                    left,
+                    right,
+                }
+                | TemporalFormulaKind::Release {
+                    interval,
+                    left,
+                    right,
+                }
+                | TemporalFormulaKind::Since {
+                    interval,
+                    left,
+                    right,
+                }
+                | TemporalFormulaKind::Triggered {
+                    interval,
+                    left,
+                    right,
+                } => {
+                    if interval.end.is_some() {
+                        return Ok(true);
+                    }
+                    child(right);
+                    child(left);
+                }
+                TemporalFormulaKind::And { left, right }
+                | TemporalFormulaKind::Or { left, right } => {
+                    child(right);
+                    child(left);
+                }
+                TemporalFormulaKind::StrongPrevious { operand }
+                | TemporalFormulaKind::WeakPrevious { operand } => child(operand),
+                TemporalFormulaKind::False
+                | TemporalFormulaKind::True
+                | TemporalFormulaKind::Literal { .. } => {}
+            }
+        }
+        Ok(false)
     }
 
     fn task(&self, row: u64, positive: bool) -> Result<TemporalTask, TemporalError> {
@@ -1528,12 +1606,23 @@ impl TemporalProgram {
         used_work: &mut u64,
         cancelled: Option<&dyn TemporalCancellation>,
     ) -> Result<(), TemporalError> {
+        // The loop target belongs to the enclosing past/property state. An
+        // anchored future residual has a different root and must retain an
+        // open suffix here; the enclosing transition performs the loop check.
+        let nested_observation = TemporalObservation {
+            closure: if matches!(observation.closure, TemporalClosure::Loop { .. }) {
+                TemporalClosure::Open
+            } else {
+                observation.closure
+            },
+            ..observation
+        };
         let mut next = Vec::new();
         for state in &residual.states {
             check_cancellation(cancelled, *used_work)?;
             let transitions = self.progress_inner(
                 state.try_clone_state()?,
-                observation,
+                nested_observation,
                 limits,
                 false,
                 checked_loop,
@@ -1609,9 +1698,6 @@ impl TemporalProgram {
         check_cancellation(cancelled, *used_work)?;
         let loop_target = match observation.closure {
             TemporalClosure::Loop { target } => {
-                if !checked_loop {
-                    return Err(TemporalError::InvalidClosure);
-                }
                 if target.property != self.property
                     || target.root != state.root
                     || target.binding != state.binding
@@ -1624,13 +1710,12 @@ impl TemporalProgram {
             _ => None,
         };
         let active_root_plans = self.past_plans_for_root(state.root)?;
-        let active_acceptance =
-            self.acceptance_obligations_for_root(state.root)
-                .map_err(|error| match error {
-                    TemporalCompileError::Allocation => TemporalError::Allocation,
-                    TemporalCompileError::CountOverflow => TemporalError::CountOverflow,
-                    TemporalCompileError::InvalidPreparedGraph => TemporalError::InvalidProgramRow,
-                })?;
+        let active_acceptance = acceptance_obligations(&self.rows, state.root, checked_loop)
+            .map_err(|error| match error {
+                TemporalCompileError::Allocation => TemporalError::Allocation,
+                TemporalCompileError::CountOverflow => TemporalError::CountOverflow,
+                TemporalCompileError::InvalidPreparedGraph => TemporalError::InvalidProgramRow,
+            })?;
         let delta = match state.context.distance {
             DistanceMode::Position => 1,
             DistanceMode::Counted => u64::from(observation.counted_edge),
@@ -3374,11 +3459,10 @@ fn temporal_can_continue(
     }
     match closure {
         TemporalClosure::Finite => task.end.is_none_or(|end| end > 0),
-        TemporalClosure::Loop { .. } if checked_loop => match distance {
-            DistanceMode::Position => task.end.is_none_or(|end| end > 0),
-            DistanceMode::Counted => temporal_has_next(task, 0),
-        },
-        TemporalClosure::Loop { .. } => false,
+        TemporalClosure::Loop { .. } if checked_loop => {
+            distance == DistanceMode::Counted && task.end.is_some()
+        }
+        TemporalClosure::Loop { .. } => task.end.is_none(),
         TemporalClosure::Open => match distance {
             DistanceMode::Position => task.end.is_none_or(|end| end > 0),
             DistanceMode::Counted => temporal_has_next(task, 0),
@@ -3508,6 +3592,7 @@ fn push(
 fn acceptance_obligations(
     rows: &[TemporalFormulaRow],
     root: u64,
+    include_bounded: bool,
 ) -> Result<Vec<TemporalAcceptanceObligation>, TemporalCompileError> {
     let mut visited = Vec::new();
     visited
@@ -3547,7 +3632,7 @@ fn acceptance_obligations(
                 left,
                 right,
             } => {
-                if interval.end.is_none() {
+                if include_bounded || interval.end.is_none() {
                     let id = u64::try_from(result.len())
                         .map_err(|_| TemporalCompileError::CountOverflow)?;
                     result.push(TemporalAcceptanceObligation {
@@ -3560,7 +3645,7 @@ fn acceptance_obligations(
                 pending.push(left);
             }
             TemporalFormulaKind::Future { interval, operand } => {
-                if interval.end.is_none() {
+                if include_bounded || interval.end.is_none() {
                     let id = u64::try_from(result.len())
                         .map_err(|_| TemporalCompileError::CountOverflow)?;
                     result.push(TemporalAcceptanceObligation {
