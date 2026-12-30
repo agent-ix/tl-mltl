@@ -1755,6 +1755,8 @@ fn temporal_unbounded_past_matches_independent_open_history_equations_at_origin(
 #[doc = "Trace: FR-114-AC-1, FR-114-AC-4, FR-114-AC-7"]
 #[test]
 fn temporal_negative_root_and_repeatable_identity_are_explicit() {
+    use tl_oracle::{Formula as OracleFormula, Interval as OracleInterval};
+
     let nodes = [
         DiscreteNode {
             occurrence_index: 0,
@@ -1822,10 +1824,26 @@ fn temporal_negative_root_and_repeatable_identity_are_explicit() {
         )
         .expect("negative property root progresses");
     assert_eq!(initial.len(), 1);
+    let oracle_formula = OracleFormula::Future(
+        OracleInterval::Unbounded { start: 0 },
+        Box::new(OracleFormula::Atom(PropositionId(0))),
+    );
+    let no_witness = [
+        BTreeMap::from([(PropositionId(0), false)]),
+        BTreeMap::from([(PropositionId(0), false)]),
+    ];
+    assert!(!tl_oracle::evaluate_closed_trace_v1(
+        &oracle_formula,
+        &no_witness,
+        0,
+        tl_oracle::Limits::default(),
+    )
+    .expect("finite oracle admits a two-position F case"));
     assert!(initial[0].marks.contains(&TemporalMark::Acceptance {
         obligation: 0,
         accepting: false,
     }));
+    assert_eq!(initial[0].marks.len(), 1, "complete initial mark set");
     let next = program
         .advance(
             &initial[0].state,
@@ -1872,6 +1890,24 @@ fn temporal_negative_root_and_repeatable_identity_are_explicit() {
             accepting: true,
         })
     }));
+    assert!(tl_oracle::evaluate_closed_trace_v1(
+        &oracle_formula,
+        &[
+            BTreeMap::from([(PropositionId(0), false)]),
+            BTreeMap::from([(PropositionId(0), true)]),
+        ],
+        0,
+        tl_oracle::Limits::default(),
+    )
+    .expect("finite oracle admits a later witness"));
+    assert!(witnessed
+        .iter()
+        .all(|transition| transition.marks.len() == 1));
+    assert_ne!(
+        format!("{:?}", initial[0].state),
+        format!("{:?}", witnessed[0].state),
+        "later progression changes the complete retained state description"
+    );
 }
 
 #[doc = "Trace: FR-114-AC-6"]
