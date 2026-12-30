@@ -1982,7 +1982,7 @@ fn temporal_reference_derives_deferred_future_inside_past_state() {
     let extent = DiscreteExtent::Closed { last: 1 };
     let graph = DiscreteGraphInput {
         edition: DISCRETE_GRAPH_V1,
-        profile: "mltl.origin-complete-history/v1",
+        profile: "tl-syntax.mixed-finite/v1",
         extent,
         root,
         prepared_formula: PreparedFormulaIdentity::new(97_701),
