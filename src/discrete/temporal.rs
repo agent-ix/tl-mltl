@@ -2106,8 +2106,11 @@ fn evaluate_past(
     anchor_position: u64,
 ) -> TemporalTruth {
     let sample_distance = |sample: &TemporalPastSample| {
-        (sample.position <= anchor_position && sample.total_age <= anchor_age)
-            .then_some(anchor_age - sample.total_age)
+        if sample.position <= anchor_position && sample.total_age <= anchor_age {
+            Some(anchor_age - sample.total_age)
+        } else {
+            None
+        }
     };
     let in_interval = |sample: &TemporalPastSample| {
         sample_distance(sample).is_some_and(|distance| {
@@ -2259,8 +2262,11 @@ fn since_truth(
     negate_right: bool,
 ) -> TemporalTruth {
     let distance = |sample: &TemporalPastSample| {
-        (sample.position <= anchor_position && sample.total_age <= anchor_age)
-            .then_some(anchor_age - sample.total_age)
+        if sample.position <= anchor_position && sample.total_age <= anchor_age {
+            Some(anchor_age - sample.total_age)
+        } else {
+            None
+        }
     };
     let mut pending_candidate = false;
     for (candidate_index, candidate) in memory.samples.iter().enumerate() {
