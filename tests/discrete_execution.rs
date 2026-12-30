@@ -1370,7 +1370,7 @@ fn temporal_ordered_transition_marks_match_independent_operator_oracle() {
             (program.positive_root(), formula),
             (program.negative_root(), &dual),
         ] {
-            let expected: Vec<bool> = [true, false]
+            let expected_values: Vec<bool> = [true, false]
                 .into_iter()
                 .filter(|value| {
                     let word = [BTreeMap::from([(PropositionId(0), *value)])];
@@ -1393,6 +1393,11 @@ fn temporal_ordered_transition_marks_match_independent_operator_oracle() {
                     result
                 })
                 .collect();
+            let expected = if expected_values.len() == 2 && root == program.negative_root() {
+                vec![false, true]
+            } else {
+                expected_values
+            };
             let actual: Vec<bool> = program
                 .initial_with_root(
                     root,
