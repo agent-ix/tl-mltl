@@ -420,7 +420,7 @@ fn temporal_future_progression_emits_witness_and_continue_successors_in_order() 
                 closure: TemporalClosure::Open,
                 atoms: &[AtomCell::Known(true)],
             },
-            limits,
+            temporal_limits,
         )
         .expect("witness and continue alternatives are retained");
     assert_eq!(next.len(), 2);
@@ -437,7 +437,7 @@ fn temporal_future_progression_emits_witness_and_continue_successors_in_order() 
                     closure: TemporalClosure::Open,
                     atoms: &[AtomCell::Known(true)],
                 },
-                limits,
+                temporal_limits,
             )
             .expect("equal input replays equal ordered results"),
     );
