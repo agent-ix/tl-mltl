@@ -404,6 +404,102 @@ fn temporal_finite_closure_settles_future_intervals_without_synthetic_observatio
             .len(),
         1
     );
+
+    let extent = DiscreteExtent::Closed { last: 2 };
+    let context = TemporalBindingContext {
+        stream: ExecutionStream {
+            extent,
+            origin: 0,
+            cutoff: Some(2),
+            active: true,
+        },
+        distance: DistanceMode::Position,
+        activation: TemporalActivationMode::Origin,
+    };
+    let interval_nodes = [
+        DiscreteNode {
+            occurrence_index: 0,
+            subformula: PreparedSubformulaIdentity::new(335),
+            kind: DiscreteNodeKind::Atom { slot: 0 },
+        },
+        DiscreteNode {
+            occurrence_index: 1,
+            subformula: PreparedSubformulaIdentity::new(336),
+            kind: DiscreteNodeKind::Future {
+                interval: DiscreteInterval {
+                    start: 1,
+                    end: Some(2),
+                },
+                operand: 0,
+            },
+        },
+    ];
+    let graph = atom_graph("tl-syntax.mixed-finite/v1", extent, &interval_nodes, &slots);
+    let (plan, _host) = prepare_plan(graph, ExecutionRegistryIdentity::new(335), limits());
+    let future = TemporalProgram::compile(plan.property()).expect("admitted graph compiles");
+    let temporal_limits = TemporalLimits {
+        max_states: 16,
+        max_marks: 16,
+        max_work: 128,
+        max_past_positions: 4,
+    };
+    for samples in [
+        [false, true, false],
+        [false, false, true],
+        [false, false, false],
+    ] {
+        let mut frontier: Vec<_> = future
+            .initial(
+                context,
+                TemporalObservation {
+                    position: 0,
+                    progressed: true,
+                    counted_edge: true,
+                    active: true,
+                    closure: TemporalClosure::Open,
+                    atoms: &[AtomCell::Known(samples[0])],
+                },
+                temporal_limits,
+            )
+            .expect("origin creates bounded future states")
+            .into_iter()
+            .map(|transition| transition.state)
+            .collect();
+        for position in 1..=2 {
+            let closure = if position == 2 {
+                TemporalClosure::Finite
+            } else {
+                TemporalClosure::Open
+            };
+            frontier = frontier
+                .into_iter()
+                .flat_map(|state| {
+                    let result = future
+                        .advance(
+                            &state,
+                            TemporalObservation {
+                                position,
+                                progressed: true,
+                                counted_edge: true,
+                                active: false,
+                                closure,
+                                atoms: &[AtomCell::Known(
+                                    samples[usize::try_from(position).expect("small position")],
+                                )],
+                            },
+                            temporal_limits,
+                        )
+                        .expect("bounded future advances within finite word");
+                    result.into_iter().map(|transition| transition.state)
+                })
+                .collect();
+        }
+        assert_eq!(
+            !frontier.is_empty(),
+            samples[1] || samples[2],
+            "F[1,2] at the origin follows the independent finite-word oracle for {samples:?}"
+        );
+    }
 }
 
 #[doc = "Trace: FR-114-AC-4, FR-114-AC-7"]
