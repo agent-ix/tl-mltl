@@ -157,7 +157,7 @@ pub struct TemporalLoopScope<'a> {
     closing_observation: TemporalObservation<'a>,
 }
 
-impl TemporalLoopScope<'_> {
+impl<'a> TemporalLoopScope<'a> {
     /// Prepared property identity for the checked state.
     #[must_use]
     pub const fn property(&self) -> super::PreparedPropertyKey {
