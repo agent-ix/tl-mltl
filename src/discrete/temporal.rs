@@ -1828,6 +1828,7 @@ impl TemporalProgram {
             past_memory,
             deferred_past,
         };
+        let pending_state = state.try_clone_state()?;
         let transitions = self.progress_seeded(
             state,
             nested_observation,
@@ -1841,6 +1842,15 @@ impl TemporalProgram {
             .try_reserve_exact(transitions.len())
             .map_err(|_| TemporalError::Allocation)?;
         states.extend(transitions.into_iter().map(|transition| transition.state));
+        if states.is_empty()
+            && nested_observation.closure == TemporalClosure::Open
+            && matches!(self.row(root)?.kind, TemporalFormulaKind::Future { .. })
+        {
+            states
+                .try_reserve(1)
+                .map_err(|_| TemporalError::Allocation)?;
+            states.push(pending_state);
+        }
         Ok(TemporalFutureResidual { root, states })
     }
 
