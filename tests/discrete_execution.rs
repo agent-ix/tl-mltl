@@ -406,6 +406,154 @@ fn finite_closure_settles_future_intervals_without_synthetic_observations() {
     );
 }
 
+#[doc = "Trace: FR-114-AC-4, FR-114-AC-7"]
+#[test]
+fn nested_and_dual_acceptance_marks_follow_short_word_equations() {
+    let slots = one_slot();
+    let extent = DiscreteExtent::Open { origin: 0 };
+    let context = TemporalBindingContext {
+        stream: ExecutionStream {
+            extent,
+            origin: 0,
+            cutoff: None,
+            active: true,
+        },
+        distance: DistanceMode::Position,
+        activation: TemporalActivationMode::Origin,
+    };
+    let temporal_limits = TemporalLimits {
+        max_states: 8,
+        max_marks: 16,
+        max_work: 64,
+        max_past_positions: 4,
+    };
+    let observation = |value| TemporalObservation {
+        position: 0,
+        progressed: true,
+        counted_edge: true,
+        active: true,
+        closure: TemporalClosure::Open,
+        atoms: &[AtomCell::Known(value)],
+    };
+
+    let nodes = [
+        DiscreteNode {
+            occurrence_index: 0,
+            subformula: PreparedSubformulaIdentity::new(341),
+            kind: DiscreteNodeKind::Atom { slot: 0 },
+        },
+        DiscreteNode {
+            occurrence_index: 1,
+            subformula: PreparedSubformulaIdentity::new(342),
+            kind: DiscreteNodeKind::Future {
+                interval: DiscreteInterval {
+                    start: 0,
+                    end: None,
+                },
+                operand: 0,
+            },
+        },
+        DiscreteNode {
+            occurrence_index: 2,
+            subformula: PreparedSubformulaIdentity::new(343),
+            kind: DiscreteNodeKind::Globally {
+                interval: DiscreteInterval {
+                    start: 0,
+                    end: None,
+                },
+                operand: 1,
+            },
+        },
+    ];
+    let graph = atom_graph("mltl.finite/v1", extent, &nodes, &slots);
+    let (plan, _host) = prepare_plan(graph, ExecutionRegistryIdentity::new(341), limits());
+    let positive = TemporalProgram::compile(plan.property()).expect("admitted graph compiles");
+    assert_eq!(positive.acceptance_obligations().len(), 1);
+    let false_marks: BTreeSet<_> = positive
+        .initial(context, observation(false), temporal_limits)
+        .expect("nested eventuality remains pending")
+        .into_iter()
+        .flat_map(|transition| transition.marks)
+        .filter_map(|mark| match mark {
+            tl_mltl::discrete::TemporalMark::Acceptance { accepting, .. } => Some(accepting),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(false_marks, BTreeSet::from([false]));
+    let true_marks: BTreeSet<_> = positive
+        .initial(context, observation(true), temporal_limits)
+        .expect("nested eventuality may witness now or continue")
+        .into_iter()
+        .flat_map(|transition| transition.marks)
+        .filter_map(|mark| match mark {
+            tl_mltl::discrete::TemporalMark::Acceptance { accepting, .. } => Some(accepting),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(true_marks, BTreeSet::from([false, true]));
+
+    let nodes = [
+        DiscreteNode {
+            occurrence_index: 0,
+            subformula: PreparedSubformulaIdentity::new(351),
+            kind: DiscreteNodeKind::Atom { slot: 0 },
+        },
+        DiscreteNode {
+            occurrence_index: 1,
+            subformula: PreparedSubformulaIdentity::new(352),
+            kind: DiscreteNodeKind::Future {
+                interval: DiscreteInterval {
+                    start: 0,
+                    end: None,
+                },
+                operand: 0,
+            },
+        },
+        DiscreteNode {
+            occurrence_index: 2,
+            subformula: PreparedSubformulaIdentity::new(353),
+            kind: DiscreteNodeKind::Globally {
+                interval: DiscreteInterval {
+                    start: 0,
+                    end: None,
+                },
+                operand: 1,
+            },
+        },
+        DiscreteNode {
+            occurrence_index: 3,
+            subformula: PreparedSubformulaIdentity::new(354),
+            kind: DiscreteNodeKind::Not { operand: 2 },
+        },
+    ];
+    let graph = atom_graph("mltl.finite/v1", extent, &nodes, &slots);
+    let (plan, _host) = prepare_plan(graph, ExecutionRegistryIdentity::new(351), limits());
+    let dual = TemporalProgram::compile(plan.property()).expect("admitted graph compiles");
+    assert_eq!(dual.acceptance_obligations().len(), 1);
+    let dual_false_marks: BTreeSet<_> = dual
+        .initial(context, observation(false), temporal_limits)
+        .expect("dual witness may be satisfied now or deferred")
+        .into_iter()
+        .flat_map(|transition| transition.marks)
+        .filter_map(|mark| match mark {
+            tl_mltl::discrete::TemporalMark::Acceptance { accepting, .. } => Some(accepting),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(dual_false_marks, BTreeSet::from([false, true]));
+    let dual_true_marks: BTreeSet<_> = dual
+        .initial(context, observation(true), temporal_limits)
+        .expect("dual future remains pending while its global witness fails")
+        .into_iter()
+        .flat_map(|transition| transition.marks)
+        .filter_map(|mark| match mark {
+            tl_mltl::discrete::TemporalMark::Acceptance { accepting, .. } => Some(accepting),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(dual_true_marks, BTreeSet::from([false]));
+}
+
 #[doc = "Trace: FR-114-AC-2"]
 #[test]
 fn temporal_once_progression_uses_bounded_past_memory() {
