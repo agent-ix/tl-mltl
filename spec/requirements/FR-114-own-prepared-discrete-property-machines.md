@@ -53,16 +53,26 @@ authority for an unsupported machine selector.
   preserve the first decisive witness and original atom reason. Open
   evaluation SHALL preserve pending or unknown results. Explicit finite
   closure uses the admitted synthetic false extension without a host read
-  or new activation. Open safety SHALL preserve the first concrete false
-  witness and never certify an unclosed suffix from a passing prefix.
+  or new activation. For open safety, each successfully committed visit
+  whose observed atom is known false SHALL report that visit's concrete
+  breach under its original position and atom key. A true, unavailable or
+  conflicting cell conveys no concrete breach for that visit. Open
+  settlement SHALL retain the first concrete false witness; a later
+  concrete breach does not replace it. A passing prefix never certifies
+  an unclosed suffix. A nonvisit or rolled-back operation publishes no
+  concrete breach or successor. A retry of an identical rolled-back visit
+  evaluates against the restored state.
 - The ordered successor view SHALL expose the same reduction's resulting
   structural state and semantic marks in admitted traversal order. A single
   admitted next visit has at most one successful continuation for these
   selectors. Any optional support SHALL identify original keys in their
   original order. TL SHALL retain detailed support only when explicit
-  checking requests it. An explicit independent check
-  compares the semantic outcome, decisive witness and requested support
-  without becoming a production evaluation path.
+  checking requests it. An opt-in qualification check SHALL derive the
+  languages, shortest rejecting prefixes and complete ordered sequence of
+  successors, structural states and marks independently from the profile
+  equations and original admitted inputs. Qualification SHALL compare
+  semantic outcomes, decisive witnesses and requested support against that
+  independent result without using the production reduction as the oracle.
 - Each route SHALL enforce its own real state, scratch and retention ceilings
   before publishing a continuation that needs them. A local refusal or
   interruption retains its typed cause and the previous committed state.
@@ -81,9 +91,10 @@ not confer any of those authorities.
 | --- | --- | --- |
 | FR-114-AC-1 | Carry and ordered successors share one machine description from an original prepared property. Two compatible bindings preserve distinct original atoms and activation identities. A structurally equal foreign property or foreign use is refused before a host read or publication. | Test |
 | FR-114-AC-2 | For origin-anchored bounded unary future, carry and ordered successors retain the same truth, ordered decisive witness and typed atom reason on inclusive endpoints, a zero-count real visit, an open prefix and explicit finite closure. Closure introduces no host read. Progress without a visit introduces no position. | Test |
-| FR-114-AC-3 | For admitted open unary safety, a passing or unknown prefix does not certify the suffix. The first concrete breach is reported with its original position and atom, and later visits do not replace it. | Test |
+| FR-114-AC-3 | For admitted open unary safety, run false, true, missing and later false at four distinct original positions. The first and last successful advances each report their own concrete breach; true and missing advance without a concrete breach. Open settlement retains the first breach. A passing or unknown prefix does not certify the suffix. Insert progress without a visit and stage then roll back the later false visit: neither publishes a successor or breach, and settlement retains the first. Retry the same later false visit and obtain its original key once on commit. | Test |
 | FR-114-AC-4 | Unsupported profile and selector controls include counted distance, each activation, lasso and compound operand. Selector refusal reads no atom and publishes no successor. An admitted bounded-future use that needs unavailable history produces its typed non-verdict rather than a synthetic false cell. | Test |
 | FR-114-AC-5 | Exact-fit local capacity permits the continuation. A short local bound or interruption publishes nothing and leaves the previous state usable. Default evaluation retains no detailed support. An explicitly requested independent check compares ordered original support and detects a substituted or reordered key. | Test |
+| FR-114-AC-6 | Under opt-in qualification, independently enumerate short words and their prefixes for both supported selectors from the admitted equations. Compare accepted languages, shortest rejecting prefixes and complete ordered successor sequences including structural states and marks, using an oracle that does not call the production reduction. Separate controls remove one eligible successor, insert an extra successor, and reorder two distinct visit/state/mark records. The oracle comparison rejects all three mutations. | Test |
 
 ## Dependencies
 
