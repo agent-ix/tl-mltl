@@ -5,8 +5,9 @@ use std::mem::size_of;
 #[path = "discrete/temporal.rs"]
 mod temporal;
 pub use temporal::{
-    TemporalAcceptanceObligation, TemporalCompileError, TemporalFormulaKind, TemporalFormulaRow,
-    TemporalProgram,
+    TemporalAcceptanceObligation, TemporalActivationMode, TemporalBindingContext, TemporalClosure,
+    TemporalCompileError, TemporalError, TemporalFormulaKind, TemporalFormulaRow, TemporalLimits,
+    TemporalMark, TemporalObservation, TemporalProgram, TemporalState, TemporalTransition,
 };
 
 use tl_syntax::formula::discrete::{
@@ -730,7 +731,7 @@ pub struct ExecutionLimits {
 }
 
 /// Binding-specific stream extent, origin/cutoff, and initial activation.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct ExecutionStream {
     /// Caller assertion of the graph extent; it must match the admitted plan.
     pub extent: DiscreteExtent,
@@ -759,7 +760,7 @@ impl AtomCellIdentity {
 }
 
 /// One atom cell supplied by the owner for a single observation.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum AtomCell {
     /// Complete known Boolean value.
     Known(bool),

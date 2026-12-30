@@ -11,7 +11,8 @@ use tl_mltl::discrete::{
     ExecutionRestoreError, ExecutionRestoreHost, ExecutionRollbackError, PreparedPropertyKey,
     ResidualCheckpointHeader, ResidualCheckpointInput, ResidualDetail, ResidualError,
     ResidualExecution, ResidualInstruction, ResidualLimits, ResidualProgram, ResidualRestoreError,
-    ResidualRestoreHost, ResidualRestoreRequest, TemporalFormulaKind, TemporalProgram,
+    ResidualRestoreHost, ResidualRestoreRequest, TemporalActivationMode, TemporalBindingContext,
+    TemporalClosure, TemporalFormulaKind, TemporalLimits, TemporalObservation, TemporalProgram,
     RESIDUAL_PROGRAM_V1,
 };
 use tl_mltl::{
@@ -152,6 +153,80 @@ fn temporal_program_extracts_reachable_unbounded_future_obligations() {
     assert_eq!(program.acceptance_obligations()[0].source_occurrence, 2);
     assert_eq!(program.acceptance_obligations()[1].id, 1);
     assert_eq!(program.acceptance_obligations()[1].source_occurrence, 3);
+}
+
+#[doc = "Trace: FR-114-AC-2, FR-114-AC-3"]
+#[test]
+fn temporal_future_progression_emits_witness_and_continue_successors_in_order() {
+    let nodes = [
+        DiscreteNode {
+            occurrence_index: 0,
+            subformula: PreparedSubformulaIdentity::new(321),
+            kind: DiscreteNodeKind::Atom { slot: 0 },
+        },
+        DiscreteNode {
+            occurrence_index: 1,
+            subformula: PreparedSubformulaIdentity::new(322),
+            kind: DiscreteNodeKind::Future {
+                interval: DiscreteInterval {
+                    start: 1,
+                    end: Some(3),
+                },
+                operand: 0,
+            },
+        },
+    ];
+    let slots = one_slot();
+    let extent = DiscreteExtent::Open { origin: 0 };
+    let graph = atom_graph("mltl.finite/v1", extent, &nodes, &slots);
+    let (plan, _host) = prepare_plan(graph, ExecutionRegistryIdentity::new(321), limits());
+    let program = TemporalProgram::compile(plan.property()).expect("admitted graph compiles");
+    let context = TemporalBindingContext {
+        stream: ExecutionStream {
+            extent,
+            origin: 0,
+            cutoff: None,
+            active: true,
+        },
+        distance: DistanceMode::Position,
+        activation: TemporalActivationMode::Origin,
+    };
+    let limits = TemporalLimits {
+        max_states: 8,
+        max_marks: 16,
+        max_work: 64,
+        max_past_positions: 4,
+    };
+    let first = program
+        .initial(
+            context,
+            TemporalObservation {
+                position: 0,
+                progressed: true,
+                counted_edge: true,
+                active: true,
+                closure: TemporalClosure::Open,
+                atoms: &[AtomCell::Known(false)],
+            },
+            limits,
+        )
+        .expect("first observation creates the delayed obligation");
+    assert_eq!(first.len(), 1);
+    let next = program
+        .advance(
+            &first[0].state,
+            TemporalObservation {
+                position: 1,
+                progressed: true,
+                counted_edge: true,
+                active: false,
+                closure: TemporalClosure::Open,
+                atoms: &[AtomCell::Known(true)],
+            },
+            limits,
+        )
+        .expect("witness and continue alternatives are retained");
+    assert_eq!(next.len(), 2);
 }
 
 #[cfg(feature = "infinite-trace")]

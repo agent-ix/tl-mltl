@@ -23,7 +23,7 @@ pub use residual::{
 };
 
 /// Distance used by temporal intervals while traversing a word.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum DistanceMode {
     /// Every adjacent stored position contributes one.
     Position,
