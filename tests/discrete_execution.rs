@@ -3038,7 +3038,19 @@ fn temporal_progression_observes_cancellation_during_tableau_work() {
     let slots = one_slot();
     let extent = DiscreteExtent::Open { origin: 0 };
     let graph = atom_graph("tl-syntax.mixed-finite/v1", extent, &nodes, &slots);
-    let (plan, _host) = prepare_plan(graph, ExecutionRegistryIdentity::new(98_001), limits());
+    let (plan, _host) = prepare_plan(
+        graph,
+        ExecutionRegistryIdentity::new(98_001),
+        PreparationLimits {
+            graph: DiscreteGraphLimits {
+                max_nodes: 50_001,
+                max_atom_slots: 1,
+                max_work: 200_000,
+            },
+            max_work: 200_000,
+            max_plan_bytes: 4_000_000,
+        },
+    );
     let program = TemporalProgram::compile(plan.property()).expect("large conjunction compiles");
     let context = TemporalBindingContext {
         stream: ExecutionStream {
