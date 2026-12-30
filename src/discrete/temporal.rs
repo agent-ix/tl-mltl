@@ -1004,7 +1004,7 @@ impl TemporalProgram {
         if context.activation == TemporalActivationMode::Each && !observation.active {
             return Err(TemporalError::InvalidActivation);
         }
-        self.validate_position(context, observation.position, observation.closure, false)?;
+        self.validate_position(context, observation.position, observation.closure)?;
         if observation.atoms.len() != self.read_order.len() {
             return Err(TemporalError::AtomCountMismatch);
         }
