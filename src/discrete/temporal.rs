@@ -3345,7 +3345,10 @@ fn false_completion(
 
 #[cfg(test)]
 mod capacity_tests {
-    use super::{next_age, try_reserve_capacity, TemporalError};
+    use super::{
+        next_age, try_reserve_capacity, TemporalError, TemporalPastKind, TemporalPastPlan,
+    };
+    use tl_syntax::formula::discrete::DiscreteInterval;
 
     #[test]
     fn temporal_capacity_overflow_maps_to_typed_allocation_refusal() {
@@ -3359,8 +3362,20 @@ mod capacity_tests {
 
     #[test]
     fn temporal_age_overflow_maps_to_typed_count_refusal() {
+        let plan = TemporalPastPlan {
+            row: 0,
+            kind: TemporalPastKind::Once,
+            interval: DiscreteInterval {
+                start: 0,
+                end: None,
+            },
+            left: 0,
+            right: None,
+            false_left: None,
+            false_right: None,
+        };
         assert_eq!(
-            next_age(u64::MAX, 1, &[]),
+            next_age(u64::MAX, 1, &[plan]),
             Err(TemporalError::CountOverflow)
         );
     }
