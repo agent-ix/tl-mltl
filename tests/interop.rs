@@ -52,14 +52,14 @@ fn supported_mapping_is_stable_and_identity_preserving() {
         .unwrap()
     };
     let first = run();
-    // The fixture is the exact v1 manifest wire; it differs from the pre-feature baseline only in
-    // `adapterVersion` (the crate version, now 0.4.1). Refresh it on a version bump.
+    // This fixture freezes the v1 manifest bytes. Regenerate it with the production mapper on
+    // a version bump and check that only `adapterVersion` changes.
     assert_eq!(
         serde_json::to_vec(&first).unwrap(),
         include_bytes!("fixtures/tl-216/legacy-v1.json")
             .strip_suffix(b"\n")
             .unwrap(),
-        "legacy v1 manifest bytes changed from the pre-feature main baseline"
+        "legacy v1 manifest bytes changed from the canonical fixture"
     );
     assert_eq!(first, run());
     assert_eq!(first.expression, "F[0,2](p7)");

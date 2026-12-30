@@ -244,15 +244,14 @@ fn contextual_identities_change_for_independent_operation_inputs() {
         Some(&context),
     )
     .unwrap();
-    // The fixture is the exact v2 manifest wire. It differs from the pre-feature baseline only in
-    // `adapterVersion` (the crate version, now 0.4.1) and in `resultSha256`, whose preimage covers
-    // `adapterVersion`; every other field is byte-identical. Refresh both on a version bump.
+    // This fixture freezes the v2 manifest bytes. Regenerate it with the production mapper on a
+    // version bump and check that only `adapterVersion` and its dependent `resultSha256` change.
     assert_eq!(
         serde_json::to_vec(&mapping).unwrap(),
         include_bytes!("fixtures/tl-216/legacy-v2.json")
             .strip_suffix(b"\n")
             .unwrap(),
-        "legacy v2 manifest bytes changed from the pre-feature main baseline"
+        "legacy v2 manifest bytes changed from the canonical fixture"
     );
     let mapping_changed = map_to_c2po_with_context(
         formula,
