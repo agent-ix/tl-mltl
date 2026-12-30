@@ -2887,6 +2887,7 @@ fn temporal_progression_work_limit_covers_all_anchored_samples() {
                 .is_ok()
         })
         .expect("nested anchored progression has a finite work bound");
+    println!("nested temporal work threshold: {exact_work}");
     assert_eq!(
         program.advance(
             &initial[0].state,
