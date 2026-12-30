@@ -2135,7 +2135,7 @@ fn temporal_reference_derives_deferred_future_inside_past_state() {
             binding,
             context,
             position: Some(1),
-            age: 0,
+            age: position,
             total_age: 1,
             pending: Vec::new(),
             resolutions: Vec::new(),
