@@ -710,6 +710,9 @@ impl TemporalProgram {
         {
             return Err(TemporalError::InvalidActivation);
         }
+        if context.activation == TemporalActivationMode::Each && !observation.active {
+            return Err(TemporalError::InvalidActivation);
+        }
         self.validate_position(context, observation.position, observation.closure)?;
         if observation.atoms.len() != self.read_order.len() {
             return Err(TemporalError::AtomCountMismatch);
@@ -781,11 +784,7 @@ impl TemporalProgram {
             return Err(TemporalError::InvalidActivation);
         }
         self.validate_position(state.context, observation.position, observation.closure)?;
-        let mut next = state.clone();
-        if next.context.activation == TemporalActivationMode::Each && observation.active {
-            push_task(&mut next.pending, self.task(self.positive_root, true)?)?;
-        }
-        self.progress(next, observation, limits)
+        self.progress(state.clone(), observation, limits)
     }
 
     fn validate_position(
