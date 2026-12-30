@@ -615,7 +615,7 @@ fn bounded_future_cutoff_stays_open_until_explicit_close_and_reopens_on_rollback
     let (closed, undo) = state
         .close(closure_at(3), EVALUATION_LIMITS, &mut host)
         .unwrap();
-    let retained_undo = retained.close(property, closure_at(3), &mut host).unwrap();
+    let mut retained_undo = retained.close(property, closure_at(3), &mut host).unwrap();
     assert_eq!(
         closed.evaluation,
         tl_mltl::evaluate_at(
