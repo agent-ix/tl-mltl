@@ -312,7 +312,7 @@ fn each_activation_state_advances_only_its_own_lane() {
 fn finite_closure_settles_future_intervals_without_synthetic_observations() {
     let extent = DiscreteExtent::Closed { last: 0 };
     let slots = one_slot();
-    let limits = TemporalLimits {
+    let temporal_limits = TemporalLimits {
         max_states: 8,
         max_marks: 8,
         max_work: 32,
@@ -358,7 +358,11 @@ fn finite_closure_settles_future_intervals_without_synthetic_observations() {
     let (plan, _host) = prepare_plan(graph, ExecutionRegistryIdentity::new(331), limits());
     let future = TemporalProgram::compile(plan.property()).expect("admitted graph compiles");
     assert!(future
-        .initial(context, observation(&[AtomCell::Known(true)]), limits,)
+        .initial(
+            context,
+            observation(&[AtomCell::Known(true)]),
+            temporal_limits,
+        )
         .expect("finite closure rejects an unsatisfied future witness")
         .is_empty());
 
@@ -385,7 +389,11 @@ fn finite_closure_settles_future_intervals_without_synthetic_observations() {
     let globally = TemporalProgram::compile(plan.property()).expect("admitted graph compiles");
     assert_eq!(
         globally
-            .initial(context, observation(&[AtomCell::Known(false)]), limits,)
+            .initial(
+                context,
+                observation(&[AtomCell::Known(false)]),
+                temporal_limits,
+            )
             .expect("finite closure settles an empty universal interval")
             .len(),
         1
@@ -2538,7 +2546,7 @@ fn handoff_restores_wrapped_carry_and_checks_owner_limits_before_replay() {
                 property,
                 binding,
                 stream,
-                limits,
+                temporal_limits,
                 mutated,
                 &mut restored_host
             )
