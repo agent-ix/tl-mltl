@@ -213,6 +213,32 @@ impl<P> std::ops::Deref for ResidualSettlement<P> {
 /// A closed settlement and its undo, if closure was committed.
 pub type ResidualCloseOutcome<P> = (ResidualSettlement<P>, Option<ResidualUndo>);
 
+/// Structural view of the continuation staged by one observed visit.
+///
+/// Witness fields use the selected instruction's existential polarity: a
+/// true observation for bounded future, a false observation for open safety.
+/// The view does not authorize execution or settle a property.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub struct ResidualSuccessor {
+    /// The identity of the original admitted property.
+    pub property: PreparedPropertyKey,
+    /// The original execution binding.
+    pub binding: ExecutionBindingIdentity,
+    /// Metadata of this original observed visit.
+    pub position: CarriedPosition,
+    /// Positional offset of this visit from the first visit.
+    pub offset: u64,
+    /// First known witness within the window, if one has been observed.
+    pub first_witness: Option<AtomCellKey>,
+    /// First observed candidate that could be a witness in a completion.
+    pub first_possible_witness: Option<AtomCellKey>,
+    /// First reason retained for the observed window.
+    pub reason: Option<DiscreteEvaluationReason>,
+    /// Number of observed unknowns, saturated at the completion-count overflow threshold.
+    pub observed_unknowns: usize,
+}
+
 /// The current reversible advancement, with any concrete open-safety breach.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ResidualAdvance {
@@ -221,6 +247,9 @@ pub struct ResidualAdvance {
     /// Original atom and position when this observed visit is known false.
     /// Discard it if the returned advance handle is rolled back.
     pub concrete_breach: Option<AtomCellKey>,
+    /// One successor for an observed visit, none otherwise. This view is
+    /// provisional until the host commits the corresponding advance.
+    pub successor: Option<ResidualSuccessor>,
 }
 
 /// Refusal to admit, stage or close a residual.
@@ -373,7 +402,7 @@ impl<'plan, 'graph, Activation> ResidualExecution<'plan, 'graph, Activation> {
 
     /// Stages one visit and reports its known-false open-safety observation.
     ///
-    /// Implements: FR-044-AC-16
+    /// Implements: FR-044-AC-16, FR-114-AC-1, FR-114-AC-2, FR-114-AC-3
     pub fn advance_with_breach<H: ExecutionHost>(
         &mut self,
         input: AdvanceInput,
@@ -413,14 +442,15 @@ impl<'plan, 'graph, Activation> ResidualExecution<'plan, 'graph, Activation> {
                 ResidualAdvance {
                     visit,
                     concrete_breach: None,
+                    successor: None,
                 },
                 None,
             ));
         };
         // The admitted class supplies one observed cell. Keep fail-closed
         // rollback if that invariant is broken by an execution change.
-        let concrete_breach = match self.observe(ordinal, in_window) {
-            Ok(breach) => breach,
+        let (position, concrete_breach) = match self.observe(ordinal, in_window) {
+            Ok(observation) => observation,
             Err(error) => {
                 self.execution
                     .rollback(&mut undo)
@@ -432,6 +462,16 @@ impl<'plan, 'graph, Activation> ResidualExecution<'plan, 'graph, Activation> {
             ResidualAdvance {
                 visit,
                 concrete_breach,
+                successor: (visit == AdvanceResult::Observed).then_some(ResidualSuccessor {
+                    property: self.execution.property_key(),
+                    binding: self.execution.binding(),
+                    position,
+                    offset: ordinal,
+                    first_witness: self.continuation.lower.decisive,
+                    first_possible_witness: self.continuation.upper.decisive,
+                    reason: self.continuation.lower.reason,
+                    observed_unknowns: self.continuation.unknowns,
+                }),
             },
             Some(ResidualUndo {
                 execution: undo,
@@ -445,7 +485,7 @@ impl<'plan, 'graph, Activation> ResidualExecution<'plan, 'graph, Activation> {
         &mut self,
         ordinal: u64,
         in_window: bool,
-    ) -> Result<Option<AtomCellKey>, ResidualError<P>> {
+    ) -> Result<(CarriedPosition, Option<AtomCellKey>), ResidualError<P>> {
         let Some((row, [Some(cell)])) = self.execution.carry_row(self.execution.len - 1) else {
             return Err(ResidualError::UnsupportedProperty);
         };
@@ -475,9 +515,10 @@ impl<'plan, 'graph, Activation> ResidualExecution<'plan, 'graph, Activation> {
                 evidence.push(key);
             }
             // Open safety normalizes false to the existential breach polarity.
-            return Ok((self.instruction.is_open_prefix() && known == Some(true)).then_some(key));
+            let breach = (self.instruction.is_open_prefix() && known == Some(true)).then_some(key);
+            return Ok((row, breach));
         }
-        Ok(None)
+        Ok((row, None))
     }
 
     /// Explicitly closes and settles one origin. A stopped evaluation reverses
