@@ -885,8 +885,9 @@ impl TemporalProgram {
             }
             visited[index] = true;
             match node.kind {
-                TemporalFormulaKind::Future { operand, .. }
-                | TemporalFormulaKind::Globally { operand, .. } => return Ok(true),
+                TemporalFormulaKind::Future { .. } | TemporalFormulaKind::Globally { .. } => {
+                    return Ok(true)
+                }
                 TemporalFormulaKind::Until { left, right, .. }
                 | TemporalFormulaKind::Release { left, right, .. } => {
                     pending.push(left);
@@ -994,7 +995,7 @@ impl TemporalProgram {
             .try_reserve_exact(plans.len())
             .map_err(|_| TemporalError::Allocation)?;
         for plan in &plans {
-            let mut memory = seed
+            let memory = seed
                 .past_memory
                 .iter()
                 .find(|memory| memory.row == plan.row)
@@ -1878,7 +1879,7 @@ fn seed_past_memory(
                         only
                     };
                     for (mut branch, right_value, right_future) in right_branches {
-                        let mut branch_memory = branch
+                        let branch_memory = branch
                             .past_memory
                             .iter_mut()
                             .find(|memory| memory.row == plan.row)
@@ -1897,7 +1898,7 @@ fn seed_past_memory(
                                 left: left_value,
                                 right: right_value,
                                 shared_future: plan.right == Some(plan.left),
-                                left_future,
+                                left_future: left_future.clone(),
                                 right_future,
                             },
                         );
