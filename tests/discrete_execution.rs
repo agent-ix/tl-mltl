@@ -1296,6 +1296,34 @@ fn temporal_machine_matches_independent_oracle_for_admitted_operator_families() 
 fn temporal_ordered_transition_marks_match_independent_operator_oracle() {
     use tl_oracle::{Formula as F, Interval as I};
 
+    fn state_description(state: &TemporalState) -> String {
+        let mut description = format!("{state:?}");
+        while let Some(field) = description.find("resolutions: [") {
+            let open = description[field..]
+                .find('[')
+                .expect("resolution field has a list")
+                + field;
+            let mut depth = 0_u32;
+            let mut close = None;
+            for (offset, character) in description[open..].char_indices() {
+                match character {
+                    '[' => depth += 1,
+                    ']' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            close = Some(open + offset);
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let close = close.expect("resolution list is balanced");
+            description.replace_range(open..=close, "[]");
+        }
+        description
+    }
+
     let atom = || Box::new(F::Atom(PropositionId(0)));
     let neg_atom = || Box::new(F::Not(atom()));
     let interval = I::Closed { start: 0, end: 0 };
@@ -1402,55 +1430,102 @@ fn temporal_ordered_transition_marks_match_independent_operator_oracle() {
             } else {
                 expected_values
             };
-            let actual: Vec<bool> = program
-                .initial_with_root(
-                    root,
-                    context,
-                    TemporalObservation {
-                        position: 0,
-                        progressed: true,
-                        counted_edge: false,
-                        active: true,
-                        closure: TemporalClosure::Finite,
-                        atoms: &[AtomCell::Conflicting(AtomCellIdentity::new(94_001))],
-                    },
-                    temporal_limits,
-                )
+            let observation = TemporalObservation {
+                position: 0,
+                progressed: true,
+                counted_edge: false,
+                active: true,
+                closure: TemporalClosure::Finite,
+                atoms: &[AtomCell::Conflicting(AtomCellIdentity::new(94_001))],
+            };
+            let actual: Vec<_> = program
+                .initial_with_root(root, context, observation, temporal_limits)
                 .expect("typed unknown-cell branches progress")
                 .iter()
                 .map(|transition| {
-                    transition
-                        .marks
-                        .iter()
-                        .find_map(|mark| match mark {
-                            TemporalMark::CellResolution { value, .. } => Some(*value),
-                            TemporalMark::Acceptance { .. } => None,
-                        })
-                        .expect("each branch retains its cell resolution")
+                    (
+                        state_description(&transition.state),
+                        transition.marks.clone(),
+                    )
                 })
                 .collect();
-            assert_eq!(actual, expected, "formula={formula:?} root={root}");
+            let mut expected_transitions = Vec::new();
+            for value in expected {
+                let known = program
+                    .initial_with_root(
+                        root,
+                        context,
+                        TemporalObservation {
+                            atoms: &[AtomCell::Known(value)],
+                            ..observation
+                        },
+                        temporal_limits,
+                    )
+                    .expect("known-cell structural reference progresses");
+                for transition in known {
+                    let mut marks = transition.marks;
+                    marks.push(TemporalMark::CellResolution {
+                        slot: 0,
+                        identity: 94_001,
+                        missing: false,
+                        value,
+                    });
+                    expected_transitions.push((state_description(&transition.state), marks));
+                }
+            }
+            assert_eq!(
+                actual, expected_transitions,
+                "full ordered state and mark descriptions: formula={formula:?} root={root}"
+            );
+            if let Some((state, marks)) = expected_transitions.first() {
+                let mut changed_state = expected_transitions.clone();
+                changed_state[0].0.push_str(" pending-state mutation");
+                assert_ne!(changed_state, expected_transitions);
+                let mut changed_marks = expected_transitions.clone();
+                if let Some(TemporalMark::CellResolution { value, .. }) =
+                    changed_marks[0].1.last_mut()
+                {
+                    *value = !*value;
+                }
+                assert_ne!(changed_marks, expected_transitions);
+                assert!(!state.is_empty());
+                assert!(!marks.is_empty());
+            }
             let mut substituted = actual.clone();
-            if let Some(first) = substituted.first_mut() {
-                *first = !*first;
-                assert_ne!(substituted, expected, "substitution mutation: {formula:?}");
+            if let Some((_, marks)) = substituted.first_mut() {
+                if let Some(TemporalMark::CellResolution { value, .. }) = marks.last_mut() {
+                    *value = !*value;
+                }
+                assert_ne!(
+                    substituted, expected_transitions,
+                    "mark substitution: {formula:?}"
+                );
             }
             let mut omitted = actual.clone();
             omitted.pop();
             if !actual.is_empty() {
-                assert_ne!(omitted, expected, "omission mutation: {formula:?}");
+                assert_ne!(
+                    omitted, expected_transitions,
+                    "omission mutation: {formula:?}"
+                );
             }
             let mut added = actual.clone();
             if let Some(first) = actual.first() {
-                added.push(*first);
+                added.push(first.clone());
             } else {
-                added.push(true);
+                added.push((String::from("added state"), Vec::new()));
             }
-            assert_ne!(added, expected, "addition mutation: {formula:?}");
+            assert_ne!(
+                added, expected_transitions,
+                "addition mutation: {formula:?}"
+            );
             if actual.len() > 1 {
                 let mut reordered = actual.clone();
                 reordered.reverse();
-                assert_ne!(reordered, expected, "reorder mutation: {formula:?}");
+                assert_ne!(
+                    reordered, expected_transitions,
+                    "reorder mutation: {formula:?}"
+                );
             }
         }
     }
