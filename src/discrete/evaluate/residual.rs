@@ -213,6 +213,16 @@ impl<P> std::ops::Deref for ResidualSettlement<P> {
 /// A closed settlement and its undo, if closure was committed.
 pub type ResidualCloseOutcome<P> = (ResidualSettlement<P>, Option<ResidualUndo>);
 
+/// The current reversible advancement, with any concrete open-safety breach.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ResidualAdvance {
+    /// Result of visiting the caller's position.
+    pub visit: AdvanceResult,
+    /// Original atom and position when this observed visit is known false.
+    /// Discard it if the returned advance handle is rolled back.
+    pub concrete_breach: Option<AtomCellKey>,
+}
+
 /// Refusal to admit, stage or close a residual.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ResidualError<P> {
@@ -357,6 +367,18 @@ impl<'plan, 'graph, Activation> ResidualExecution<'plan, 'graph, Activation> {
         input: AdvanceInput,
         host: &mut H,
     ) -> Result<(AdvanceResult, Option<ResidualUndo>), ResidualError<H::Payload>> {
+        self.advance_with_breach(input, host)
+            .map(|(advance, undo)| (advance.visit, undo))
+    }
+
+    /// Stages one visit and reports its known-false open-safety observation.
+    ///
+    /// Implements: FR-044-AC-16
+    pub fn advance_with_breach<H: ExecutionHost>(
+        &mut self,
+        input: AdvanceInput,
+        host: &mut H,
+    ) -> Result<(ResidualAdvance, Option<ResidualUndo>), ResidualError<H::Payload>> {
         let ordinal = self.execution.usage().positions;
         #[cfg(feature = "infinite-trace")]
         if self.instruction.is_open_prefix() && (input.closes_loop || input.loop_start.is_some()) {
@@ -368,7 +390,7 @@ impl<'plan, 'graph, Activation> ResidualExecution<'plan, 'graph, Activation> {
         let prior = self.continuation;
         let origin = self.execution.stream.origin;
         let limits = self.limits;
-        let (result, undo) = self.execution.advance_inner(
+        let (visit, undo) = self.execution.advance_inner(
             self.execution.property,
             input,
             true,
@@ -387,18 +409,30 @@ impl<'plan, 'graph, Activation> ResidualExecution<'plan, 'graph, Activation> {
             host,
         )?;
         let Some(mut undo) = undo else {
-            return Ok((result, None));
+            return Ok((
+                ResidualAdvance {
+                    visit,
+                    concrete_breach: None,
+                },
+                None,
+            ));
         };
         // The admitted class supplies one observed cell. Keep fail-closed
         // rollback if that invariant is broken by an execution change.
-        if let Err(error) = self.observe(ordinal, in_window) {
-            self.execution
-                .rollback(&mut undo)
-                .map_err(ResidualError::Rollback)?;
-            return Err(error);
-        }
+        let concrete_breach = match self.observe(ordinal, in_window) {
+            Ok(breach) => breach,
+            Err(error) => {
+                self.execution
+                    .rollback(&mut undo)
+                    .map_err(ResidualError::Rollback)?;
+                return Err(error);
+            }
+        };
         Ok((
-            result,
+            ResidualAdvance {
+                visit,
+                concrete_breach,
+            },
             Some(ResidualUndo {
                 execution: undo,
                 prior,
@@ -407,7 +441,11 @@ impl<'plan, 'graph, Activation> ResidualExecution<'plan, 'graph, Activation> {
         ))
     }
 
-    fn observe<P>(&mut self, ordinal: u64, in_window: bool) -> Result<(), ResidualError<P>> {
+    fn observe<P>(
+        &mut self,
+        ordinal: u64,
+        in_window: bool,
+    ) -> Result<Option<AtomCellKey>, ResidualError<P>> {
         let Some((row, [Some(cell)])) = self.execution.carry_row(self.execution.len - 1) else {
             return Err(ResidualError::UnsupportedProperty);
         };
@@ -436,8 +474,10 @@ impl<'plan, 'graph, Activation> ResidualExecution<'plan, 'graph, Activation> {
             if let Some(evidence) = &mut self.evidence {
                 evidence.push(key);
             }
+            // Open safety normalizes false to the existential breach polarity.
+            return Ok((self.instruction.is_open_prefix() && known == Some(true)).then_some(key));
         }
-        Ok(())
+        Ok(None)
     }
 
     /// Explicitly closes and settles one origin. A stopped evaluation reverses

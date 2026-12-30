@@ -293,6 +293,14 @@ and shared completion domain as the retained evaluator, including conceptual
 open-suffix cells. It SHALL compute these bounds without materializing those
 cells or treating them as observed support.
 
+A caller that publishes each breach SHALL receive the current visit's original
+atom and position from the same reversible advance when an admitted
+open-safety observation is known false. Known true, unknown, synthetic, and
+uncommitted visits SHALL emit no breach. The report belongs to the caller's
+transaction and SHALL be discarded if that advance is reversed. No separate
+breach history is retained by TL; settlement and restore preserve the earliest
+concrete breach.
+
 ## Acceptance Criteria
 
 | ID | Criteria | Verification |
@@ -312,6 +320,7 @@ cells or treating them as observed support.
 | FR-044-AC-13 | For origin-activated positional `Future[1,2] p` on an admitted finite-profile word, the original prepared property emits the versioned existential-position program with the original atom and bounds. A property outside the class emits no residual program. After the same inputs, closing a one-row residual and a sufficiently retained evaluator yields the same ordered support, first reason and decisive key at the evicted anchor. Closing the residual requires no observation callback. Verify stale cursor and open boundary behavior and that structural evidence or undo capacity refusals leave carry unchanged. Undo and retry reproduce the same carry and result. | unit-testing |
 | FR-044-AC-14 | On the FR-043 sparse recovery corpus, immutable settlement agrees with reversible close and retained-anchor evaluation. Recover a committed closed residual and reproduce settlement after origin eviction with no position or atom callback, carry mutation or undo data. Exercise residual search and output-size refusals against the caller's declared limits. Settlement on an open or rolled-back binding returns the typed still-open refusal before evaluating. | unit-testing |
 | FR-044-AC-15 | For a zero-lower InfiniteTrace `Globally` over one atom, compare open-prefix possibilities and reason with retained evaluation. Verify missing origin refusal, pending healthy prefixes, first concrete false after repeated eviction and an earlier unknown that cannot become the concrete witness. Later breaches, rollback and authenticated recovery preserve the original origin and first concrete witness. Ordered support contains exactly the observed keys within its declared cap. | unit-testing |
+| FR-044-AC-16 | Advance open safety over sparse positions with healthy, missing or conflicting, and two known-false observations. Report each concrete breach at its original position and atom, including a later breach after restoring an evicted checkpoint. Rollback and retry return the same current-visit report and preserve the earliest surviving concrete breach. | unit-testing |
 
 ## Dependencies
 
