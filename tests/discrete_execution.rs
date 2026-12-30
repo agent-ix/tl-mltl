@@ -1713,6 +1713,28 @@ fn temporal_loop_rejects_a_target_from_the_other_nnf_root() {
         ),
         Err(tl_mltl::discrete::TemporalError::LoopTargetMismatch)
     );
+    let other_binding = program
+        .initial_for_binding(
+            program.positive_root(),
+            TemporalBindingIdentity::new(96_199),
+            context,
+            observation(0, TemporalClosure::Open),
+            limits,
+        )
+        .expect("same root can be started for another owner binding");
+    assert_eq!(
+        program.advance(
+            &positive[0].state,
+            observation(
+                1,
+                TemporalClosure::Loop {
+                    target: &other_binding[0].state,
+                },
+            ),
+            limits,
+        ),
+        Err(tl_mltl::discrete::TemporalError::LoopTargetMismatch)
+    );
 }
 
 #[doc = "Trace: FR-114-AC-1, FR-114-AC-2, FR-114-AC-7"]
@@ -2991,6 +3013,72 @@ fn temporal_machine_refusals_are_typed_and_leave_states_reusable() {
     );
 }
 
+#[doc = "Trace: FR-114-AC-5"]
+#[test]
+fn temporal_progression_observes_cancellation_during_tableau_work() {
+    use std::{sync::Arc, thread, time::Duration};
+
+    let mut nodes = Vec::new();
+    nodes.reserve(50_001);
+    nodes.push(DiscreteNode {
+        occurrence_index: 0,
+        subformula: PreparedSubformulaIdentity::new(98_001),
+        kind: DiscreteNodeKind::Atom { slot: 0 },
+    });
+    for index in 1..=50_000_u64 {
+        nodes.push(DiscreteNode {
+            occurrence_index: index,
+            subformula: PreparedSubformulaIdentity::new(98_001 + index),
+            kind: DiscreteNodeKind::And {
+                left: index - 1,
+                right: 0,
+            },
+        });
+    }
+    let slots = one_slot();
+    let extent = DiscreteExtent::Open { origin: 0 };
+    let graph = atom_graph("tl-syntax.mixed-finite/v1", extent, &nodes, &slots);
+    let (plan, _host) = prepare_plan(graph, ExecutionRegistryIdentity::new(98_001), limits());
+    let program = TemporalProgram::compile(plan.property()).expect("large conjunction compiles");
+    let context = TemporalBindingContext {
+        stream: ExecutionStream {
+            extent,
+            origin: 0,
+            cutoff: None,
+            active: true,
+        },
+        distance: DistanceMode::Position,
+        activation: TemporalActivationMode::Origin,
+    };
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let cancel_worker = Arc::clone(&cancelled);
+    let worker = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(1));
+        cancel_worker.store(true, Ordering::Release);
+    });
+    let result = program.initial_with_root_cancellable(
+        program.positive_root(),
+        context,
+        TemporalObservation {
+            position: 0,
+            progressed: true,
+            counted_edge: false,
+            active: true,
+            closure: TemporalClosure::Open,
+            atoms: &[AtomCell::Known(true)],
+        },
+        TemporalLimits {
+            max_states: 1,
+            max_marks: 1,
+            max_work: 200_000,
+            max_past_positions: 1,
+        },
+        &cancelled,
+    );
+    worker.join().expect("cancellation worker joins");
+    assert_eq!(result, Err(tl_mltl::discrete::TemporalError::Cancelled));
+}
+
 #[doc = "Trace: FR-114-AC-2, FR-114-AC-3, FR-114-AC-7"]
 #[test]
 fn temporal_machine_keeps_conflicting_atom_completions_distinct_and_ordered() {
@@ -3070,6 +3158,17 @@ fn temporal_machine_keeps_conflicting_atom_completions_distinct_and_ordered() {
     let mut omitted = transition_marks.clone();
     omitted.pop();
     assert_ne!(omitted, oracle_marks, "oracle detects an omitted successor");
+    let mut substituted = transition_marks.clone();
+    substituted[0][0] = tl_mltl::discrete::TemporalMark::CellResolution {
+        slot: 0,
+        identity: 93_001,
+        missing: false,
+        value: false,
+    };
+    assert_ne!(
+        substituted, oracle_marks,
+        "oracle detects a substituted semantic mark"
+    );
     let mut added = transition_marks.clone();
     added.push(transition_marks[0].clone());
     assert_ne!(added, oracle_marks, "oracle detects an added successor");

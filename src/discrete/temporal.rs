@@ -1394,6 +1394,7 @@ impl TemporalProgram {
             TemporalClosure::Loop { target } => {
                 if target.property != self.property
                     || target.root != state.root
+                    || target.binding != state.binding
                     || target.context != state.context
                 {
                     return Err(TemporalError::LoopTargetMismatch);
