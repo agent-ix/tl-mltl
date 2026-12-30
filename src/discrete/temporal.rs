@@ -361,6 +361,10 @@ pub struct TemporalQualificationPastSample {
     pub right: bool,
     /// Whether both operands share one anchored future residual.
     pub shared_future: bool,
+    /// Whether the left operand has an anchored residual, including an empty one.
+    pub left_future_present: bool,
+    /// Whether the right operand has an anchored residual, including an empty one.
+    pub right_future_present: bool,
     /// Full states retained by the left anchored future residual.
     pub left_future: Vec<TemporalQualificationState>,
     /// Full states retained by the right anchored future residual.
@@ -1081,6 +1085,8 @@ impl TemporalProgram {
                     left: sample.left,
                     right: sample.right,
                     shared_future: sample.shared_future,
+                    left_future_present: sample.left_future.is_some(),
+                    right_future_present: sample.right_future.is_some(),
                     left_future,
                     right_future,
                 });
