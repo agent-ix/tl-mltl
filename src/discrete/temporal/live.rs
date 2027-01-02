@@ -381,7 +381,7 @@ impl TemporalProgram {
     // past the threshold cannot change its truth. A bounded future adds its
     // reach; an open recurrence adds its shift and one stationary sample.
     fn live_virtual_thresholds(&self) -> Result<Vec<u128>, TemporalError> {
-        let mut thresholds = Vec::new();
+        let mut thresholds = Vec::<u128>::new();
         thresholds
             .try_reserve_exact(self.rows.len())
             .map_err(|_| TemporalError::Allocation)?;
