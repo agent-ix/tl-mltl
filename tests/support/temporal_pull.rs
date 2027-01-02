@@ -830,6 +830,53 @@ fn temporal_live_guessed_history_never_enables_a_dependent_read() {
 
 #[doc = "Trace: FR-114-AC-11"]
 #[test]
+fn temporal_live_real_witness_determines_past_with_a_blocked_virtual_sample() {
+    use DiscreteNodeKind::{And, Atom, Future, Once, Or};
+    let extent = DiscreteExtent::Open { origin: 0 };
+    let program = property_with_profile(
+        "mltl.infinite-trace/v1",
+        &[
+            Atom { slot: 0 },
+            Atom { slot: 1 },
+            Atom { slot: 2 },
+            Future {
+                interval: DiscreteInterval {
+                    start: 1,
+                    end: Some(1),
+                },
+                operand: 0,
+            },
+            Or { left: 1, right: 3 },
+            Once {
+                interval: DiscreteInterval {
+                    start: 0,
+                    end: Some(1),
+                },
+                operand: 4,
+            },
+            And { left: 5, right: 2 },
+        ],
+        &[86, 87, 88],
+        extent,
+    );
+    let plan = program
+        .prepare_liveness(true, BINDING, context(extent, DistanceMode::Position))
+        .unwrap();
+    let answers = [
+        (86, Ok(AtomAnswer::Blocked)),
+        (87, Ok(AtomAnswer::Cell(AtomCell::Known(true)))),
+        (88, Err("independent".to_owned())),
+    ];
+    let mut source = Reads::new(&answers);
+    assert!(matches!(
+        program.initial_live(&plan, origin(TemporalClosure::Open), &mut source, BOUNDS, &AtomicBool::new(false)),
+        Err(TemporalReadError::Atom { key, source }) if key.slot.value() == 88 && source == "independent"
+    ));
+    assert_eq!(source.keys(), [(0, 86), (0, 87), (0, 88)]);
+}
+
+#[doc = "Trace: FR-114-AC-11"]
+#[test]
 fn temporal_live_since_current_witness_does_not_need_blocked_guard_truth() {
     use DiscreteNodeKind::{And, Atom, Since};
     let extent = DiscreteExtent::Open { origin: 0 };

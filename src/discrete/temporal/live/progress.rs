@@ -9,6 +9,21 @@ struct Work {
     history: Option<LiveHistoryOwner>,
 }
 
+#[derive(Clone, Copy)]
+struct VirtualFact {
+    owner: LiveOccurrence,
+    oldest: u64,
+    operands: Option<[bool; 2]>,
+}
+
+fn apply_truth(transform: HistoryTransform, prior: Option<bool>) -> Option<bool> {
+    match transform {
+        HistoryTransform::Carry => prior,
+        HistoryTransform::Reject => Some(false),
+        HistoryTransform::Witness => Some(true),
+    }
+}
+
 struct Branch {
     phase: LivePhase,
     work: Vec<Work>,
@@ -16,7 +31,7 @@ struct Branch {
     discharged: Vec<(LiveOccurrence, Option<LiveHistoryOwner>)>,
     history: Vec<(LiveOccurrence, LivePastMemory)>,
     truth: Vec<Option<bool>>,
-    unavailable_history: Vec<LiveOccurrence>,
+    virtual_facts: Vec<VirtualFact>,
     guesses: Vec<(u64, bool)>,
     resolutions: Vec<TemporalCellResolution>,
     correlations: Vec<LiveCellChoice>,
@@ -31,7 +46,7 @@ impl Branch {
             discharged: Vec::new(),
             history: Vec::new(),
             truth: Vec::new(),
-            unavailable_history: Vec::new(),
+            virtual_facts: Vec::new(),
             guesses: Vec::new(),
             resolutions: Vec::new(),
             correlations: Vec::new(),
@@ -46,7 +61,7 @@ impl Branch {
             discharged: try_clone_vec(&self.discharged)?,
             history: clone_history(&self.history)?,
             truth: try_clone_vec(&self.truth)?,
-            unavailable_history: try_clone_vec(&self.unavailable_history)?,
+            virtual_facts: try_clone_vec(&self.virtual_facts)?,
             guesses: try_clone_vec(&self.guesses)?,
             resolutions: try_clone_vec(&self.resolutions)?,
             correlations: try_clone_vec(&self.correlations)?,
@@ -230,7 +245,18 @@ impl<'p, 'v, 'a, E> LiveProgress<'p, 'v, 'a, E> {
                         };
                         for (mut branch, right) in right_branches {
                             let value = match (left, right) {
-                                _ if branch.unavailable_history.contains(&occurrence) => None,
+                                _ if branch.virtual_facts.iter().any(|fact| {
+                                    fact.owner == occurrence && fact.operands.is_none()
+                                }) =>
+                                {
+                                    Self::virtual_gap_truth(
+                                        &branch.virtual_facts,
+                                        occurrence,
+                                        plan,
+                                        left,
+                                        right,
+                                    )
+                                }
                                 (Some(left), Some(right)) => {
                                     let used = branch
                                         .history
@@ -255,6 +281,7 @@ impl<'p, 'v, 'a, E> LiveProgress<'p, 'v, 'a, E> {
                                     .partial_value(plan, counted, positional, left, right)?,
                             };
                             append(&mut branch.truth, value)?;
+                            branch.virtual_facts.clear();
                             self.push_branch(&mut updated, branch)?;
                         }
                     }
@@ -303,10 +330,6 @@ impl<'p, 'v, 'a, E> LiveProgress<'p, 'v, 'a, E> {
             self.tick()?;
             let mut updated = Vec::new();
             for branch in branches {
-                if branch.unavailable_history.contains(&occurrence) {
-                    self.push_branch(&mut updated, branch)?;
-                    continue;
-                }
                 let prior = branch.work.len();
                 let blocked = self.atoms.blocked_reads();
                 for (mut entered, left, right) in self.virtual_operands(
@@ -323,12 +346,27 @@ impl<'p, 'v, 'a, E> LiveProgress<'p, 'v, 'a, E> {
                             .1
                             .seed_virtual(plan, age, through, left, right, positional)?;
                         self.check_history_limit(&settled.history)?;
+                        append(
+                            &mut settled.virtual_facts,
+                            VirtualFact {
+                                owner: occurrence,
+                                oldest: through,
+                                operands: Some([left, right]),
+                            },
+                        )?;
                         self.push_branch(&mut updated, settled)?;
                     }
                 }
                 if self.atoms.blocked_reads() != blocked {
                     let mut branch = branch;
-                    append(&mut branch.unavailable_history, occurrence)?;
+                    append(
+                        &mut branch.virtual_facts,
+                        VirtualFact {
+                            owner: occurrence,
+                            oldest: through,
+                            operands: None,
+                        },
+                    )?;
                     self.push_branch(&mut updated, branch)?;
                 }
             }
@@ -337,6 +375,55 @@ impl<'p, 'v, 'a, E> LiveProgress<'p, 'v, 'a, E> {
             through = age;
         }
         Ok(branches)
+    }
+
+    fn virtual_gap_truth(
+        facts: &[VirtualFact],
+        owner: LiveOccurrence,
+        plan: TemporalPastPlan,
+        left: Option<bool>,
+        right: Option<bool>,
+    ) -> Option<bool> {
+        use super::super::TemporalPastKind::{Historically, Once, StrongPrevious, WeakPrevious};
+        let virtual_facts = || {
+            facts
+                .iter()
+                .filter(|fact| fact.owner == owner && fact.oldest >= plan.interval.start)
+        };
+        if matches!(plan.kind, StrongPrevious | WeakPrevious) {
+            return virtual_facts()
+                .last()
+                .and_then(|fact| fact.operands.map(|values| values[0]));
+        }
+        let mut older = Some(false);
+        for fact in virtual_facts() {
+            older = match fact.operands {
+                Some([left, right]) => apply_truth(past::transform(plan.kind, left, right), older),
+                None if matches!(plan.kind, Once | Historically) && older == Some(true) => older,
+                None => None,
+            };
+        }
+        if plan.interval.start != 0 {
+            return older.map(|value| past::dual_result(plan.kind, value));
+        }
+        let ordinary = plan.right.is_some_and(|row| row != plan.left);
+        let mut agreed = None;
+        for left_value in [false, true]
+            .into_iter()
+            .filter(|value| left.is_none_or(|left| left == *value))
+        {
+            for right_value in [false, true].into_iter().filter(|value| {
+                right.is_none_or(|right| right == *value) && (ordinary || left_value == *value)
+            }) {
+                let value =
+                    apply_truth(past::transform(plan.kind, left_value, right_value), older)?;
+                if agreed.is_some_and(|agreed| agreed != value) {
+                    return None;
+                }
+                agreed = Some(value);
+            }
+        }
+        agreed.map(|value| past::dual_result(plan.kind, value))
     }
 
     fn sample_operand(
