@@ -13,7 +13,7 @@ struct Work {
 struct VirtualFact {
     owner: LiveOccurrence,
     oldest: u64,
-    operands: Option<[bool; 2]>,
+    operands: [Option<bool>; 2],
 }
 
 fn apply_truth(transform: HistoryTransform, prior: Option<bool>) -> Option<bool> {
@@ -246,7 +246,7 @@ impl<'p, 'v, 'a, E> LiveProgress<'p, 'v, 'a, E> {
                         for (mut branch, right) in right_branches {
                             let value = match (left, right) {
                                 _ if branch.virtual_facts.iter().any(|fact| {
-                                    fact.owner == occurrence && fact.operands.is_none()
+                                    fact.owner == occurrence && fact.operands.contains(&None)
                                 }) =>
                                 {
                                     Self::virtual_gap_truth(
@@ -330,44 +330,38 @@ impl<'p, 'v, 'a, E> LiveProgress<'p, 'v, 'a, E> {
             self.tick()?;
             let mut updated = Vec::new();
             for branch in branches {
-                let prior = branch.work.len();
-                let blocked = self.atoms.blocked_reads();
-                for (mut entered, left, right) in self.virtual_operands(
-                    branch.try_clone()?,
-                    plan,
-                    occurrence,
-                    u128::from(age),
-                    0,
-                )? {
-                    let other_work = try_clone_vec(&entered.work[..prior])?;
-                    entered.work.drain(..prior);
-                    for mut settled in self.settle_sample(entered, &other_work, 0)? {
-                        settled.history[index]
-                            .1
-                            .seed_virtual(plan, age, through, left, right, positional)?;
-                        self.check_history_limit(&settled.history)?;
+                let left_owner = LiveHistoryOwner {
+                    past: occurrence,
+                    operand: 0,
+                };
+                let right_owner = LiveHistoryOwner {
+                    past: occurrence,
+                    operand: 1,
+                };
+                for (branch, left) in self.boundary_operand(branch, plan.left, left_owner, age)? {
+                    let rights = match plan.right {
+                        Some(row) if row != plan.left => {
+                            self.boundary_operand(branch, row, right_owner, age)?
+                        }
+                        _ => super::super::singleton((branch, left))?,
+                    };
+                    for (mut settled, right) in rights {
+                        if let (Some(left), Some(right)) = (left, right) {
+                            settled.history[index]
+                                .1
+                                .seed_virtual(plan, age, through, left, right, positional)?;
+                            self.check_history_limit(&settled.history)?;
+                        }
                         append(
                             &mut settled.virtual_facts,
                             VirtualFact {
                                 owner: occurrence,
                                 oldest: through,
-                                operands: Some([left, right]),
+                                operands: [left, right],
                             },
                         )?;
                         self.push_branch(&mut updated, settled)?;
                     }
-                }
-                if self.atoms.blocked_reads() != blocked {
-                    let mut branch = branch;
-                    append(
-                        &mut branch.virtual_facts,
-                        VirtualFact {
-                            owner: occurrence,
-                            oldest: through,
-                            operands: None,
-                        },
-                    )?;
-                    self.push_branch(&mut updated, branch)?;
                 }
             }
             branches = updated;
@@ -377,6 +371,31 @@ impl<'p, 'v, 'a, E> LiveProgress<'p, 'v, 'a, E> {
         Ok(branches)
     }
 
+    fn boundary_operand(
+        &mut self,
+        branch: Branch,
+        row: u64,
+        owner: LiveHistoryOwner,
+        age: u64,
+    ) -> ReadResult<Vec<(Branch, Option<bool>)>, E> {
+        let prior = branch.work.len();
+        let blocked = self.atoms.blocked_reads();
+        let mut output = Vec::new();
+        for (mut entered, value) in
+            self.sample_operand(branch.try_clone()?, row, owner, Some(u128::from(age)), 0)?
+        {
+            let other_work = try_clone_vec(&entered.work[..prior])?;
+            entered.work.drain(..prior);
+            for settled in self.settle_sample(entered, &other_work, 0)? {
+                self.push_branch(&mut output, (settled, value))?;
+            }
+        }
+        if self.atoms.blocked_reads() != blocked {
+            self.push_branch(&mut output, (branch, None))?;
+        }
+        Ok(output)
+    }
+
     fn virtual_gap_truth(
         facts: &[VirtualFact],
         owner: LiveOccurrence,
@@ -384,36 +403,39 @@ impl<'p, 'v, 'a, E> LiveProgress<'p, 'v, 'a, E> {
         left: Option<bool>,
         right: Option<bool>,
     ) -> Option<bool> {
-        use super::super::TemporalPastKind::{Historically, Once, StrongPrevious, WeakPrevious};
+        use super::super::TemporalPastKind::{StrongPrevious, WeakPrevious};
         let virtual_facts = || {
             facts
                 .iter()
                 .filter(|fact| fact.owner == owner && fact.oldest >= plan.interval.start)
         };
         if matches!(plan.kind, StrongPrevious | WeakPrevious) {
-            return virtual_facts()
-                .last()
-                .and_then(|fact| fact.operands.map(|values| values[0]));
+            return virtual_facts().last().and_then(|fact| fact.operands[0]);
         }
         let mut older = Some(false);
         for fact in virtual_facts() {
-            older = match fact.operands {
-                Some([left, right]) => apply_truth(past::transform(plan.kind, left, right), older),
-                None if matches!(plan.kind, Once | Historically) && older == Some(true) => older,
-                None => None,
-            };
+            older = Self::partial_recurrence(plan, fact.operands, older);
         }
         if plan.interval.start != 0 {
             return older.map(|value| past::dual_result(plan.kind, value));
         }
-        let ordinary = plan.right.is_some_and(|row| row != plan.left);
+        Self::partial_recurrence(plan, [left, right], older)
+            .map(|value| past::dual_result(plan.kind, value))
+    }
+
+    fn partial_recurrence(
+        plan: TemporalPastPlan,
+        [left, right]: [Option<bool>; 2],
+        older: Option<bool>,
+    ) -> Option<bool> {
+        let distinct = plan.right.is_some_and(|row| row != plan.left);
         let mut agreed = None;
         for left_value in [false, true]
             .into_iter()
             .filter(|value| left.is_none_or(|left| left == *value))
         {
             for right_value in [false, true].into_iter().filter(|value| {
-                right.is_none_or(|right| right == *value) && (ordinary || left_value == *value)
+                right.is_none_or(|right| right == *value) && (distinct || left_value == *value)
             }) {
                 let value =
                     apply_truth(past::transform(plan.kind, left_value, right_value), older)?;
@@ -423,7 +445,7 @@ impl<'p, 'v, 'a, E> LiveProgress<'p, 'v, 'a, E> {
                 agreed = Some(value);
             }
         }
-        agreed.map(|value| past::dual_result(plan.kind, value))
+        agreed
     }
 
     fn sample_operand(

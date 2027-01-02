@@ -1025,6 +1025,50 @@ fn temporal_live_maximum_virtual_window_keeps_a_stationary_summary() {
     assert!(source.keys().is_empty());
 }
 
+#[doc = "Trace: FR-114-AC-11"]
+#[test]
+fn temporal_live_virtual_since_keeps_a_witness_when_its_guard_blocks() {
+    use DiscreteNodeKind::{And, Atom, Future, Since, True};
+    let extent = DiscreteExtent::Open { origin: 0 };
+    let one = DiscreteInterval {
+        start: 1,
+        end: Some(1),
+    };
+    let program = property_with_profile(
+        "mltl.infinite-trace/v1",
+        &[
+            Atom { slot: 0 },
+            Atom { slot: 1 },
+            True,
+            Future {
+                interval: one,
+                operand: 0,
+            },
+            Since {
+                interval: one,
+                left: 3,
+                right: 2,
+            },
+            And { left: 4, right: 1 },
+        ],
+        &[89, 90],
+        extent,
+    );
+    let plan = program
+        .prepare_liveness(true, BINDING, context(extent, DistanceMode::Position))
+        .unwrap();
+    let answers = [
+        (89, Ok(AtomAnswer::Blocked)),
+        (90, Err("independent".to_owned())),
+    ];
+    let mut source = Reads::new(&answers);
+    assert!(matches!(
+        program.initial_live(&plan, origin(TemporalClosure::Open), &mut source, BOUNDS, &AtomicBool::new(false)),
+        Err(TemporalReadError::Atom { key, source }) if key.slot.value() == 90 && source == "independent"
+    ));
+    assert_eq!(source.keys(), [(0, 89), (0, 90)]);
+}
+
 #[doc = "Trace: FR-114-AC-8"]
 #[test]
 fn temporal_pull_blocks_only_dependent_demands_and_preserves_abort() {
