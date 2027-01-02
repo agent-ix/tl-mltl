@@ -78,6 +78,39 @@ closing visit and target before any cell access. This authorization has its
 own scope with no dense valuation. Dense checked-loop authorizers continue
 to receive their complete observation.
 
+## Finite discrete liveness
+
+The prepared infinite-trace program SHALL offer an elementary liveness state
+whose complete equality determines its successor identity. Scope includes the
+prepared program, signed root, binding, distance and activation policy. The
+state SHALL distinguish waiting for activation, the active property, canonical
+future obligations, finite past memory, outstanding history assertions, and
+reached acceptance membership. Absolute visit coordinates SHALL be used for
+authentication and concrete replay. They SHALL NOT distinguish otherwise
+equal live states. An advance SHALL use the finite state itself.
+
+Past memory SHALL preserve recurrence order across real zero-count visits.
+An open shifted window SHALL fold evicted samples into its older recurrence.
+Previous operators SHALL distinguish no predecessor from an occupied region
+and retain the required all/any facts. Bounded distances SHALL use checked
+arithmetic and a distinct expired condition for the maximum endpoint.
+Virtual history SHALL follow the profile's before-origin completion.
+
+When past memory needs the truth of an operand with future work, a transition
+SHALL expand the chosen signed assertion at the current anchor. A branch SHALL
+retain the resulting obligations and their acceptance membership after the
+sample ages out, including while waiting for a selected activation. A read
+blocked by a source diagnostic SHALL remain a blocked dependency. Logical
+choices SHALL never stand in for a failed read. Distinct signed history owners
+and live cell correlations SHALL remain distinguishable.
+
+The program SHALL expose the signed source manifest, finite configuration
+facts, and acceptance membership for independent proof export. Source aliases
+SHALL be recoverable by checked graph child paths. The projection SHALL carry
+the branch phase, normalized offsets and history assertions, and convey no
+producer-supplied transition authority. An independent checker can validate
+the facts without consulting TL progression.
+
 ## Behavior
 
 - Compilation SHALL validate the exact prepared property and retain its root,
@@ -130,6 +163,9 @@ to receive their complete observation.
 | FR-114-AC-7 | Under opt-in independent checking, derive short-word outcomes and acceptance obligations directly from FR-044 equations, without calling production NNF compilation or progression. Compare complete ordered successor/mark sequences across all operator families and detect a substituted, omitted, extra, or reordered result. Default operation performs no qualification-only retention. | Test |
 | FR-114-AC-8 | Supply cells through a source that rejects forbidden reads. Verify actual demand, scoped memoization, external slot identity, independent work after a semantic block, immediate host abort, existing limits and cancellation, and equal ordered dense and pull transitions, marks and targets on valid cells. | Test |
 | FR-114-AC-9 | Authenticate a checked pulled loop with the read source. Reject a foreign state, wrong binding, invalid distance or stale authorization before atom access. On success authorize the exact closing scope once and preserve the ordered target and marks. | Test |
+| FR-114-AC-10 | Reach exact repeated live states on counted and positional cycles with past operators, delayed activation and terminal stutter. Preserve distinct history and acceptance under identical model rows, ordered plateau updates, shifted tails, virtual history, previous and maximum-bound expiry. Show that equal states have equal ordered successors under the same admitted letter and delta. | Test |
+| FR-114-AC-11 | In an independent ultimately-periodic control, compare both polarities of mixed past/future operands with late and absent witnesses, evicted history, activation waiting, and independent blocked reads. A history assertion remains required after sample eviction. Verify typed limits and cancellation without partial successors. | Test |
+| FR-114-AC-12 | Inspect the proof projection of reached states. Recover every source path and polarity, the canonical live remainders, capture-independent phase, and the distinct acceptance memberships of incoming alternatives. Export no branch transition or opaque storage identity as proof authority. | Test and inspection |
 
 ## Dependencies
 

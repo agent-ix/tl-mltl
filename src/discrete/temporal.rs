@@ -12,6 +12,14 @@ mod atoms;
 pub use atoms::{AtomAnswer, TemporalAtoms, TemporalPullLoopAdmission, TemporalReadError};
 use atoms::{AtomColumn, NestedOutcome, ReadResult, VisitAtoms};
 
+#[path = "temporal/live.rs"]
+mod live;
+pub use live::{
+    HistoryBand, HistoryTransform, LiveAcceptance, LiveAssertion, LiveCellChoice, LiveHistoryOwner,
+    LiveOccurrence, LivePastMemory, LivePhase, LiveProofView, LiveSourceManifest, PreviousRegion,
+    TemporalLiveState, TemporalLiveTransition, TemporalLiveness,
+};
+
 fn dense_result<T>(result: ReadResult<T, std::convert::Infallible>) -> Result<T, TemporalError> {
     match result {
         Ok(value) => Ok(value),
@@ -115,6 +123,8 @@ pub struct TemporalProgram {
     positive_root: u64,
     negative_root: u64,
     rows: Vec<TemporalFormulaRow>,
+    source_roots: Vec<[u64; 2]>,
+    source_root: u64,
     acceptance: Vec<TemporalAcceptanceObligation>,
     past_plans: Vec<TemporalPastPlan>,
 }
@@ -1089,7 +1099,7 @@ impl TemporalProgram {
 
         let root_index = usize::try_from(property.root())
             .map_err(|_| TemporalCompileError::InvalidPreparedGraph)?;
-        let root = roots
+        let root = *roots
             .get(root_index)
             .ok_or(TemporalCompileError::InvalidPreparedGraph)?;
         let prepared_rows = prepared_rows(&rows, &atom_columns)?;
@@ -1116,6 +1126,8 @@ impl TemporalProgram {
             positive_root: root[0],
             negative_root: root[1],
             rows,
+            source_roots: roots,
+            source_root: property.root(),
             acceptance,
             past_plans: combined_past_plans,
         })
