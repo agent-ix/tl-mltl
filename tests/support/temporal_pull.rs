@@ -789,7 +789,7 @@ impl TemporalAtoms for Reads<'_> {
 #[doc = "Trace: FR-114-AC-8"]
 #[test]
 fn temporal_each_inactive_origin_seeds_history_before_the_first_activation() {
-    use DiscreteNodeKind::{And, Atom, Once};
+    use DiscreteNodeKind::{And, Atom, Future, Once};
     let extent = DiscreteExtent::Open { origin: 0 };
     let program = property(
         &[
@@ -802,7 +802,14 @@ fn temporal_each_inactive_origin_seeds_history_before_the_first_activation() {
                 },
                 operand: 0,
             },
-            And { left: 2, right: 1 },
+            Future {
+                interval: DiscreteInterval {
+                    start: 0,
+                    end: Some(0),
+                },
+                operand: 1,
+            },
+            And { left: 2, right: 3 },
         ],
         &[71, 29],
         extent,
@@ -885,6 +892,13 @@ fn temporal_each_inactive_origin_seeds_history_before_the_first_activation() {
         panic!("the retained past makes the root true")
     };
     assert!(!started.state.is_waiting_for_activation());
+    assert_eq!(
+        started.marks,
+        [tl_mltl::discrete::TemporalMark::Acceptance {
+            obligation: 0,
+            accepting: true
+        }]
+    );
     assert!(advance(&initial(false), 1, true).0.is_empty());
     let (continued, demands) = advance(&started.state, 2, false);
     assert_eq!(continued.len(), 1);
