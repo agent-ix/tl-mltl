@@ -405,6 +405,7 @@ pub struct TemporalState {
     binding: TemporalBindingIdentity,
     context: TemporalBindingContext,
     position: Option<u64>,
+    waiting_activation: bool,
     age: u64,
     total_age: u64,
     pending: Vec<TemporalTask>,
@@ -425,6 +426,8 @@ pub struct TemporalQualificationState {
     pub context: TemporalBindingContext,
     /// Last progressed owner position.
     pub position: Option<u64>,
+    /// This lane has seeded history but has yet to start its first activation.
+    pub waiting_activation: bool,
     /// Saturated bounded-past age.
     pub age: u64,
     /// Total counted or positional age retained for past semantics.
@@ -531,6 +534,7 @@ impl PartialEq for TemporalState {
             && self.root == other.root
             && self.binding == other.binding
             && self.context == other.context
+            && self.waiting_activation == other.waiting_activation
             && self_has_past == other_has_past
             && (!self_has_past || (self.age == other.age && self.total_age == other.total_age))
             && self.pending == other.pending
@@ -543,6 +547,12 @@ impl PartialEq for TemporalState {
 impl Eq for TemporalState {}
 
 impl TemporalState {
+    /// Whether the lane still awaits its first active visit.
+    #[must_use]
+    pub const fn is_waiting_for_activation(&self) -> bool {
+        self.waiting_activation
+    }
+
     /// Reports whether two past-free states have the same repeatable TL identity.
     ///
     /// Absolute visit position and accumulated age do not distinguish an
@@ -553,6 +563,7 @@ impl TemporalState {
             && self.root == other.root
             && self.binding == other.binding
             && self.context == other.context
+            && self.waiting_activation == other.waiting_activation
             && self.pending == other.pending
             && self.resolutions == other.resolutions
             && self.past_memory.is_empty()
@@ -568,6 +579,7 @@ impl TemporalState {
             binding: self.binding,
             context: self.context,
             position: self.position,
+            waiting_activation: self.waiting_activation,
             age: self.age,
             total_age: self.total_age,
             pending: try_clone_vec(&self.pending)?,
@@ -624,6 +636,7 @@ impl Hash for TemporalState {
         self.root.hash(state);
         self.binding.hash(state);
         self.context.hash(state);
+        self.waiting_activation.hash(state);
         let has_past = !self.past_memory.is_empty() || !self.deferred_past.is_empty();
         has_past.hash(state);
         if has_past {
@@ -1277,6 +1290,7 @@ impl TemporalProgram {
             binding: state.binding,
             context: state.context,
             position: state.position,
+            waiting_activation: state.waiting_activation,
             age: state.age,
             total_age: state.total_age,
             pending,
@@ -1443,9 +1457,6 @@ impl TemporalProgram {
         {
             return Err(TemporalError::InvalidActivation.into());
         }
-        if context.activation == TemporalActivationMode::Each && !observation.active {
-            return Err(TemporalError::InvalidActivation.into());
-        }
         self.validate_position(context, observation.position, observation.closure)?;
         if atoms
             .dense_len()
@@ -1478,6 +1489,8 @@ impl TemporalProgram {
             binding,
             context,
             position: None,
+            waiting_activation: context.activation == TemporalActivationMode::Each
+                && !observation.active,
             age: 0,
             total_age: 0,
             pending,
@@ -2179,6 +2192,7 @@ impl TemporalProgram {
             // Mark it as unpositioned so progress_inner evaluates the anchor
             // before subtracting any distance from a fresh task.
             position: None,
+            waiting_activation: false,
             age: seed.age,
             total_age: seed.total_age,
             pending,
@@ -2341,13 +2355,18 @@ impl TemporalProgram {
             }
             _ => None,
         };
+        let starts = state.waiting_activation && observation.active;
+        let waiting_activation = state.waiting_activation && !starts;
         let active_root_plans = self.past_plans_for_root(state.root)?;
-        let active_acceptance =
+        let active_acceptance = if waiting_activation {
+            Vec::new()
+        } else {
             acceptance_obligations(&self.rows, state.root, true).map_err(|error| match error {
                 TemporalCompileError::Allocation => TemporalError::Allocation,
                 TemporalCompileError::CountOverflow => TemporalError::CountOverflow,
                 TemporalCompileError::InvalidPreparedGraph => TemporalError::InvalidProgramRow,
-            })?;
+            })?
+        };
         let delta = match state.context.distance {
             DistanceMode::Position => 1,
             DistanceMode::Counted => u64::from(observation.counted_edge),
@@ -2395,6 +2414,12 @@ impl TemporalProgram {
                 }
                 task.start = task.start.saturating_sub(delta);
             }
+        }
+        if starts {
+            pending
+                .try_reserve(1)
+                .map_err(|_| TemporalError::Allocation)?;
+            pending.push(self.task(state.root, true)?);
         }
         let initial = ExpansionBranch {
             work: pending,
@@ -2445,6 +2470,7 @@ impl TemporalProgram {
                     binding: state.binding,
                     context: state.context,
                     position: Some(observation.position),
+                    waiting_activation,
                     age,
                     total_age,
                     pending: branch.next,

@@ -4,7 +4,7 @@ use tl_mltl::discrete::{
     AtomAnswer, TemporalActivationMode, TemporalAtoms, TemporalBindingContext,
     TemporalBindingIdentity, TemporalClosure, TemporalError, TemporalLimits, TemporalLoopAdmission,
     TemporalLoopScope, TemporalObservation, TemporalProgram, TemporalPullLoopAdmission,
-    TemporalPullLoopScope, TemporalReadError, TemporalVisit,
+    TemporalPullLoopScope, TemporalReadError, TemporalState, TemporalVisit,
 };
 use tl_mltl::{
     AtomCell, AtomCellIdentity, AtomCellKey, DistanceMode, ExecutionRegistryIdentity,
@@ -784,6 +784,111 @@ impl TemporalAtoms for Reads<'_> {
             .1
             .clone()
     }
+}
+
+#[doc = "Trace: FR-114-AC-8"]
+#[test]
+fn temporal_each_inactive_origin_seeds_history_before_the_first_activation() {
+    use DiscreteNodeKind::{And, Atom, Once};
+    let extent = DiscreteExtent::Open { origin: 0 };
+    let program = property(
+        &[
+            Atom { slot: 0 },
+            Atom { slot: 1 },
+            Once {
+                interval: DiscreteInterval {
+                    start: 1,
+                    end: Some(1),
+                },
+                operand: 0,
+            },
+            And { left: 2, right: 1 },
+        ],
+        &[71, 29],
+        extent,
+    );
+    let context = TemporalBindingContext {
+        activation: TemporalActivationMode::Each,
+        ..context(extent, DistanceMode::Position)
+    };
+    let wait = TemporalVisit {
+        active: false,
+        ..origin(TemporalClosure::Open)
+    };
+    let cancel = AtomicBool::new(false);
+    let initial = |past| {
+        let answers = [(71, Ok(AtomAnswer::Cell(AtomCell::Known(past))))];
+        let mut reads = Reads::new(&answers);
+        let states = program
+            .initial_pull_for_binding_cancellable(
+                program.positive_root(),
+                BINDING,
+                context,
+                wait,
+                &mut reads,
+                BOUNDS,
+                &cancel,
+            )
+            .unwrap();
+        assert_eq!(reads.keys(), [(0, 71)]);
+        let [branch] = states.as_slice() else {
+            panic!("one lane must wait")
+        };
+        assert!(branch.state.is_waiting_for_activation());
+        assert!(branch.marks.is_empty());
+        assert_eq!(
+            states,
+            program
+                .initial_for_binding(
+                    program.positive_root(),
+                    BINDING,
+                    context,
+                    dense(wait, &[AtomCell::Known(past), AtomCell::Known(false)]),
+                    BOUNDS,
+                )
+                .unwrap()
+        );
+        states.into_iter().next().unwrap().state
+    };
+    let advance = |state: &TemporalState, position, current| {
+        let answers = [
+            (71, Ok(AtomAnswer::Cell(AtomCell::Known(false)))),
+            (29, Ok(AtomAnswer::Cell(AtomCell::Known(current)))),
+        ];
+        let mut reads = Reads::new(&answers);
+        let visit = TemporalVisit {
+            position,
+            active: true,
+            ..wait
+        };
+        let states = program
+            .advance_pull_for_binding_cancellable(
+                BINDING, state, visit, &mut reads, BOUNDS, &cancel,
+            )
+            .unwrap();
+        assert_eq!(
+            states,
+            program
+                .advance_for_binding(
+                    BINDING,
+                    state,
+                    dense(visit, &[AtomCell::Known(false), AtomCell::Known(current)]),
+                    BOUNDS,
+                )
+                .unwrap()
+        );
+        (states, reads.keys())
+    };
+    let (started, demands) = advance(&initial(true), 1, true);
+    assert!(demands.contains(&(1, 29)));
+    let [started] = started.as_slice() else {
+        panic!("the retained past makes the root true")
+    };
+    assert!(!started.state.is_waiting_for_activation());
+    assert!(advance(&initial(false), 1, true).0.is_empty());
+    let (continued, demands) = advance(&started.state, 2, false);
+    assert_eq!(continued.len(), 1);
+    assert!(!demands.contains(&(2, 29)));
 }
 
 #[doc = "Trace: FR-114-AC-11"]

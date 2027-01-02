@@ -488,10 +488,9 @@ fn temporal_each_activation_state_advances_only_its_own_lane() {
         },
         limits,
     );
-    assert_eq!(
-        inactive,
-        Err(tl_mltl::discrete::TemporalError::InvalidActivation)
-    );
+    let inactive = inactive.expect("an inactive first visit leaves one waiting lane");
+    assert_eq!(inactive.len(), 1);
+    assert!(inactive[0].marks.is_empty());
 
     let first = program
         .initial(
@@ -508,6 +507,7 @@ fn temporal_each_activation_state_advances_only_its_own_lane() {
         )
         .expect("active observation creates one activation lane");
     assert_eq!(first.len(), 1);
+    assert_ne!(inactive[0].state, first[0].state);
     let next = program
         .advance(
             &first[0].state,
@@ -1650,6 +1650,7 @@ fn temporal_reference_derives_full_boolean_future_successors_and_marks() {
                         binding: TemporalBindingIdentity::new(0),
                         context,
                         position: Some(0),
+                        waiting_activation: false,
                         age: 0,
                         total_age: 0,
                         pending: Vec::new(),
@@ -1890,6 +1891,7 @@ fn temporal_reference_derives_retained_past_states_across_visits() {
                     binding,
                     context,
                     position: Some(0),
+                    waiting_activation: false,
                     age: 0,
                     total_age: 0,
                     pending: Vec::new(),
@@ -1942,6 +1944,7 @@ fn temporal_reference_derives_retained_past_states_across_visits() {
                         binding,
                         context,
                         position: Some(1),
+                        waiting_activation: false,
                         age: 1,
                         total_age: 1,
                         pending: Vec::new(),
@@ -2035,6 +2038,7 @@ fn temporal_reference_derives_deferred_future_inside_past_state() {
         binding,
         context,
         position: Some(0),
+        waiting_activation: false,
         age: 0,
         total_age: 0,
         pending: Vec::new(),
@@ -2057,6 +2061,7 @@ fn temporal_reference_derives_deferred_future_inside_past_state() {
                     binding,
                     context,
                     position: Some(0),
+                    waiting_activation: false,
                     age: 0,
                     total_age: 0,
                     pending: vec![tl_mltl::discrete::TemporalQualificationTask {
@@ -2075,6 +2080,7 @@ fn temporal_reference_derives_deferred_future_inside_past_state() {
                     binding,
                     context,
                     position: Some(0),
+                    waiting_activation: false,
                     age: 0,
                     total_age: 0,
                     pending: vec![tl_mltl::discrete::TemporalQualificationTask {
@@ -2137,6 +2143,7 @@ fn temporal_reference_derives_deferred_future_inside_past_state() {
             binding,
             context,
             position: Some(1),
+            waiting_activation: false,
             age: position,
             total_age: 1,
             pending: if nested_pending {
@@ -2174,6 +2181,7 @@ fn temporal_reference_derives_deferred_future_inside_past_state() {
         binding,
         context,
         position: Some(1),
+        waiting_activation: false,
         age: 1,
         total_age: 1,
         pending: Vec::new(),
@@ -2308,6 +2316,7 @@ fn temporal_zero_width_future_inside_closed_once_does_not_revive() {
                 binding,
                 context,
                 position: Some(0),
+                waiting_activation: false,
                 age: 0,
                 total_age: 0,
                 pending: Vec::new(),
@@ -2330,6 +2339,7 @@ fn temporal_zero_width_future_inside_closed_once_does_not_revive() {
                             binding,
                             context,
                             position: Some(0),
+                            waiting_activation: false,
                             age: 0,
                             total_age: 0,
                             pending: Vec::new(),
@@ -2342,6 +2352,7 @@ fn temporal_zero_width_future_inside_closed_once_does_not_revive() {
                             binding,
                             context,
                             position: Some(0),
+                            waiting_activation: false,
                             age: 0,
                             total_age: 0,
                             pending: Vec::new(),
@@ -2452,6 +2463,7 @@ fn temporal_reference_derives_ordinary_and_checked_loop_states() {
             binding,
             context,
             position: Some(1),
+            waiting_activation: false,
             age: 0,
             total_age: 0,
             pending: vec![tl_mltl::discrete::TemporalQualificationTask {
@@ -2565,6 +2577,7 @@ fn temporal_reference_derives_ordinary_and_checked_loop_states() {
             binding: bounded_binding,
             context,
             position: Some(1),
+            waiting_activation: false,
             age: 0,
             total_age: 0,
             pending: vec![tl_mltl::discrete::TemporalQualificationTask {
@@ -2916,6 +2929,7 @@ fn temporal_negative_root_and_repeatable_identity_are_explicit() {
             binding: TemporalBindingIdentity::new(0),
             context,
             position: Some(0),
+            waiting_activation: false,
             age: 0,
             total_age: 0,
             pending: vec![tl_mltl::discrete::TemporalQualificationTask {
@@ -3005,6 +3019,7 @@ fn temporal_negative_root_and_repeatable_identity_are_explicit() {
             binding: TemporalBindingIdentity::new(0),
             context,
             position: Some(1),
+            waiting_activation: false,
             age: 0,
             total_age: 1,
             pending: Vec::new(),
