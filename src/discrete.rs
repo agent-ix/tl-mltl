@@ -5,11 +5,11 @@ use std::mem::size_of;
 #[path = "discrete/temporal.rs"]
 mod temporal;
 pub use temporal::{
-    TemporalAcceptanceObligation, TemporalActivationMode, TemporalBindingContext,
+    AtomAnswer, TemporalAcceptanceObligation, TemporalActivationMode, TemporalAtoms, TemporalBindingContext,
     TemporalBindingIdentity, TemporalCancellation, TemporalClosure, TemporalCompileError,
     TemporalError, TemporalFormulaKind, TemporalFormulaRow, TemporalLimits, TemporalLoopAdmission,
-    TemporalLoopScope, TemporalMark, TemporalObservation, TemporalProgram, TemporalState,
-    TemporalTransition,
+    TemporalLoopScope, TemporalMark, TemporalObservation, TemporalProgram, TemporalPullLoopAdmission,
+    TemporalPullLoopScope, TemporalReadError, TemporalState, TemporalTransition, TemporalVisit,
 };
 #[cfg(feature = "independent-checking")]
 pub use temporal::{

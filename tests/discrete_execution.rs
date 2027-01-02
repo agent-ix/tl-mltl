@@ -30,6 +30,8 @@ use tl_syntax::formula::discrete::{
 use tl_syntax::PropositionId;
 #[path = "support/finite_harness.rs"]
 mod finite_harness;
+#[path = "support/temporal_pull.rs"]
+mod temporal_pull;
 #[cfg(feature = "infinite-trace")]
 use tl_syntax::{
     InfiniteClock, InfiniteFormulaDocument, InfiniteNode, InfiniteNodeKind, LassoTraceDocument,

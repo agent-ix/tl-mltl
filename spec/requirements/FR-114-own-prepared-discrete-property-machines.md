@@ -52,6 +52,31 @@ TL SHALL not infer recurrence from a cursor or visit ordinal. C5 compares the
 complete row and property product identity and evaluates generalized-Büchi
 acceptance over the repeatable product run.
 
+## Scoped atom reads
+
+An embedding may supply the same visit metadata and a scoped source instead
+of dense cells. The program SHALL validate the visit and binding before reading.
+Compilation SHALL bind each literal's graph slot to its prepared column and
+validated atom identity. Both polarities and every current-position use SHALL
+share the first raw answer keyed by the visit position and that identity.
+Only actual demands reach the source. Past samples already in a state and
+finite false-extension positions SHALL use TL-owned values.
+
+The source may supply a typed cell, abort execution with an opaque error, or
+mark a demanded cell as blocked without a Boolean reading. An abort SHALL
+stop immediately. A block SHALL propagate through dependent work without
+choosing a value. Independent alternatives and past samples may still demand
+cells under the existing limits and cancellation. A blocked or aborted visit
+SHALL publish no successor. TL returns the blocked key as a locus and leaves
+semantic diagnostic priority to the embedding. Cells and the source SHALL
+stay scoped to the visit. Dense and pulled cells SHALL use one progression
+implementation and preserve ordered transitions, marks, and loop targets.
+
+A checked pulled loop SHALL ask the same scoped source to authorize the exact
+closing visit and target before any cell access. This authorization has its
+own scope with no dense valuation. Dense checked-loop authorizers continue
+to receive their complete observation.
+
 ## Behavior
 
 - Compilation SHALL validate the exact prepared property and retain its root,
@@ -102,6 +127,8 @@ acceptance over the repeatable product run.
 | FR-114-AC-5 | Check exact-fit and one-short state, mark, past-memory, and progression-work limits. Exact fit publishes the complete successor list; one-short, checked position/count overflow, injected interruption, and allocation refusal return distinct typed errors and leave the previous state usable with no partial output. Verify the work limit is checked before tableau branch expansion. | Test |
 | FR-114-AC-6 | Bind one immutable program to two independent contexts and verify state isolation, distinct activation/atom identity, and rejection of a foreign state or incompatible binding before reads/publication. Reuse immutable compiled structure without sharing mutable past memory. | Test |
 | FR-114-AC-7 | Under opt-in independent checking, derive short-word outcomes and acceptance obligations directly from FR-044 equations, without calling production NNF compilation or progression. Compare complete ordered successor/mark sequences across all operator families and detect a substituted, omitted, extra, or reordered result. Default operation performs no qualification-only retention. | Test |
+| FR-114-AC-8 | Supply cells through a source that rejects forbidden reads. Verify actual demand, scoped memoization, external slot identity, independent work after a semantic block, immediate host abort, existing limits and cancellation, and equal ordered dense and pull transitions, marks and targets on valid cells. | Test |
+| FR-114-AC-9 | Authenticate a checked pulled loop with the read source. Reject a foreign state, wrong binding, invalid distance or stale authorization before atom access. On success authorize the exact closing scope once and preserve the ordered target and marks. | Test |
 
 ## Dependencies
 
