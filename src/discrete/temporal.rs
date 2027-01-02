@@ -2175,7 +2175,7 @@ impl TemporalProgram {
             deferred_past,
         };
         let pending_state = state.try_clone_state()?;
-        let blocked = atoms.blocked_reads();
+        let checkpoint = atoms.blocked_checkpoint();
         let transitions = self.progress_seeded(
             state,
             nested_observation,
@@ -2185,14 +2185,14 @@ impl TemporalProgram {
             used_work,
             cancelled,
         )?;
-        let blocked = atoms.blocked_reads() != blocked;
+        let blocked = atoms.take_blocked_since(checkpoint)?;
         let mut states = Vec::new();
         states
             .try_reserve_exact(transitions.len())
             .map_err(|_| TemporalError::Allocation)?;
         states.extend(transitions.into_iter().map(|transition| transition.state));
         if states.is_empty()
-            && !blocked
+            && blocked.is_empty()
             && nested_observation.closure == TemporalClosure::Open
             && usize::try_from(root)
                 .ok()
@@ -2231,7 +2231,7 @@ impl TemporalProgram {
         // anchored future residual has a different root and must retain an
         // open suffix here; the enclosing transition performs the loop check.
         let nested_observation = nested_residual_observation(observation);
-        let blocked = atoms.blocked_reads();
+        let checkpoint = atoms.blocked_checkpoint();
         let mut next = Vec::new();
         for state in &residual.states {
             check_cancellation(cancelled, *used_work)?;
@@ -2258,7 +2258,12 @@ impl TemporalProgram {
             next.extend(transitions.into_iter().map(|transition| transition.state));
         }
         residual.states = next;
-        residual.blocked |= atoms.blocked_reads() != blocked;
+        let blocked = atoms.take_blocked_since(checkpoint)?;
+        residual
+            .blocked
+            .try_reserve(blocked.len())
+            .map_err(|_| TemporalError::Allocation)?;
+        residual.blocked.extend(blocked);
         Ok(())
     }
 
@@ -2649,6 +2654,7 @@ impl TemporalProgram {
             }
             TemporalFormulaKind::Literal { slot, positive } => {
                 let Some(cell) = self.read_atom(slot, *observation, atoms)? else {
+                    atoms.record_blocked_completion(branch.resolutions, limits.max_states)?;
                     return Ok(());
                 };
                 let wanted = positive == task.positive;
@@ -2844,7 +2850,10 @@ impl TemporalProgram {
                 ) {
                     TemporalTruth::True => push_branch(stack, branch, limits)?,
                     TemporalTruth::False => {}
-                    TemporalTruth::Blocked => atoms.use_blocked_sample()?,
+                    TemporalTruth::Blocked => {
+                        atoms.use_blocked_sample()?;
+                        atoms.record_blocked_completion(branch.resolutions, limits.max_states)?;
+                    }
                     TemporalTruth::Pending => {
                         branch
                             .deferred_past
@@ -3048,7 +3057,7 @@ enum TemporalTruth {
 struct TemporalFutureResidual {
     root: u64,
     states: Vec<TemporalState>,
-    blocked: bool,
+    blocked: Vec<Vec<TemporalCellResolution>>,
 }
 
 fn try_clone_future_residual(
@@ -3061,10 +3070,17 @@ fn try_clone_future_residual(
     for state in &source.states {
         states.push(state.try_clone_state()?);
     }
+    let mut blocked = Vec::new();
+    blocked
+        .try_reserve_exact(source.blocked.len())
+        .map_err(|_| TemporalError::Allocation)?;
+    for resolutions in &source.blocked {
+        blocked.push(try_clone_vec(resolutions)?);
+    }
     Ok(TemporalFutureResidual {
         root: source.root,
         states,
-        blocked: source.blocked,
+        blocked,
     })
 }
 
@@ -3107,44 +3123,55 @@ fn branch_for_future_residual(
     branch: ExpansionBranch,
     residual: TemporalFutureResidual,
 ) -> Result<Vec<(ExpansionBranch, TemporalFutureResidual)>, TemporalError> {
-    let mut branches = Vec::new();
-    if residual.states.is_empty() {
-        branches
-            .try_reserve_exact(1)
-            .map_err(|_| TemporalError::Allocation)?;
-        branches.push((branch, residual));
-        return Ok(branches);
+    let TemporalFutureResidual {
+        root,
+        states,
+        blocked,
+    } = residual;
+    if states.is_empty() && blocked.is_empty() {
+        return singleton((
+            branch,
+            TemporalFutureResidual {
+                root,
+                states,
+                blocked,
+            },
+        ));
     }
+    let mut branches = Vec::new();
     branches
-        .try_reserve(residual.states.len())
+        .try_reserve(
+            states
+                .len()
+                .checked_add(blocked.len())
+                .ok_or(TemporalError::CountOverflow)?,
+        )
         .map_err(|_| TemporalError::Allocation)?;
-    for state in residual.states {
+    for state in states {
         let mut next = branch.try_clone_branch()?;
         if merge_resolutions(&mut next, &state.resolutions)? {
-            let mut states = Vec::new();
-            states
-                .try_reserve_exact(1)
-                .map_err(|_| TemporalError::Allocation)?;
-            states.push(state);
             branches.push((
                 next,
                 TemporalFutureResidual {
-                    root: residual.root,
-                    states,
-                    blocked: residual.blocked,
+                    root,
+                    states: singleton(state)?,
+                    blocked: Vec::new(),
                 },
             ));
         }
     }
-    if branches.is_empty() && residual.blocked {
-        branches.push((
-            branch,
-            TemporalFutureResidual {
-                root: residual.root,
-                states: Vec::new(),
-                blocked: true,
-            },
-        ));
+    for resolutions in blocked {
+        let mut next = branch.try_clone_branch()?;
+        if merge_resolutions(&mut next, &resolutions)? {
+            branches.push((
+                next,
+                TemporalFutureResidual {
+                    root,
+                    states: Vec::new(),
+                    blocked: singleton(resolutions)?,
+                },
+            ));
+        }
     }
     Ok(branches)
 }
@@ -3189,23 +3216,37 @@ fn constrain_memory_residual(
             sample.right_future.as_ref()
         };
         let Some(residual) = residual else {
+            constrained
+                .try_reserve(1)
+                .map_err(|_| TemporalError::Allocation)?;
             constrained.push((branch, memory));
             continue;
         };
-        if residual.states.is_empty() {
+        let candidates = residual
+            .states
+            .iter()
+            .map(|state| (state.resolutions.as_slice(), Some(state)))
+            .chain(
+                residual
+                    .blocked
+                    .iter()
+                    .map(|resolutions| (resolutions.as_slice(), None)),
+            );
+        if residual.states.is_empty() && residual.blocked.is_empty() {
+            constrained
+                .try_reserve(1)
+                .map_err(|_| TemporalError::Allocation)?;
             constrained.push((branch, memory));
             continue;
         }
-        let start = constrained.len();
-        let blocked = residual.blocked;
-        for state in &residual.states {
+        for (resolutions, state) in candidates {
             if constrained.len()
                 >= usize::try_from(limits.max_states).map_err(|_| TemporalError::CountOverflow)?
             {
                 return Err(TemporalError::StateLimit);
             }
             let mut next_branch = branch.try_clone_branch()?;
-            if !merge_resolutions(&mut next_branch, &state.resolutions)? {
+            if !merge_resolutions(&mut next_branch, resolutions)? {
                 continue;
             }
             let mut next_memory = try_clone_past_memory(&memory)?;
@@ -3213,36 +3254,31 @@ fn constrain_memory_residual(
                 .samples
                 .get_mut(sample_index)
                 .ok_or(TemporalError::InvalidProgramRow)?;
-            let mut states = Vec::new();
-            states
-                .try_reserve_exact(1)
-                .map_err(|_| TemporalError::Allocation)?;
-            states.push(state.try_clone_state()?);
+            let selected = match state {
+                Some(state) => TemporalFutureResidual {
+                    root: residual.root,
+                    states: singleton(state.try_clone_state()?)?,
+                    blocked: Vec::new(),
+                },
+                None => TemporalFutureResidual {
+                    root: residual.root,
+                    states: Vec::new(),
+                    blocked: singleton(try_clone_vec(resolutions)?)?,
+                },
+            };
+            let shared = sample
+                .shared_future
+                .then(|| try_clone_future_residual(&selected))
+                .transpose()?;
             if left {
-                sample
-                    .left_future
-                    .as_mut()
-                    .ok_or(TemporalError::InvalidProgramRow)?
-                    .states = try_clone_vec(&states)?;
-                if sample.shared_future {
-                    sample
-                        .right_future
-                        .as_mut()
-                        .ok_or(TemporalError::InvalidProgramRow)?
-                        .states = states;
+                sample.left_future = Some(selected);
+                if let Some(shared) = shared {
+                    sample.right_future = Some(shared);
                 }
             } else {
-                sample
-                    .right_future
-                    .as_mut()
-                    .ok_or(TemporalError::InvalidProgramRow)?
-                    .states = try_clone_vec(&states)?;
-                if sample.shared_future {
-                    sample
-                        .left_future
-                        .as_mut()
-                        .ok_or(TemporalError::InvalidProgramRow)?
-                        .states = states;
+                sample.right_future = Some(selected);
+                if let Some(shared) = shared {
+                    sample.left_future = Some(shared);
                 }
             }
             constrained
@@ -3250,37 +3286,8 @@ fn constrain_memory_residual(
                 .map_err(|_| TemporalError::Allocation)?;
             constrained.push((next_branch, next_memory));
         }
-        if blocked && constrained.len() == start {
-            let mut memory = memory;
-            let sample = &mut memory.samples[sample_index];
-            if left || sample.shared_future {
-                if let Some(residual) = &mut sample.left_future {
-                    residual.states.clear();
-                }
-            }
-            if !left || sample.shared_future {
-                if let Some(residual) = &mut sample.right_future {
-                    residual.states.clear();
-                }
-            }
-            if constrained.len()
-                >= usize::try_from(limits.max_states).map_err(|_| TemporalError::CountOverflow)?
-            {
-                return Err(TemporalError::StateLimit);
-            }
-            constrained
-                .try_reserve(1)
-                .map_err(|_| TemporalError::Allocation)?;
-            constrained.push((branch, memory));
-        }
     }
     Ok(constrained)
-}
-
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
-struct TemporalPastMemory {
-    row: u64,
-    samples: Vec<TemporalPastSample>,
 }
 
 fn settle_deferred_past<E>(
@@ -3328,6 +3335,10 @@ fn settle_deferred_past<E>(
                 TemporalTruth::Pending => retained.push(deferred),
                 TemporalTruth::Blocked => {
                     atoms.use_blocked_sample()?;
+                    atoms.record_blocked_completion(
+                        try_clone_vec(&branch.resolutions)?,
+                        limits.max_states,
+                    )?;
                     retained.push(deferred);
                 }
             }
@@ -3879,7 +3890,7 @@ fn residual_truth(residual: &TemporalFutureResidual) -> TemporalTruth {
         .any(|state| state.pending.is_empty() && state.deferred_past.is_empty())
     {
         TemporalTruth::True
-    } else if residual.blocked {
+    } else if !residual.blocked.is_empty() {
         TemporalTruth::Blocked
     } else if residual.states.is_empty() {
         TemporalTruth::False

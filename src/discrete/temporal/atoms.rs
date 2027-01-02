@@ -1,8 +1,8 @@
 //! Scoped atom access shared by dense and pulled temporal visits.
 
 use super::{
-    TemporalError, TemporalLoopAdmission, TemporalLoopScope, TemporalObservation,
-    TemporalPullLoopScope, TemporalVisit,
+    TemporalCellResolution, TemporalError, TemporalLoopAdmission, TemporalLoopScope,
+    TemporalObservation, TemporalPullLoopScope, TemporalVisit,
 };
 use crate::discrete::{AtomCell, AtomCellKey};
 use tl_syntax::formula::discrete::AtomSlotIdentity;
@@ -85,6 +85,7 @@ pub(super) struct VisitAtoms<'a, E> {
     source: Source<'a, E>,
     first_blocked: Option<AtomCellKey>,
     blocked_reads: u64,
+    blocked_completions: Vec<Vec<TemporalCellResolution>>,
 }
 
 impl<'a, E> VisitAtoms<'a, E> {
@@ -118,6 +119,7 @@ impl<'a, E> VisitAtoms<'a, E> {
             source,
             first_blocked: None,
             blocked_reads: 0,
+            blocked_completions: Vec::new(),
         }
     }
 
@@ -222,6 +224,44 @@ impl<'a, E> VisitAtoms<'a, E> {
             .checked_add(1)
             .ok_or(TemporalError::CountOverflow)?;
         Ok(())
+    }
+
+    pub(super) fn blocked_checkpoint(&self) -> usize {
+        self.blocked_completions.len()
+    }
+
+    pub(super) fn record_blocked_completion(
+        &mut self,
+        resolutions: Vec<TemporalCellResolution>,
+        max_states: u64,
+    ) -> Result<(), TemporalError> {
+        if self.blocked_completions.len()
+            >= usize::try_from(max_states).map_err(|_| TemporalError::CountOverflow)?
+        {
+            return Err(TemporalError::StateLimit);
+        }
+        self.blocked_completions
+            .try_reserve(1)
+            .map_err(|_| TemporalError::Allocation)?;
+        self.blocked_completions.push(resolutions);
+        Ok(())
+    }
+
+    pub(super) fn take_blocked_since(
+        &mut self,
+        checkpoint: usize,
+    ) -> Result<Vec<Vec<TemporalCellResolution>>, TemporalError> {
+        let mut blocked = Vec::new();
+        let count = self
+            .blocked_completions
+            .len()
+            .checked_sub(checkpoint)
+            .ok_or(TemporalError::InvalidProgramRow)?;
+        blocked
+            .try_reserve_exact(count)
+            .map_err(|_| TemporalError::Allocation)?;
+        blocked.extend(self.blocked_completions.drain(checkpoint..));
+        Ok(blocked)
     }
 
     pub(super) fn finish<T>(&self, result: ReadResult<T, E>) -> ReadResult<T, E> {

@@ -43,7 +43,8 @@ fn property(
         .map(|&id| DiscreteAtomSlot::new(AtomSlotIdentity::new(id)))
         .collect::<Vec<_>>();
     let graph = atom_graph("tl-syntax.mixed-finite/v1", extent, &nodes, &slots);
-    let (plan, _) = prepare_plan(graph, ExecutionRegistryIdentity::new(457), limits());
+    let registry = ExecutionRegistryIdentity::new(identities.first().copied().unwrap_or(457));
+    let (plan, _) = prepare_plan(graph, registry, limits());
     TemporalProgram::compile(plan.property()).expect("prepared property")
 }
 
@@ -327,6 +328,72 @@ fn temporal_pull_keeps_a_decisive_nested_branch_after_its_sibling_blocks() {
         }),
     );
     assert_eq!(source.keys(), [(0, 71), (0, 29)]);
+}
+
+#[doc = "Trace: FR-114-AC-8"]
+#[test]
+fn temporal_pull_preserves_the_completion_choice_of_a_blocked_residual() {
+    use DiscreteNodeKind::{And, Atom, Future, Not, Once, Or};
+    let extent = DiscreteExtent::Open { origin: 0 };
+    let now = DiscreteInterval {
+        start: 0,
+        end: Some(0),
+    };
+    let program = property(
+        &[
+            Atom { slot: 0 },
+            Atom { slot: 1 },
+            Atom { slot: 2 },
+            Not { operand: 0 },
+            And { left: 3, right: 1 },
+            Or { left: 4, right: 0 },
+            Future {
+                interval: now,
+                operand: 5,
+            },
+            Once {
+                interval: now,
+                operand: 6,
+            },
+            And { left: 3, right: 2 },
+            Once {
+                interval: now,
+                operand: 8,
+            },
+            Or { left: 7, right: 9 },
+        ],
+        &[83, 71, 29],
+        extent,
+    );
+    let answers = [
+        (
+            83,
+            Ok(AtomAnswer::Cell(AtomCell::Missing(AtomCellIdentity::new(
+                27,
+            )))),
+        ),
+        (71, Ok(AtomAnswer::Blocked)),
+        (29, Ok(AtomAnswer::Cell(AtomCell::Known(true)))),
+    ];
+    let mut source = Reads::new(&answers);
+    assert_eq!(
+        program.initial_pull_for_binding_cancellable(
+            program.positive_root(),
+            BINDING,
+            context(extent, DistanceMode::Position),
+            origin(TemporalClosure::Open),
+            &mut source,
+            BOUNDS,
+            &AtomicBool::new(false),
+        ),
+        Err(TemporalReadError::Blocked {
+            key: AtomCellKey {
+                position: 0,
+                slot: AtomSlotIdentity::new(71),
+            }
+        }),
+    );
+    assert_eq!(source.keys(), [(0, 83), (0, 71), (0, 29)]);
 }
 
 #[doc = "Trace: FR-114-AC-8"]
@@ -679,6 +746,7 @@ fn temporal_pull_checked_loop_requires_the_exact_source_authority_before_reading
     ];
     let program = property(&formula, &[51], extent);
     let foreign = property(&formula, &[52], extent);
+    assert_ne!(program.property_key(), foreign.property_key());
     let cells = [AtomCell::Known(false)];
     let initial = program
         .initial_for_binding(
