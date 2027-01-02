@@ -52,6 +52,12 @@ TL SHALL not infer recurrence from a cursor or visit ordinal. C5 compares the
 complete row and property product identity and evaluates generalized-Büchi
 acceptance over the repeatable product run.
 
+An inactive first progressed `Each` visit SHALL seed only history and
+retain a waiting lane. Its first later active visit SHALL start the root at
+that position and read the history accumulated by that lane. An already
+active lane SHALL continue its existing obligation without starting another.
+Waiting is part of the complete state identity.
+
 ## Scoped atom reads
 
 An embedding may supply the same visit metadata and a scoped source instead
@@ -161,7 +167,7 @@ the facts without consulting TL progression.
 | FR-114-AC-5 | Check exact-fit and one-short state, mark, past-memory, and progression-work limits. Exact fit publishes the complete successor list; one-short, checked position/count overflow, injected interruption, and allocation refusal return distinct typed errors and leave the previous state usable with no partial output. Verify the work limit is checked before tableau branch expansion. | Test |
 | FR-114-AC-6 | Bind one immutable program to two independent contexts and verify state isolation, distinct activation/atom identity, and rejection of a foreign state or incompatible binding before reads/publication. Reuse immutable compiled structure without sharing mutable past memory. | Test |
 | FR-114-AC-7 | Under opt-in independent checking, derive short-word outcomes and acceptance obligations directly from FR-044 equations, without calling production NNF compilation or progression. Compare complete ordered successor/mark sequences across all operator families and detect a substituted, omitted, extra, or reordered result. Default operation performs no qualification-only retention. | Test |
-| FR-114-AC-8 | Supply cells through a source that rejects forbidden reads. Verify actual demand, scoped memoization, external slot identity, independent work after a semantic block, immediate host abort, existing limits and cancellation, and equal ordered dense and pull transitions, marks and targets on valid cells. | Test |
+| FR-114-AC-8 | Supply cells through a source that rejects forbidden reads. Verify actual demand, scoped memoization, external slot identity, independent work after a semantic block, immediate host abort, existing limits and cancellation, and equal ordered dense and pull transitions, marks and targets on valid cells. An inactive first `Each` visit reads only demanded history. The first later active visit evaluates the root using that history. | Test |
 | FR-114-AC-9 | Authenticate a checked pulled loop with the read source. Reject a foreign state, wrong binding, invalid distance or stale authorization before atom access. On success authorize the exact closing scope once and preserve the ordered target and marks. | Test |
 | FR-114-AC-10 | Reach exact repeated live states on counted and positional cycles with past operators, delayed activation and terminal stutter. Preserve distinct history and acceptance under identical model rows, ordered plateau updates, shifted tails, virtual history, previous and maximum-bound expiry. Show that equal states have equal ordered successors under the same admitted letter and delta. | Test |
 | FR-114-AC-11 | In an independent ultimately-periodic control, compare both polarities of mixed past/future operands with late and absent witnesses, evicted history, activation waiting, and independent blocked reads. A history assertion remains required after sample eviction. Verify typed limits and cancellation without partial successors. | Test |
