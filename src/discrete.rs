@@ -5,6 +5,9 @@ use std::mem::size_of;
 #[path = "discrete/temporal.rs"]
 mod temporal;
 pub use temporal::{
+    HistoryBand, HistoryTransform, LiveAcceptance, LiveAssertion, LiveHistoryOwner, LiveOccurrence,
+    LivePastMemory, LivePhase, LiveProofView, LiveSourceManifest, PreviousRegion, TemporalLiveness, TemporalLiveState,
+    TemporalLiveTransition,
     AtomAnswer, TemporalAcceptanceObligation, TemporalActivationMode, TemporalAtoms, TemporalBindingContext,
     TemporalBindingIdentity, TemporalCancellation, TemporalClosure, TemporalCompileError,
     TemporalError, TemporalFormulaKind, TemporalFormulaRow, TemporalLimits, TemporalLoopAdmission,

@@ -2,7 +2,7 @@
 
 use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicBool, Ordering};
-use tl_syntax::formula::discrete::{DiscreteExtent, DiscreteInterval, DiscreteNodeKind};
+use tl_syntax::formula::discrete::{DiscreteExtent, DiscreteInterval, DiscreteNode, DiscreteNodeKind};
 
 use super::{AtomCell, ExecutionStream, PreparedProperty};
 use crate::discrete::DistanceMode;
@@ -11,6 +11,13 @@ use crate::discrete::DistanceMode;
 mod atoms;
 pub use atoms::{AtomAnswer, TemporalAtoms, TemporalPullLoopAdmission, TemporalReadError};
 use atoms::{AtomColumn, NestedOutcome, ReadResult, VisitAtoms};
+
+mod live;
+pub use live::{
+    HistoryBand, HistoryTransform, LiveAcceptance, LiveAssertion, LiveHistoryOwner, LiveOccurrence,
+    LivePastMemory, LivePhase, LiveProofView, LiveSourceManifest, PreviousRegion, TemporalLiveness,
+    TemporalLiveState, TemporalLiveTransition,
+};
 
 fn dense_result<T>(result: ReadResult<T, std::convert::Infallible>) -> Result<T, TemporalError> {
     match result {
@@ -115,6 +122,9 @@ pub struct TemporalProgram {
     positive_root: u64,
     negative_root: u64,
     rows: Vec<TemporalFormulaRow>,
+    source_roots: Vec<[u64; 2]>,
+    source_root: u64,
+    source_nodes: Vec<DiscreteNode>,
     acceptance: Vec<TemporalAcceptanceObligation>,
     past_plans: Vec<TemporalPastPlan>,
 }
@@ -739,6 +749,9 @@ impl TemporalProgram {
             .try_reserve_exact(source_len)
             .map_err(|_| TemporalCompileError::Allocation)?;
         let slots = graph.atom_slots();
+        let mut source_nodes = Vec::new();
+        source_nodes.try_reserve_exact(source_len).map_err(|_| TemporalCompileError::Allocation)?;
+        source_nodes.extend_from_slice(source);
         let mut atom_columns = Vec::new();
         atom_columns
             .try_reserve_exact(slots.len())
@@ -1089,7 +1102,7 @@ impl TemporalProgram {
 
         let root_index = usize::try_from(property.root())
             .map_err(|_| TemporalCompileError::InvalidPreparedGraph)?;
-        let root = roots
+        let root = *roots
             .get(root_index)
             .ok_or(TemporalCompileError::InvalidPreparedGraph)?;
         let prepared_rows = prepared_rows(&rows, &atom_columns)?;
@@ -1116,6 +1129,9 @@ impl TemporalProgram {
             positive_root: root[0],
             negative_root: root[1],
             rows,
+            source_roots: roots,
+            source_root: property.root(),
+            source_nodes,
             acceptance,
             past_plans: combined_past_plans,
         })
