@@ -3290,6 +3290,12 @@ fn constrain_memory_residual(
     Ok(constrained)
 }
 
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+struct TemporalPastMemory {
+    row: u64,
+    samples: Vec<TemporalPastSample>,
+}
+
 fn settle_deferred_past<E>(
     branches: Vec<ExpansionBranch>,
     past_plans: &[TemporalPastPlan],
