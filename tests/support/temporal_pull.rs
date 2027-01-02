@@ -507,6 +507,133 @@ fn temporal_live_mixed_cycles_match_the_infinite_suffix_oracle() {
     }
 }
 
+#[doc = "Trace: FR-114-AC-11, FR-114-AC-12"]
+#[test]
+fn temporal_live_keeps_only_owner_declared_recurring_cell_choices() {
+    use DiscreteNodeKind::{And, Atom, Future, Not};
+    let extent = DiscreteExtent::Open { origin: 0 };
+    let program = property_with_profile(
+        "mltl.infinite-trace/v1",
+        &[
+            Atom { slot: 0 },
+            Not { operand: 0 },
+            Future {
+                interval: DiscreteInterval {
+                    start: 1,
+                    end: Some(1),
+                },
+                operand: 1,
+            },
+            And { left: 0, right: 2 },
+        ],
+        &[77],
+        extent,
+    );
+    let identity = AtomCellIdentity::new(30);
+    let plan = || {
+        program
+            .prepare_liveness(true, BINDING, context(extent, DistanceMode::Position))
+            .unwrap()
+    };
+    let recurring = plan().with_recurring_cells(&[identity]).unwrap();
+    let local = plan();
+    let answers = [(77, Ok(AtomAnswer::Cell(AtomCell::Missing(identity))))];
+    let cancel = AtomicBool::new(false);
+    let start = |plan| {
+        program
+            .initial_live(
+                plan,
+                origin(TemporalClosure::Open),
+                &mut Reads::new(&answers),
+                BOUNDS,
+                &cancel,
+            )
+            .unwrap()
+    };
+    let stable = start(&recurring);
+    let fresh = start(&local);
+    assert!(stable[0].state.proof_view().correlations[0].value);
+    assert!(fresh[0].state.proof_view().correlations.is_empty());
+    let successor = TemporalVisit {
+        position: 1,
+        active: false,
+        counted_edge: true,
+        ..origin(TemporalClosure::Open)
+    };
+    let advance = |plan, previous| {
+        program.advance_live(
+            plan,
+            previous,
+            successor,
+            &mut Reads::new(&answers),
+            BOUNDS,
+            &cancel,
+        )
+    };
+    assert!(advance(&recurring, &stable[0].state).unwrap().is_empty());
+    let transient = advance(&local, &fresh[0].state).unwrap();
+    assert!(matches!(
+        transient[0].marks.as_slice(),
+        [tl_mltl::discrete::TemporalMark::CellResolution { value: false, .. }]
+    ));
+    assert_eq!(
+        advance(&local, &stable[0].state),
+        Err(TemporalReadError::Temporal(TemporalError::BindingMismatch))
+    );
+}
+
+#[doc = "Trace: FR-114-AC-12"]
+#[test]
+fn temporal_live_proof_manifest_recovers_shared_source_paths() {
+    use DiscreteNodeKind::{And, Atom, Future};
+    let nodes: Vec<_> = [
+        Atom { slot: 0 },
+        Future {
+            interval: DiscreteInterval {
+                start: 0,
+                end: None,
+            },
+            operand: 0,
+        },
+        And { left: 1, right: 1 },
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(index, kind)| DiscreteNode {
+        occurrence_index: index as u64,
+        subformula: PreparedSubformulaIdentity::new(index as u64),
+        kind,
+    })
+    .collect();
+    let slots = [DiscreteAtomSlot::new(AtomSlotIdentity::new(78))];
+    let extent = DiscreteExtent::Open { origin: 0 };
+    let graph = atom_graph("mltl.infinite-trace/v1", extent, &nodes, &slots);
+    let (plan, _) = prepare_plan(graph, ExecutionRegistryIdentity::new(78), limits());
+    let program = TemporalProgram::compile(plan.property()).unwrap();
+    let manifest = program.liveness_source_manifest(plan.property()).unwrap();
+    let And { left, right } = manifest.occurrences[manifest.root as usize].kind else {
+        panic!("the original conjunction is preserved");
+    };
+    assert_eq!((left, right), (1, 1));
+    let plan = program
+        .prepare_liveness(true, BINDING, context(extent, DistanceMode::Position))
+        .unwrap();
+    let branches = program
+        .initial_live(
+            &plan,
+            origin(TemporalClosure::Open),
+            &mut Reads::new(&[(78, Ok(AtomAnswer::Cell(AtomCell::Known(false))))]),
+            BOUNDS,
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+    let [assertion] = branches[0].state.proof_view().assertions else {
+        panic!("identical reached facts are idempotent");
+    };
+    assert_eq!(assertion.occurrence.source, left);
+    assert!(assertion.occurrence.positive);
+}
+
 fn context(extent: DiscreteExtent, distance: DistanceMode) -> TemporalBindingContext {
     TemporalBindingContext {
         stream: ExecutionStream {
