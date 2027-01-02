@@ -3,7 +3,7 @@
 use super::*;
 use crate::discrete::temporal::{record_resolution_slot, TemporalFormulaKind as Formula};
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Eq, PartialEq)]
 struct Work {
     task: TemporalTask,
     history: Option<LiveHistoryOwner>,
@@ -16,6 +16,7 @@ struct Branch {
     discharged: Vec<(LiveOccurrence, Option<LiveHistoryOwner>)>,
     history: Vec<(LiveOccurrence, LivePastMemory)>,
     truth: Vec<Option<bool>>,
+    unavailable_history: Vec<LiveOccurrence>,
     guesses: Vec<(u64, bool)>,
     resolutions: Vec<TemporalCellResolution>,
     correlations: Vec<LiveCellChoice>,
@@ -30,6 +31,7 @@ impl Branch {
             discharged: Vec::new(),
             history: Vec::new(),
             truth: Vec::new(),
+            unavailable_history: Vec::new(),
             guesses: Vec::new(),
             resolutions: Vec::new(),
             correlations: Vec::new(),
@@ -44,6 +46,7 @@ impl Branch {
             discharged: try_clone_vec(&self.discharged)?,
             history: clone_history(&self.history)?,
             truth: try_clone_vec(&self.truth)?,
+            unavailable_history: try_clone_vec(&self.unavailable_history)?,
             guesses: try_clone_vec(&self.guesses)?,
             resolutions: try_clone_vec(&self.resolutions)?,
             correlations: try_clone_vec(&self.correlations)?,
@@ -227,6 +230,7 @@ impl<'p, 'v, 'a, E> LiveProgress<'p, 'v, 'a, E> {
                         };
                         for (mut branch, right) in right_branches {
                             let value = match (left, right) {
+                                _ if branch.unavailable_history.contains(&occurrence) => None,
                                 (Some(left), Some(right)) => {
                                     let used = branch
                                         .history
@@ -246,7 +250,9 @@ impl<'p, 'v, 'a, E> LiveProgress<'p, 'v, 'a, E> {
                                             .advance(plan, counted, positional, left, right, max)?,
                                     )
                                 }
-                                _ => None,
+                                _ => branch.history[index]
+                                    .1
+                                    .partial_value(plan, counted, positional, left, right)?,
                             };
                             append(&mut branch.truth, value)?;
                             self.push_branch(&mut updated, branch)?;
@@ -267,9 +273,12 @@ impl<'p, 'v, 'a, E> LiveProgress<'p, 'v, 'a, E> {
     ) -> ReadResult<Vec<Branch>, E> {
         let mut branch = branch;
         let positional = self.plan.scope.context.distance == DistanceMode::Position;
-        let virtual_truths = plan
-            .false_left
-            .zip(plan.right.map_or(plan.false_left, |_| plan.false_right));
+        let left = self.virtual_constant(plan.left, plan.false_left)?;
+        let right = match plan.right {
+            Some(row) => self.virtual_constant(row, plan.false_right)?,
+            None => left,
+        };
+        let virtual_truths = left.zip(right);
         if let Some((left, right)) = virtual_truths.or_else(|| {
             (plan.interval.end.is_none() || plan.interval.end == Some(0)).then_some((false, false))
         }) {
@@ -277,12 +286,12 @@ impl<'p, 'v, 'a, E> LiveProgress<'p, 'v, 'a, E> {
                 &mut branch.history,
                 (
                     occurrence,
-                    LivePastMemory::initial(plan, left, right, positional),
+                    LivePastMemory::initial(plan, left, right, positional)?,
                 ),
             )?;
             return super::super::singleton(branch).map_err(Into::into);
         }
-        let mut memory = LivePastMemory::initial(plan, false, false, positional);
+        let mut memory = LivePastMemory::initial(plan, false, false, positional)?;
         memory.clear_virtual();
         let index = branch.history.len();
         append(&mut branch.history, (occurrence, memory))?;
@@ -294,13 +303,32 @@ impl<'p, 'v, 'a, E> LiveProgress<'p, 'v, 'a, E> {
             self.tick()?;
             let mut updated = Vec::new();
             for branch in branches {
-                for (mut branch, left, right) in
-                    self.virtual_operands(branch, plan, occurrence, u128::from(age), 0)?
-                {
-                    branch.history[index]
-                        .1
-                        .seed_virtual(plan, age, through, left, right, positional)?;
-                    self.check_history_limit(&branch.history)?;
+                if branch.unavailable_history.contains(&occurrence) {
+                    self.push_branch(&mut updated, branch)?;
+                    continue;
+                }
+                let prior = branch.work.len();
+                let blocked = self.atoms.blocked_reads();
+                for (mut entered, left, right) in self.virtual_operands(
+                    branch.try_clone()?,
+                    plan,
+                    occurrence,
+                    u128::from(age),
+                    0,
+                )? {
+                    let other_work = try_clone_vec(&entered.work[..prior])?;
+                    entered.work.drain(..prior);
+                    for mut settled in self.settle_sample(entered, &other_work, 0)? {
+                        settled.history[index]
+                            .1
+                            .seed_virtual(plan, age, through, left, right, positional)?;
+                        self.check_history_limit(&settled.history)?;
+                        self.push_branch(&mut updated, settled)?;
+                    }
+                }
+                if self.atoms.blocked_reads() != blocked {
+                    let mut branch = branch;
+                    append(&mut branch.unavailable_history, occurrence)?;
                     self.push_branch(&mut updated, branch)?;
                 }
             }
@@ -313,7 +341,7 @@ impl<'p, 'v, 'a, E> LiveProgress<'p, 'v, 'a, E> {
 
     fn sample_operand(
         &mut self,
-        mut branch: Branch,
+        branch: Branch,
         row: u64,
         owner: LiveHistoryOwner,
         virtual_age: Option<u128>,
@@ -322,6 +350,11 @@ impl<'p, 'v, 'a, E> LiveProgress<'p, 'v, 'a, E> {
         self.tick()?;
         if depth > crate::MAX_RECURSION_DEPTH {
             return Err(TemporalError::WorkLimit.into());
+        }
+        if virtual_age.is_some() {
+            if let Some(value) = self.virtual_constant(row, None)? {
+                return super::super::singleton((branch, Some(value))).map_err(Into::into);
+            }
         }
         match self.program.live_formula(row)?.kind {
             Formula::True => super::super::singleton((branch, Some(true))).map_err(Into::into),
@@ -363,21 +396,34 @@ impl<'p, 'v, 'a, E> LiveProgress<'p, 'v, 'a, E> {
                 if let Some(age) = virtual_age {
                     return self.virtual_future(branch, row, owner, age, depth + 1);
                 }
-                if let Some(&(_, positive)) = branch
+                let known = branch
                     .guesses
                     .iter()
                     .find(|(source, _)| *source == occurrence.source)
-                {
-                    let positive = positive == occurrence.positive;
-                    self.require(&mut branch, row, positive, Some(owner))?;
-                    return super::super::singleton((branch, Some(positive))).map_err(Into::into);
-                }
-                let mut chosen = branch.try_clone()?;
-                self.assert_history(&mut chosen, row, owner, false)?;
-                self.assert_history(&mut branch, row, owner, true)?;
+                    .map(|(_, positive)| *positive == occurrence.positive);
+                let blocked = self.atoms.blocked_reads();
                 let mut output = Vec::new();
-                self.push_branch(&mut output, (chosen, Some(false)))?;
-                self.push_branch(&mut output, (branch, Some(true)))?;
+                for value in [false, true]
+                    .into_iter()
+                    .filter(|&value| known.is_none_or(|known| known == value))
+                {
+                    let mut entered = branch.try_clone()?;
+                    let occurrence = self.program.live_occurrence(row, value)?;
+                    if known.is_none() {
+                        append(
+                            &mut entered.guesses,
+                            (occurrence.source, occurrence.positive),
+                        )?;
+                    }
+                    let other_work = std::mem::take(&mut entered.work);
+                    self.require(&mut entered, row, value, Some(owner))?;
+                    for settled in self.settle_sample(entered, &other_work, depth + 1)? {
+                        self.push_branch(&mut output, (settled, Some(value)))?;
+                    }
+                }
+                if self.atoms.blocked_reads() != blocked {
+                    self.push_branch(&mut output, (branch, None))?;
+                }
                 Ok(output)
             }
             _ => {
@@ -390,19 +436,24 @@ impl<'p, 'v, 'a, E> LiveProgress<'p, 'v, 'a, E> {
         }
     }
 
-    fn assert_history(
-        &self,
-        branch: &mut Branch,
-        row: u64,
-        owner: LiveHistoryOwner,
-        positive: bool,
-    ) -> Result<(), TemporalError> {
-        let occurrence = self.program.live_occurrence(row, positive)?;
-        append(
-            &mut branch.guesses,
-            (occurrence.source, occurrence.positive),
-        )?;
-        self.require(branch, row, positive, Some(owner))
+    fn settle_sample(
+        &mut self,
+        entered: Branch,
+        other_work: &[Work],
+        depth: u32,
+    ) -> ReadResult<Vec<Branch>, E> {
+        let mut stack = super::super::singleton(entered)?;
+        let mut results = Vec::new();
+        while let Some(mut branch) = stack.pop() {
+            self.tick()?;
+            if let Some(task) = branch.work.pop() {
+                self.expand(task, branch, &mut stack, None, depth + 1)?;
+            } else {
+                branch.work = try_clone_vec(other_work)?;
+                self.push_branch(&mut results, branch)?;
+            }
+        }
+        Ok(results)
     }
 
     fn threshold(&self, plan: TemporalPastPlan) -> Result<u128, TemporalError> {
@@ -418,6 +469,20 @@ impl<'p, 'v, 'a, E> LiveProgress<'p, 'v, 'a, E> {
             Some(row) => left.max(get(row)?),
             None => left,
         })
+    }
+
+    fn virtual_constant(
+        &self,
+        row: u64,
+        before_origin: Option<bool>,
+    ) -> Result<Option<bool>, TemporalError> {
+        Ok(self
+            .plan
+            .constants
+            .get(row as usize)
+            .copied()
+            .ok_or(TemporalError::InvalidProgramRow)?
+            .or(before_origin))
     }
 
     fn check_history_limit(
@@ -452,7 +517,12 @@ impl<'p, 'v, 'a, E> LiveProgress<'p, 'v, 'a, E> {
             operand: 1,
         };
         let mut output = Vec::new();
-        match (plan.false_left, plan.right, plan.false_right) {
+        let left_static = self.virtual_constant(plan.left, plan.false_left)?;
+        let right_static = match plan.right {
+            Some(row) => self.virtual_constant(row, plan.false_right)?,
+            None => left_static,
+        };
+        match (left_static, plan.right, right_static) {
             (Some(left), _, Some(right)) => {
                 return super::super::singleton((branch, left, right)).map_err(Into::into);
             }
@@ -461,13 +531,13 @@ impl<'p, 'v, 'a, E> LiveProgress<'p, 'v, 'a, E> {
             }
             _ => {}
         }
-        let left_values = match plan.false_left {
+        let left_values = match left_static {
             Some(value) => super::super::singleton((branch, Some(value)))?,
             None => self.sample_operand(branch, plan.left, left_owner, Some(age), depth + 1)?,
         };
         for (branch, left) in left_values {
             let left = left.ok_or(TemporalError::InvalidProgramRow)?;
-            let rights = match (plan.right, plan.false_right) {
+            let rights = match (plan.right, right_static) {
                 (_, Some(right)) => super::super::singleton((branch, Some(right)))?,
                 (Some(right), None) if right != plan.left => {
                     self.sample_operand(branch, right, right_owner, Some(age), depth + 1)?
@@ -497,15 +567,16 @@ impl<'p, 'v, 'a, E> LiveProgress<'p, 'v, 'a, E> {
         {
             return super::super::singleton((branch, Some(value))).map_err(Into::into);
         }
+        let requested = self.program.live_occurrence(row, true)?;
         let (occurrence, plan) = self
             .plan
             .past
             .iter()
-            .find(|(_, past)| past.row == row)
+            .find(|(known, _)| known.source == requested.source)
             .copied()
             .ok_or(TemporalError::InvalidProgramRow)?;
         if matches!(plan.kind, StrongPrevious | WeakPrevious) {
-            return self.sample_operand(
+            let mut readings = self.sample_operand(
                 branch,
                 plan.left,
                 LiveHistoryOwner {
@@ -514,7 +585,11 @@ impl<'p, 'v, 'a, E> LiveProgress<'p, 'v, 'a, E> {
                 },
                 Some(age.checked_add(1).ok_or(TemporalError::CountOverflow)?),
                 depth + 1,
-            );
+            )?;
+            for (_, reading) in &mut readings {
+                *reading = reading.map(|value| value ^ (requested.positive != occurrence.positive));
+            }
+            return Ok(readings);
         }
         let youngest = u128::from(plan.interval.start);
         let stationary = self.threshold(plan)?.saturating_sub(age).max(youngest);
@@ -549,7 +624,13 @@ impl<'p, 'v, 'a, E> LiveProgress<'p, 'v, 'a, E> {
         for (branch, value) in branches {
             self.push_branch(
                 &mut results,
-                (branch, Some(past::dual_result(plan.kind, value))),
+                (
+                    branch,
+                    Some(
+                        past::dual_result(plan.kind, value)
+                            ^ (requested.positive != occurrence.positive),
+                    ),
+                ),
             )?;
         }
         Ok(results)
@@ -597,7 +678,9 @@ impl<'p, 'v, 'a, E> LiveProgress<'p, 'v, 'a, E> {
                     }
                     part.next.clear();
                     part.discharged.clear();
-                    self.push_branch(&mut next, part)?;
+                    if !next.iter().any(|known: &Branch| known.work == part.work) {
+                        self.push_branch(&mut next, part)?;
+                    }
                 }
                 next.reverse();
                 wave = next;
@@ -621,13 +704,15 @@ impl<'p, 'v, 'a, E> LiveProgress<'p, 'v, 'a, E> {
         let index = self
             .plan
             .past
-            .binary_search_by_key(&occurrence, |(occurrence, _)| *occurrence)
+            .binary_search_by_key(&occurrence.source, |(occurrence, _)| occurrence.source)
             .map_err(|_| TemporalError::InvalidProgramRow)?;
-        branch
+        let truth = branch
             .truth
             .get(index)
             .copied()
-            .ok_or(TemporalError::InvalidProgramRow)
+            .ok_or(TemporalError::InvalidProgramRow)?;
+        let stored = self.plan.past[index].0;
+        Ok(truth.map(|value| value ^ (occurrence.positive != stored.positive)))
     }
 
     fn literal_choices(
@@ -794,8 +879,12 @@ impl<'p, 'v, 'a, E> LiveProgress<'p, 'v, 'a, E> {
                             self.push_branch(stack, branch)?;
                         }
                     }
-                } else if self.past_value(&branch, task.row)? == Some(task.positive) {
-                    self.push_branch(stack, branch)?;
+                } else {
+                    match self.past_value(&branch, task.row)? {
+                        Some(value) if value == task.positive => self.push_branch(stack, branch)?,
+                        None => self.atoms.use_blocked_sample()?,
+                        _ => {}
+                    }
                 }
             }
         }

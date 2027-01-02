@@ -174,6 +174,7 @@ pub struct TemporalLiveness {
     virtual_thresholds: Vec<u128>,
     recurring: Vec<AtomCellIdentity>,
     endpoint_subsumption: Vec<Option<bool>>,
+    constants: Vec<Option<bool>>,
 }
 
 impl TemporalLiveness {
@@ -254,6 +255,7 @@ impl TemporalProgram {
         // The source graph is topological. This is both dependency order and
         // stable occurrence order for proof facts.
         history.sort_unstable_by_key(|(occurrence, _)| *occurrence);
+        history.dedup_by_key(|(occurrence, _)| occurrence.source);
         let acceptance = self.live_acceptance(root, &history, context)?;
         Ok(TemporalLiveness {
             scope,
@@ -263,6 +265,7 @@ impl TemporalProgram {
             virtual_thresholds: self.live_virtual_thresholds()?,
             recurring: Vec::new(),
             endpoint_subsumption: self.live_endpoint_subsumptions()?,
+            constants: self.live_constant_truths(context.distance)?,
         })
     }
 
@@ -479,6 +482,60 @@ impl TemporalProgram {
             subsumptions.push(subsumption);
         }
         Ok(subsumptions)
+    }
+
+    fn live_constant_truths(
+        &self,
+        distance: DistanceMode,
+    ) -> Result<Vec<Option<bool>>, TemporalError> {
+        let mut values = Vec::<Option<bool>>::new();
+        values
+            .try_reserve_exact(self.rows.len())
+            .map_err(|_| TemporalError::Allocation)?;
+        for formula in &self.rows {
+            use TemporalFormulaKind::*;
+            let child = |row: u64| {
+                values
+                    .get(row as usize)
+                    .copied()
+                    .ok_or(TemporalError::InvalidProgramRow)
+            };
+            let value = match formula.kind {
+                False => Some(false),
+                True => Some(true),
+                And { left, right } => child(left)?
+                    .zip(child(right)?)
+                    .map(|(left, right)| left && right),
+                Or { left, right } => child(left)?
+                    .zip(child(right)?)
+                    .map(|(left, right)| left || right),
+                Future { interval, operand } => child(operand)?.filter(|&value| {
+                    !value || interval.start == 0 || distance == DistanceMode::Position
+                }),
+                Globally { interval, operand } => child(operand)?.filter(|&value| {
+                    value || interval.start == 0 || distance == DistanceMode::Position
+                }),
+                Until {
+                    interval,
+                    left,
+                    right,
+                } => child(left)?
+                    .zip(child(right)?)
+                    .map(|(_, right)| right)
+                    .filter(|&value| !value || interval.start == 0),
+                Release {
+                    interval,
+                    left,
+                    right,
+                } => child(left)?
+                    .zip(child(right)?)
+                    .map(|(_, right)| right)
+                    .filter(|&value| value || interval.start == 0),
+                _ => None,
+            };
+            values.push(value);
+        }
+        Ok(values)
     }
 
     fn live_acceptance(

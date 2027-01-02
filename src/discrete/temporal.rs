@@ -15,9 +15,9 @@ use atoms::{AtomColumn, NestedOutcome, ReadResult, VisitAtoms};
 #[path = "temporal/live.rs"]
 mod live;
 pub use live::{
-    HistoryBand, HistoryTransform, LiveAcceptance, LiveAssertion, LiveCellChoice, LiveHistoryOwner, LiveOccurrence,
-    LivePastMemory, LivePhase, LiveProofView, LiveSourceManifest, PreviousRegion, TemporalLiveness,
-    TemporalLiveState, TemporalLiveTransition,
+    HistoryBand, HistoryTransform, LiveAcceptance, LiveAssertion, LiveCellChoice, LiveHistoryOwner,
+    LiveOccurrence, LivePastMemory, LivePhase, LiveProofView, LiveSourceManifest, PreviousRegion,
+    TemporalLiveState, TemporalLiveTransition, TemporalLiveness,
 };
 
 fn dense_result<T>(result: ReadResult<T, std::convert::Infallible>) -> Result<T, TemporalError> {

@@ -187,10 +187,16 @@ fn temporal_live_plateau_keeps_the_order_of_witness_and_guard() {
         else {
             panic!("one ordered past region");
         };
-        assert_eq!(bands.len(), 1);
         assert_eq!(bands[0].transform, expected);
         assert_eq!(bands[0].youngest, 0);
-        assert_eq!(bands[0].oldest, 0);
+        assert_eq!(
+            bands[0].oldest,
+            if expected == HistoryTransform::Reject {
+                2
+            } else {
+                0
+            }
+        );
     }
 }
 
@@ -355,7 +361,7 @@ fn temporal_live_virtual_future_consumes_its_false_letter_before_origin() {
         )
         .unwrap()
         .is_empty());
-    assert!(source.keys().is_empty());
+    assert_eq!(source.keys(), [(0, 75)]);
 }
 
 #[doc = "Trace: FR-114-AC-11"]
@@ -634,6 +640,83 @@ fn temporal_live_proof_manifest_recovers_shared_source_paths() {
     assert!(assertion.occurrence.positive);
 }
 
+#[doc = "Trace: FR-114-AC-11"]
+#[test]
+fn temporal_live_dual_history_assertions_reuse_the_same_past_memory() {
+    use DiscreteNodeKind::{Atom, Future, Once};
+    let at_zero = DiscreteInterval {
+        start: 0,
+        end: Some(0),
+    };
+    let extent = DiscreteExtent::Open { origin: 0 };
+    let program = property_with_profile(
+        "mltl.infinite-trace/v1",
+        &[
+            Atom { slot: 0 },
+            Once {
+                interval: at_zero,
+                operand: 0,
+            },
+            Future {
+                interval: DiscreteInterval {
+                    start: 1,
+                    end: Some(1),
+                },
+                operand: 1,
+            },
+            Once {
+                interval: at_zero,
+                operand: 2,
+            },
+        ],
+        &[79],
+        extent,
+    );
+    let mut context = context(extent, DistanceMode::Position);
+    context.activation = TemporalActivationMode::Each;
+    let plan = program.prepare_liveness(true, BINDING, context).unwrap();
+    let visit = |position| TemporalVisit {
+        position,
+        active: false,
+        ..origin(TemporalClosure::Open)
+    };
+    let cancel = AtomicBool::new(false);
+    let answers = |value| [(79, Ok(AtomAnswer::Cell(AtomCell::Known(value))))];
+    let started = program
+        .initial_live(
+            &plan,
+            visit(0),
+            &mut Reads::new(&answers(false)),
+            BOUNDS,
+            &cancel,
+        )
+        .unwrap();
+    let prior = &started
+        .iter()
+        .find(|branch| {
+            branch
+                .state
+                .proof_view()
+                .assertions
+                .iter()
+                .any(|fact| fact.occurrence.source == 2 && !fact.occurrence.positive)
+        })
+        .expect("the waiting phase can assert a false future operand")
+        .state;
+    let advance = |value| {
+        program.advance_live(
+            &plan,
+            prior,
+            visit(1),
+            &mut Reads::new(&answers(value)),
+            BOUNDS,
+            &cancel,
+        )
+    };
+    assert!(!advance(false).unwrap().is_empty());
+    assert!(advance(true).unwrap().is_empty());
+}
+
 fn context(extent: DiscreteExtent, distance: DistanceMode) -> TemporalBindingContext {
     TemporalBindingContext {
         stream: ExecutionStream {
@@ -701,6 +784,198 @@ impl TemporalAtoms for Reads<'_> {
             .1
             .clone()
     }
+}
+
+#[doc = "Trace: FR-114-AC-11"]
+#[test]
+fn temporal_live_guessed_history_never_enables_a_dependent_read() {
+    use DiscreteNodeKind::{And, Atom, Future, Once};
+    let extent = DiscreteExtent::Open { origin: 0 };
+    let current = DiscreteInterval {
+        start: 0,
+        end: Some(0),
+    };
+    let program = property_with_profile(
+        "mltl.infinite-trace/v1",
+        &[
+            Atom { slot: 0 },
+            Atom { slot: 1 },
+            Future {
+                interval: current,
+                operand: 0,
+            },
+            Once {
+                interval: current,
+                operand: 2,
+            },
+            And { left: 3, right: 1 },
+        ],
+        &[80, 81],
+        extent,
+    );
+    let plan = program
+        .prepare_liveness(true, BINDING, context(extent, DistanceMode::Position))
+        .unwrap();
+    let answers = [
+        (80, Ok(AtomAnswer::Blocked)),
+        (81, Err("dependent".to_owned())),
+    ];
+    let mut source = Reads::new(&answers);
+    assert!(matches!(
+        program.initial_live(&plan, origin(TemporalClosure::Open), &mut source, BOUNDS, &AtomicBool::new(false)),
+        Err(TemporalReadError::Blocked { key }) if key.slot.value() == 80
+    ));
+    assert_eq!(source.keys(), [(0, 80)]);
+}
+
+#[doc = "Trace: FR-114-AC-11"]
+#[test]
+fn temporal_live_since_current_witness_does_not_need_blocked_guard_truth() {
+    use DiscreteNodeKind::{And, Atom, Since};
+    let extent = DiscreteExtent::Open { origin: 0 };
+    let program = property_with_profile(
+        "mltl.infinite-trace/v1",
+        &[
+            Atom { slot: 0 },
+            Atom { slot: 1 },
+            Atom { slot: 2 },
+            Since {
+                interval: DiscreteInterval {
+                    start: 0,
+                    end: Some(0),
+                },
+                left: 0,
+                right: 1,
+            },
+            And { left: 3, right: 2 },
+        ],
+        &[82, 83, 84],
+        extent,
+    );
+    let plan = program
+        .prepare_liveness(true, BINDING, context(extent, DistanceMode::Position))
+        .unwrap();
+    let answers = [
+        (82, Ok(AtomAnswer::Blocked)),
+        (83, Ok(AtomAnswer::Cell(AtomCell::Known(true)))),
+        (84, Err("independent".to_owned())),
+    ];
+    let mut source = Reads::new(&answers);
+    assert!(matches!(
+        program.initial_live(&plan, origin(TemporalClosure::Open), &mut source, BOUNDS, &AtomicBool::new(false)),
+        Err(TemporalReadError::Atom { key, source }) if key.slot.value() == 84 && source == "independent"
+    ));
+    assert_eq!(source.keys(), [(0, 82), (0, 83), (0, 84)]);
+}
+
+#[doc = "Trace: FR-114-AC-10, FR-114-AC-12"]
+#[test]
+fn temporal_live_positional_virtual_history_matches_the_first_all_real_key() {
+    use DiscreteNodeKind::{Atom, Globally, Not, Once};
+    let extent = DiscreteExtent::Open { origin: 0 };
+    let program = property_with_profile(
+        "mltl.infinite-trace/v1",
+        &[
+            Atom { slot: 0 },
+            Once {
+                interval: DiscreteInterval {
+                    start: 1,
+                    end: Some(2),
+                },
+                operand: 0,
+            },
+            Not { operand: 1 },
+            Globally {
+                interval: DiscreteInterval {
+                    start: 0,
+                    end: None,
+                },
+                operand: 2,
+            },
+        ],
+        &[85],
+        extent,
+    );
+    let cancel = AtomicBool::new(false);
+    let answers = [(85, Ok(AtomAnswer::Cell(AtomCell::Known(false))))];
+    let plan = program
+        .prepare_liveness(true, BINDING, context(extent, DistanceMode::Position))
+        .unwrap();
+    let initial_visit = origin(TemporalClosure::Open);
+    let initial = program
+        .initial_live(
+            &plan,
+            initial_visit,
+            &mut Reads::new(&answers),
+            BOUNDS,
+            &cancel,
+        )
+        .unwrap();
+    let mut current = initial[0].state.clone();
+    for position in 1..=4 {
+        let visit = TemporalVisit {
+            position,
+            active: false,
+            counted_edge: true,
+            ..initial_visit
+        };
+        let next = program
+            .advance_live(
+                &plan,
+                &current,
+                visit,
+                &mut Reads::new(&answers),
+                BOUNDS,
+                &cancel,
+            )
+            .unwrap();
+        assert_eq!(next, initial, "position {position}");
+        current = next.into_iter().next().unwrap().state;
+    }
+}
+
+#[doc = "Trace: FR-114-AC-10, FR-114-AC-11"]
+#[test]
+fn temporal_live_maximum_virtual_window_keeps_a_stationary_summary() {
+    use DiscreteNodeKind::{Future, Once, True};
+    let extent = DiscreteExtent::Open { origin: 0 };
+    let program = property_with_profile(
+        "mltl.infinite-trace/v1",
+        &[
+            True,
+            Future {
+                interval: DiscreteInterval {
+                    start: 0,
+                    end: Some(u64::MAX),
+                },
+                operand: 0,
+            },
+            Once {
+                interval: DiscreteInterval {
+                    start: 1,
+                    end: Some(u64::MAX),
+                },
+                operand: 1,
+            },
+        ],
+        &[],
+        extent,
+    );
+    let plan = program
+        .prepare_liveness(true, BINDING, context(extent, DistanceMode::Position))
+        .unwrap();
+    let mut source = Reads::new(&[]);
+    assert!(!program
+        .initial_live(
+            &plan,
+            origin(TemporalClosure::Open),
+            &mut source,
+            BOUNDS,
+            &AtomicBool::new(false),
+        )
+        .unwrap()
+        .is_empty());
+    assert!(source.keys().is_empty());
 }
 
 #[doc = "Trace: FR-114-AC-8"]

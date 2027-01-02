@@ -93,16 +93,12 @@ pub enum LivePastMemory {
         /// A live witness distance, or an expired or absent witness.
         age: Option<u64>,
     },
-    /// Canonical counted regions, a possible unbounded tail and virtual history.
+    /// Canonical distance regions and a possible unbounded tail.
     Window {
         /// Occupied relative distances, youngest first.
         bands: Vec<HistoryBand>,
         /// The recurrence over the folded open tail, if the upper end is open.
         tail: Option<bool>,
-        /// The first virtual distance and its recurrence, for bounded windows.
-        virtual_history: Option<(u64, HistoryTransform)>,
-        /// Ordered virtual operand truths for a positional history.
-        virtual_operands: Option<[bool; 2]>,
     },
 }
 
@@ -112,47 +108,42 @@ impl LivePastMemory {
         virtual_left: bool,
         virtual_right: bool,
         positional: bool,
-    ) -> Self {
+    ) -> Result<Self, TemporalError> {
         use TemporalPastKind::{StrongPrevious, WeakPrevious};
         if matches!(plan.kind, StrongPrevious | WeakPrevious) {
-            return Self::Previous {
+            return Ok(Self::Previous {
                 current: PreviousRegion::EMPTY,
                 previous: PreviousRegion::EMPTY,
                 origin: Some(virtual_left),
-            };
+            });
         }
 
         let virtual_transform = transform(plan.kind, virtual_left, virtual_right);
         if let (0, Some(end)) = (plan.interval.start, plan.interval.end) {
-            return Self::Latest {
+            return Ok(Self::Latest {
                 age: (end >= 1 && virtual_transform.apply(false)).then_some(1),
-            };
+            });
         }
-        Self::Window {
-            bands: Vec::new(),
+        let bands = match plan.interval.end.filter(|&end| end >= 1) {
+            Some(end) => super::super::singleton(HistoryBand {
+                youngest: 1,
+                oldest: end,
+                transform: virtual_transform,
+                operands: positional.then_some([virtual_left, virtual_right]),
+            })?,
+            None => Vec::new(),
+        };
+        Ok(Self::Window {
+            bands,
             tail: plan.interval.end.is_none().then_some(false),
-            virtual_history: plan
-                .interval
-                .end
-                .filter(|&end| end >= 1)
-                .map(|_| (1, virtual_transform)),
-            virtual_operands: (positional && plan.interval.end.is_some_and(|end| end >= 1))
-                .then_some([virtual_left, virtual_right]),
-        }
+        })
     }
 
     pub(super) fn clear_virtual(&mut self) {
         match self {
             Self::Previous { origin, .. } => *origin = None,
             Self::Latest { age } => *age = None,
-            Self::Window {
-                virtual_history,
-                virtual_operands,
-                ..
-            } => {
-                *virtual_history = None;
-                *virtual_operands = None;
-            }
+            Self::Window { bands, .. } => bands.clear(),
         }
     }
 
@@ -202,16 +193,9 @@ impl LivePastMemory {
 
     pub(super) fn try_clone(&self) -> Result<Self, TemporalError> {
         match self {
-            Self::Window {
-                bands,
-                tail,
-                virtual_history,
-                virtual_operands,
-            } => Ok(Self::Window {
+            Self::Window { bands, tail } => Ok(Self::Window {
                 bands: super::super::try_clone_vec(bands)?,
                 tail: *tail,
-                virtual_history: *virtual_history,
-                virtual_operands: *virtual_operands,
             }),
             Self::Previous {
                 current,
@@ -238,13 +222,44 @@ impl LivePastMemory {
                     + usize::from(origin.is_some())
             }
             Self::Latest { age } => usize::from(age.is_some()),
-            Self::Window {
-                bands,
-                tail,
-                virtual_history,
-                ..
-            } => bands.len() + usize::from(tail.is_some()) + usize::from(virtual_history.is_some()),
+            Self::Window { bands, tail } => bands.len() + usize::from(tail.is_some()),
         }
+    }
+
+    /// Resolve facts independent of an unavailable current operand without
+    /// committing any provisional update.
+    pub(super) fn partial_value(
+        &self,
+        plan: TemporalPastPlan,
+        counted: bool,
+        positional: bool,
+        left: Option<bool>,
+        right: Option<bool>,
+    ) -> Result<Option<bool>, TemporalError> {
+        let mut result = None;
+        for left_value in [false, true]
+            .into_iter()
+            .filter(|value| left.is_none_or(|left| left == *value))
+        {
+            for right_value in [false, true].into_iter().filter(|value| {
+                right.is_none_or(|right| right == *value)
+                    && (plan.right.is_some_and(|row| row != plan.left) || left_value == *value)
+            }) {
+                let value = self.try_clone()?.advance(
+                    plan,
+                    counted,
+                    positional,
+                    left_value,
+                    right_value,
+                    usize::MAX,
+                )?;
+                if result.is_some_and(|result| result != value) {
+                    return Ok(None);
+                }
+                result = Some(value);
+            }
+        }
+        Ok(result)
     }
 
     pub(super) fn advance(
@@ -269,7 +284,7 @@ impl LivePastMemory {
                 }
                 current.append(left);
                 let weak = plan.kind == TemporalPastKind::WeakPrevious;
-                if previous.present {
+                let value = if previous.present {
                     if weak {
                         previous.all
                     } else {
@@ -277,7 +292,12 @@ impl LivePastMemory {
                     }
                 } else {
                     origin.unwrap_or(weak)
+                };
+                if positional {
+                    *previous = PreviousRegion::EMPTY;
+                    *origin = None;
                 }
+                value
             }
             Self::Latest { age } => {
                 let end = plan.interval.end.ok_or(TemporalError::InvalidProgramRow)?;
@@ -289,32 +309,23 @@ impl LivePastMemory {
                         .filter(|&age| age <= end),
                     HistoryTransform::Carry => *age,
                 };
-                dual_result(plan.kind, age.is_some())
+                let value = dual_result(plan.kind, age.is_some());
+                if positional && *age == Some(end) {
+                    *age = None;
+                }
+                value
             }
-            Self::Window {
-                bands,
-                tail,
-                virtual_history,
-                virtual_operands,
-            } => {
+            Self::Window { bands, tail } => {
                 let lower = plan.interval.start;
                 if counted {
                     if let Some(end) = plan.interval.end {
                         shift(bands, end);
-                        *virtual_history = virtual_history.and_then(|(age, value)| {
-                            age.checked_add(1)
-                                .filter(|&age| age <= end)
-                                .map(|age| (age, value))
-                        });
-                        if virtual_history.is_none() {
-                            *virtual_operands = None;
-                        }
-                    } else if lower != 0 {
+                    } else if let Some(last) = lower.checked_sub(u64::from(positional)) {
                         let have_tail = tail.as_mut().ok_or(TemporalError::InvalidProgramRow)?;
-                        if let Some(band) = bands.last().filter(|band| band.oldest == lower - 1) {
+                        if let Some(band) = bands.last().filter(|band| band.oldest == last) {
                             *have_tail = band.transform.apply(*have_tail);
                         }
-                        shift(bands, lower - 1);
+                        shift(bands, last);
                     }
                 }
                 if lower == 0 && plan.interval.end.is_none() {
@@ -323,12 +334,19 @@ impl LivePastMemory {
                 } else {
                     append(bands, sample, positional.then_some([left, right]))?;
                 }
-                let mut value = tail.unwrap_or_else(|| {
-                    virtual_history.is_some_and(|(_, transform)| transform.apply(false))
-                });
-                if plan.interval.end.is_some() {
-                    for band in bands.iter().rev().take_while(|band| band.oldest >= lower) {
-                        value = band.transform.apply(value);
+                let mut value = tail.unwrap_or(false);
+                for band in bands.iter().rev().take_while(|band| band.oldest >= lower) {
+                    value = band.transform.apply(value);
+                }
+                if positional {
+                    if let Some(end) = plan.interval.end {
+                        bands.retain_mut(|band| {
+                            if band.youngest >= end {
+                                return false;
+                            }
+                            band.oldest = band.oldest.min(end - 1);
+                            true
+                        });
                     }
                 }
                 dual_result(plan.kind, value)
