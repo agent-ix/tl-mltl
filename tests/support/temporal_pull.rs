@@ -344,37 +344,103 @@ fn temporal_pull_preserves_the_completion_choice_of_a_blocked_residual() {
             Atom { slot: 0 },
             Atom { slot: 1 },
             Atom { slot: 2 },
+            Atom { slot: 3 },
             Not { operand: 0 },
-            And { left: 3, right: 1 },
-            Or { left: 4, right: 0 },
+            And { left: 4, right: 1 },
+            Or { left: 5, right: 0 },
             Future {
-                interval: now,
-                operand: 5,
-            },
-            Once {
                 interval: now,
                 operand: 6,
             },
-            And { left: 3, right: 2 },
             Once {
                 interval: now,
-                operand: 8,
+                operand: 7,
             },
-            Or { left: 7, right: 9 },
+            And { left: 4, right: 2 },
+            And { left: 0, right: 3 },
+            Or { left: 9, right: 10 },
+            Once {
+                interval: now,
+                operand: 11,
+            },
+            Or { left: 8, right: 12 },
         ],
-        &[83, 71, 29],
+        &[83, 71, 29, 31],
         extent,
     );
-    let answers = [
-        (
-            83,
-            Ok(AtomAnswer::Cell(AtomCell::Missing(AtomCellIdentity::new(
-                27,
-            )))),
-        ),
-        (71, Ok(AtomAnswer::Blocked)),
-        (29, Ok(AtomAnswer::Cell(AtomCell::Known(true)))),
-    ];
+    let run = |d, e| {
+        let answers = [
+            (
+                83,
+                Ok(AtomAnswer::Cell(AtomCell::Missing(AtomCellIdentity::new(
+                    27,
+                )))),
+            ),
+            (71, Ok(AtomAnswer::Blocked)),
+            (29, d),
+            (31, e),
+        ];
+        let mut source = Reads::new(&answers);
+        let result = program.initial_pull_for_binding_cancellable(
+            program.positive_root(),
+            BINDING,
+            context(extent, DistanceMode::Position),
+            origin(TemporalClosure::Open),
+            &mut source,
+            BOUNDS,
+            &AtomicBool::new(false),
+        );
+        (result, source.keys())
+    };
+    let known = Ok(AtomAnswer::Cell(AtomCell::Known(true)));
+    let (blocked, keys) = run(known.clone(), known);
+    assert_eq!(
+        blocked,
+        Err(TemporalReadError::Blocked {
+            key: AtomCellKey {
+                position: 0,
+                slot: AtomSlotIdentity::new(71),
+            }
+        }),
+    );
+    assert_eq!(keys, [(0, 83), (0, 71), (0, 29), (0, 31)]);
+
+    let (aborted, keys) = run(
+        Err("earlier abort".to_owned()),
+        Err("later abort".to_owned()),
+    );
+    assert_eq!(
+        aborted,
+        Err(TemporalReadError::Atom {
+            key: AtomCellKey {
+                position: 0,
+                slot: AtomSlotIdentity::new(29)
+            },
+            source: "earlier abort".to_owned(),
+        }),
+    );
+    assert_eq!(keys, [(0, 83), (0, 71), (0, 29)]);
+}
+
+#[doc = "Trace: FR-114-AC-8"]
+#[test]
+fn temporal_pull_does_not_retain_top_level_blocked_completion_history() {
+    use DiscreteNodeKind::{Atom, Or};
+    let extent = DiscreteExtent::Open { origin: 0 };
+    let program = property(
+        &[
+            Atom { slot: 0 },
+            Atom { slot: 1 },
+            Atom { slot: 2 },
+            Atom { slot: 3 },
+            Or { left: 2, right: 3 },
+            Or { left: 1, right: 4 },
+            Or { left: 0, right: 5 },
+        ],
+        &[11, 19, 29, 41],
+        extent,
+    );
+    let answers = [11, 19, 29, 41].map(|id| (id, Ok(AtomAnswer::Blocked)));
     let mut source = Reads::new(&answers);
     assert_eq!(
         program.initial_pull_for_binding_cancellable(
@@ -383,17 +449,20 @@ fn temporal_pull_preserves_the_completion_choice_of_a_blocked_residual() {
             context(extent, DistanceMode::Position),
             origin(TemporalClosure::Open),
             &mut source,
-            BOUNDS,
+            TemporalLimits {
+                max_states: 2,
+                ..BOUNDS
+            },
             &AtomicBool::new(false),
         ),
         Err(TemporalReadError::Blocked {
             key: AtomCellKey {
                 position: 0,
-                slot: AtomSlotIdentity::new(71),
+                slot: AtomSlotIdentity::new(11),
             }
         }),
     );
-    assert_eq!(source.keys(), [(0, 83), (0, 71), (0, 29)]);
+    assert_eq!(source.keys(), [(0, 11), (0, 19), (0, 29), (0, 41)]);
 }
 
 #[doc = "Trace: FR-114-AC-8"]

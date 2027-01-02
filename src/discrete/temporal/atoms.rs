@@ -85,7 +85,12 @@ pub(super) struct VisitAtoms<'a, E> {
     source: Source<'a, E>,
     first_blocked: Option<AtomCellKey>,
     blocked_reads: u64,
-    blocked_completions: Vec<Vec<TemporalCellResolution>>,
+    nested: Option<Vec<NestedOutcome>>,
+}
+
+pub(super) enum NestedOutcome {
+    Completed,
+    Blocked(Vec<TemporalCellResolution>),
 }
 
 impl<'a, E> VisitAtoms<'a, E> {
@@ -119,7 +124,7 @@ impl<'a, E> VisitAtoms<'a, E> {
             source,
             first_blocked: None,
             blocked_reads: 0,
-            blocked_completions: Vec::new(),
+            nested: None,
         }
     }
 
@@ -226,42 +231,33 @@ impl<'a, E> VisitAtoms<'a, E> {
         Ok(())
     }
 
-    pub(super) fn blocked_checkpoint(&self) -> usize {
-        self.blocked_completions.len()
-    }
-
-    pub(super) fn record_blocked_completion(
-        &mut self,
-        resolutions: Vec<TemporalCellResolution>,
-        max_states: u64,
-    ) -> Result<(), TemporalError> {
-        if self.blocked_completions.len()
-            >= usize::try_from(max_states).map_err(|_| TemporalError::CountOverflow)?
-        {
-            return Err(TemporalError::StateLimit);
+    pub(super) fn enter_nested(&mut self) -> Option<Vec<NestedOutcome>> {
+        let prior = self.nested.take();
+        if self.is_pulled() {
+            self.nested = Some(Vec::new());
         }
-        self.blocked_completions
-            .try_reserve(1)
-            .map_err(|_| TemporalError::Allocation)?;
-        self.blocked_completions.push(resolutions);
-        Ok(())
+        prior
     }
 
-    pub(super) fn take_blocked_since(
+    pub(super) fn leave_nested(
         &mut self,
-        checkpoint: usize,
-    ) -> Result<Vec<Vec<TemporalCellResolution>>, TemporalError> {
-        let mut blocked = Vec::new();
-        let count = self
-            .blocked_completions
-            .len()
-            .checked_sub(checkpoint)
-            .ok_or(TemporalError::InvalidProgramRow)?;
-        blocked
-            .try_reserve_exact(count)
-            .map_err(|_| TemporalError::Allocation)?;
-        blocked.extend(self.blocked_completions.drain(checkpoint..));
-        Ok(blocked)
+        prior: Option<Vec<NestedOutcome>>,
+    ) -> Option<Vec<NestedOutcome>> {
+        std::mem::replace(&mut self.nested, prior)
+    }
+
+    pub(super) fn captures_nested_outcomes(&self) -> bool {
+        self.nested.is_some()
+    }
+
+    pub(super) fn record_nested(&mut self, outcome: NestedOutcome) -> Result<(), TemporalError> {
+        if let Some(nested) = &mut self.nested {
+            nested
+                .try_reserve(1)
+                .map_err(|_| TemporalError::Allocation)?;
+            nested.push(outcome);
+        }
+        Ok(())
     }
 
     pub(super) fn finish<T>(&self, result: ReadResult<T, E>) -> ReadResult<T, E> {
