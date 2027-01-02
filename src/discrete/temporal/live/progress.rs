@@ -1,7 +1,7 @@
 //! Visit-local expansion of a finite liveness configuration.
 
 use super::*;
-use crate::discrete::temporal::{TemporalFormulaKind as Formula, record_resolution_slot};
+use crate::discrete::temporal::{record_resolution_slot, TemporalFormulaKind as Formula};
 
 #[derive(Clone, Copy)]
 struct Work {
@@ -13,14 +13,29 @@ struct Branch {
     phase: LivePhase,
     work: Vec<Work>,
     next: Vec<LiveAssertion>,
-    discharged: Vec<LiveOccurrence>,
+    discharged: Vec<(LiveOccurrence, Option<LiveHistoryOwner>)>,
     history: Vec<(LiveOccurrence, LivePastMemory)>,
     truth: Vec<Option<bool>>,
     guesses: Vec<(u64, bool)>,
     resolutions: Vec<TemporalCellResolution>,
+    correlations: Vec<LiveCellChoice>,
 }
 
 impl Branch {
+    fn empty(phase: LivePhase) -> Self {
+        Self {
+            phase,
+            work: Vec::new(),
+            next: Vec::new(),
+            discharged: Vec::new(),
+            history: Vec::new(),
+            truth: Vec::new(),
+            guesses: Vec::new(),
+            resolutions: Vec::new(),
+            correlations: Vec::new(),
+        }
+    }
+
     fn try_clone(&self) -> Result<Self, TemporalError> {
         Ok(Self {
             phase: self.phase,
@@ -31,6 +46,7 @@ impl Branch {
             truth: try_clone_vec(&self.truth)?,
             guesses: try_clone_vec(&self.guesses)?,
             resolutions: try_clone_vec(&self.resolutions)?,
+            correlations: try_clone_vec(&self.correlations)?,
         })
     }
 }
@@ -73,24 +89,16 @@ impl<'p, 'v, 'a, E> LiveProgress<'p, 'v, 'a, E> {
         let counted = previous.is_some()
             && (self.plan.scope.context.distance == DistanceMode::Position
                 || self.visit.counted_edge);
-        let mut initial = Branch {
-            phase: previous.map_or_else(
-                || match self.plan.scope.context.activation {
-                    TemporalActivationMode::Origin => LivePhase::Origin,
-                    TemporalActivationMode::Each => LivePhase::Waiting,
-                },
-                |state| state.phase,
-            ),
-            work: Vec::new(),
-            next: Vec::new(),
-            discharged: Vec::new(),
-            history: Vec::new(),
-            truth: Vec::new(),
-            guesses: Vec::new(),
-            resolutions: Vec::new(),
-        };
+        let mut initial = Branch::empty(previous.map_or_else(
+            || match self.plan.scope.context.activation {
+                TemporalActivationMode::Origin => LivePhase::Origin,
+                TemporalActivationMode::Each => LivePhase::Waiting,
+            },
+            |state| state.phase,
+        ));
         if let Some(state) = previous {
             initial.history = clone_history(&state.history)?;
+            initial.correlations = try_clone_vec(&state.correlations)?;
             for &assertion in state.assertions.iter().rev() {
                 let mut task = self.program.live_task(assertion)?;
                 if counted {
@@ -119,7 +127,7 @@ impl<'p, 'v, 'a, E> LiveProgress<'p, 'v, 'a, E> {
                 self.push_branch(&mut stack, branch)?;
                 self.push_branch(&mut stack, selected)?;
             } else {
-                if previous.is_none() && branch.phase == LivePhase::Origin {
+                if previous.is_none() && branch.phase == LivePhase::Origin && self.visit.active {
                     self.push_root(&mut branch)?;
                 }
                 self.push_branch(&mut stack, branch)?;
@@ -130,7 +138,7 @@ impl<'p, 'v, 'a, E> LiveProgress<'p, 'v, 'a, E> {
         while let Some(mut branch) = stack.pop() {
             self.tick()?;
             if let Some(work) = branch.work.pop() {
-                self.expand(work, branch, &mut stack)?;
+                self.expand(work, branch, &mut stack, None, 0)?;
             } else {
                 let transition = self.finish(branch)?;
                 if !results.contains(&transition) {
@@ -185,6 +193,7 @@ impl<'p, 'v, 'a, E> LiveProgress<'p, 'v, 'a, E> {
         first: bool,
         counted: bool,
     ) -> ReadResult<Vec<Branch>, E> {
+        let positional = self.plan.scope.context.distance == DistanceMode::Position;
         let mut branches = Vec::new();
         self.push_branch(&mut branches, initial)?;
         for (index, &(occurrence, plan)) in self.plan.past.iter().enumerate() {
@@ -205,14 +214,14 @@ impl<'p, 'v, 'a, E> LiveProgress<'p, 'v, 'a, E> {
                         operand: 1,
                     };
                     for (branch, left) in
-                        self.sample_operand(branch, plan.left, left_owner, false, 0)?
+                        self.sample_operand(branch, plan.left, left_owner, None, 0)?
                     {
                         let right_branches = match (plan.right, left) {
                             (Some(right), _) if right == plan.left => {
                                 super::super::singleton((branch, left))?
                             }
                             (Some(right), _) => {
-                                self.sample_operand(branch, right, right_owner, false, 0)?
+                                self.sample_operand(branch, right, right_owner, None, 0)?
                             }
                             (None, _) => super::super::singleton((branch, left))?,
                         };
@@ -234,7 +243,7 @@ impl<'p, 'v, 'a, E> LiveProgress<'p, 'v, 'a, E> {
                                     Some(
                                         branch.history[index]
                                             .1
-                                            .advance(plan, counted, left, right, max)?,
+                                            .advance(plan, counted, positional, left, right, max)?,
                                     )
                                 }
                                 _ => None,
@@ -256,47 +265,50 @@ impl<'p, 'v, 'a, E> LiveProgress<'p, 'v, 'a, E> {
         occurrence: LiveOccurrence,
         plan: TemporalPastPlan,
     ) -> ReadResult<Vec<Branch>, E> {
-        if plan.interval.end.is_none() || plan.interval.end == Some(0) {
-            let mut branch = branch;
+        let mut branch = branch;
+        let positional = self.plan.scope.context.distance == DistanceMode::Position;
+        let virtual_truths = plan
+            .false_left
+            .zip(plan.right.map_or(plan.false_left, |_| plan.false_right));
+        if let Some((left, right)) = virtual_truths.or_else(|| {
+            (plan.interval.end.is_none() || plan.interval.end == Some(0)).then_some((false, false))
+        }) {
             append(
                 &mut branch.history,
-                (occurrence, LivePastMemory::initial(plan, false, false)),
+                (
+                    occurrence,
+                    LivePastMemory::initial(plan, left, right, positional),
+                ),
             )?;
             return super::super::singleton(branch).map_err(Into::into);
         }
-        let mut initialized = Vec::new();
-        let left_owner = LiveHistoryOwner {
-            past: occurrence,
-            operand: 0,
-        };
-        let right_owner = LiveHistoryOwner {
-            past: occurrence,
-            operand: 1,
-        };
-        let left_branches = match plan.false_left {
-            Some(value) => super::super::singleton((branch, Some(value)))?,
-            None => self.sample_operand(branch, plan.left, left_owner, true, 0)?,
-        };
-        for (branch, left) in left_branches {
-            let right_branches = match (plan.right, plan.false_right) {
-                (_, Some(value)) => super::super::singleton((branch, Some(value)))?,
-                (Some(right), None) if right != plan.left => {
-                    self.sample_operand(branch, right, right_owner, true, 0)?
+        let mut memory = LivePastMemory::initial(plan, false, false, positional);
+        memory.clear_virtual();
+        let index = branch.history.len();
+        append(&mut branch.history, (occurrence, memory))?;
+        let mut branches = super::super::singleton(branch)?;
+        let oldest = plan.interval.end.ok_or(TemporalError::InvalidProgramRow)?;
+        let mut age = oldest.min(u64::try_from(self.threshold(plan)?).unwrap_or(u64::MAX));
+        let mut through = oldest;
+        while age != 0 {
+            self.tick()?;
+            let mut updated = Vec::new();
+            for branch in branches {
+                for (mut branch, left, right) in
+                    self.virtual_operands(branch, plan, occurrence, u128::from(age), 0)?
+                {
+                    branch.history[index]
+                        .1
+                        .seed_virtual(plan, age, through, left, right, positional)?;
+                    self.check_history_limit(&branch.history)?;
+                    self.push_branch(&mut updated, branch)?;
                 }
-                _ => super::super::singleton((branch, left))?,
-            };
-            for (mut branch, right) in right_branches {
-                let (Some(left), Some(right)) = (left, right) else {
-                    return Err(TemporalError::InvalidProgramRow.into());
-                };
-                append(
-                    &mut branch.history,
-                    (occurrence, LivePastMemory::initial(plan, left, right)),
-                )?;
-                self.push_branch(&mut initialized, branch)?;
             }
+            branches = updated;
+            age -= 1;
+            through = age;
         }
-        Ok(initialized)
+        Ok(branches)
     }
 
     fn sample_operand(
@@ -304,7 +316,7 @@ impl<'p, 'v, 'a, E> LiveProgress<'p, 'v, 'a, E> {
         mut branch: Branch,
         row: u64,
         owner: LiveHistoryOwner,
-        virtual_sample: bool,
+        virtual_age: Option<u128>,
         depth: u32,
     ) -> ReadResult<Vec<(Branch, Option<bool>)>, E> {
         self.tick()?;
@@ -314,7 +326,7 @@ impl<'p, 'v, 'a, E> LiveProgress<'p, 'v, 'a, E> {
         match self.program.live_formula(row)?.kind {
             Formula::True => super::super::singleton((branch, Some(true))).map_err(Into::into),
             Formula::False => super::super::singleton((branch, Some(false))).map_err(Into::into),
-            Formula::Literal { slot, positive } if virtual_sample => {
+            Formula::Literal { positive, .. } if virtual_age.is_some() => {
                 super::super::singleton((branch, Some(!positive))).map_err(Into::into)
             }
             Formula::Literal { slot, positive } => {
@@ -328,17 +340,13 @@ impl<'p, 'v, 'a, E> LiveProgress<'p, 'v, 'a, E> {
                 let and = matches!(self.program.live_formula(row)?.kind, Formula::And { .. });
                 let mut output = Vec::new();
                 for (branch, value) in
-                    self.sample_operand(branch, left, owner, virtual_sample, depth + 1)?
+                    self.sample_operand(branch, left, owner, virtual_age, depth + 1)?
                 {
                     match value {
                         Some(value) if value == and => {
-                            for result in self.sample_operand(
-                                branch,
-                                right,
-                                owner,
-                                virtual_sample,
-                                depth + 1,
-                            )? {
+                            for result in
+                                self.sample_operand(branch, right, owner, virtual_age, depth + 1)?
+                            {
                                 self.push_branch(&mut output, result)?;
                             }
                         }
@@ -352,27 +360,30 @@ impl<'p, 'v, 'a, E> LiveProgress<'p, 'v, 'a, E> {
             | Formula::Until { .. }
             | Formula::Release { .. } => {
                 let occurrence = self.program.live_occurrence(row, true)?;
-                if !virtual_sample {
-                    if let Some(&(_, positive)) = branch
-                        .guesses
-                        .iter()
-                        .find(|(source, _)| *source == occurrence.source)
-                    {
-                        let positive = positive == occurrence.positive;
-                        self.require(&mut branch, row, positive, Some(owner))?;
-                        return super::super::singleton((branch, Some(positive)))
-                            .map_err(Into::into);
-                    }
+                if let Some(age) = virtual_age {
+                    return self.virtual_future(branch, row, owner, age, depth + 1);
+                }
+                if let Some(&(_, positive)) = branch
+                    .guesses
+                    .iter()
+                    .find(|(source, _)| *source == occurrence.source)
+                {
+                    let positive = positive == occurrence.positive;
+                    self.require(&mut branch, row, positive, Some(owner))?;
+                    return super::super::singleton((branch, Some(positive))).map_err(Into::into);
                 }
                 let mut chosen = branch.try_clone()?;
-                self.assert_history(&mut chosen, row, owner, false, virtual_sample)?;
-                self.assert_history(&mut branch, row, owner, true, virtual_sample)?;
+                self.assert_history(&mut chosen, row, owner, false)?;
+                self.assert_history(&mut branch, row, owner, true)?;
                 let mut output = Vec::new();
                 self.push_branch(&mut output, (chosen, Some(false)))?;
                 self.push_branch(&mut output, (branch, Some(true)))?;
                 Ok(output)
             }
             _ => {
+                if let Some(age) = virtual_age {
+                    return self.virtual_past(branch, row, age, depth + 1);
+                }
                 let reading = self.past_value(&branch, row)?;
                 super::super::singleton((branch, reading)).map_err(Into::into)
             }
@@ -385,16 +396,224 @@ impl<'p, 'v, 'a, E> LiveProgress<'p, 'v, 'a, E> {
         row: u64,
         owner: LiveHistoryOwner,
         positive: bool,
-        virtual_sample: bool,
     ) -> Result<(), TemporalError> {
         let occurrence = self.program.live_occurrence(row, positive)?;
-        if !virtual_sample {
-            append(
-                &mut branch.guesses,
-                (occurrence.source, occurrence.positive),
+        append(
+            &mut branch.guesses,
+            (occurrence.source, occurrence.positive),
+        )?;
+        self.require(branch, row, positive, Some(owner))
+    }
+
+    fn threshold(&self, plan: TemporalPastPlan) -> Result<u128, TemporalError> {
+        let get = |row: u64| {
+            self.plan
+                .virtual_thresholds
+                .get(row as usize)
+                .copied()
+                .ok_or(TemporalError::InvalidProgramRow)
+        };
+        let left = get(plan.left)?;
+        Ok(match plan.right {
+            Some(row) => left.max(get(row)?),
+            None => left,
+        })
+    }
+
+    fn check_history_limit(
+        &self,
+        history: &[(LiveOccurrence, LivePastMemory)],
+    ) -> Result<(), TemporalError> {
+        let regions = history
+            .iter()
+            .map(|(_, memory)| memory.retained_regions())
+            .try_fold(0usize, usize::checked_add)
+            .ok_or(TemporalError::CountOverflow)?;
+        if regions as u128 > u128::from(self.limits.max_past_positions) {
+            return Err(TemporalError::PastMemoryLimit);
+        }
+        Ok(())
+    }
+
+    fn virtual_operands(
+        &mut self,
+        branch: Branch,
+        plan: TemporalPastPlan,
+        occurrence: LiveOccurrence,
+        age: u128,
+        depth: u32,
+    ) -> ReadResult<Vec<(Branch, bool, bool)>, E> {
+        let left_owner = LiveHistoryOwner {
+            past: occurrence,
+            operand: 0,
+        };
+        let right_owner = LiveHistoryOwner {
+            past: occurrence,
+            operand: 1,
+        };
+        let mut output = Vec::new();
+        match (plan.false_left, plan.right, plan.false_right) {
+            (Some(left), _, Some(right)) => {
+                return super::super::singleton((branch, left, right)).map_err(Into::into);
+            }
+            (Some(left), None, _) => {
+                return super::super::singleton((branch, left, left)).map_err(Into::into);
+            }
+            _ => {}
+        }
+        let left_values = match plan.false_left {
+            Some(value) => super::super::singleton((branch, Some(value)))?,
+            None => self.sample_operand(branch, plan.left, left_owner, Some(age), depth + 1)?,
+        };
+        for (branch, left) in left_values {
+            let left = left.ok_or(TemporalError::InvalidProgramRow)?;
+            let rights = match (plan.right, plan.false_right) {
+                (_, Some(right)) => super::super::singleton((branch, Some(right)))?,
+                (Some(right), None) if right != plan.left => {
+                    self.sample_operand(branch, right, right_owner, Some(age), depth + 1)?
+                }
+                _ => super::super::singleton((branch, Some(left)))?,
+            };
+            for (branch, right) in rights {
+                self.push_branch(
+                    &mut output,
+                    (branch, left, right.ok_or(TemporalError::InvalidProgramRow)?),
+                )?;
+            }
+        }
+        Ok(output)
+    }
+
+    fn virtual_past(
+        &mut self,
+        branch: Branch,
+        row: u64,
+        age: u128,
+        depth: u32,
+    ) -> ReadResult<Vec<(Branch, Option<bool>)>, E> {
+        use super::super::TemporalPastKind::{StrongPrevious, WeakPrevious};
+        if let Some(value) = super::super::false_completion(&self.program.rows, row, 0)
+            .map_err(|_| TemporalError::InvalidProgramRow)?
+        {
+            return super::super::singleton((branch, Some(value))).map_err(Into::into);
+        }
+        let (occurrence, plan) = self
+            .plan
+            .past
+            .iter()
+            .find(|(_, past)| past.row == row)
+            .copied()
+            .ok_or(TemporalError::InvalidProgramRow)?;
+        if matches!(plan.kind, StrongPrevious | WeakPrevious) {
+            return self.sample_operand(
+                branch,
+                plan.left,
+                LiveHistoryOwner {
+                    past: occurrence,
+                    operand: 0,
+                },
+                Some(age.checked_add(1).ok_or(TemporalError::CountOverflow)?),
+                depth + 1,
+            );
+        }
+        let youngest = u128::from(plan.interval.start);
+        let stationary = self.threshold(plan)?.saturating_sub(age).max(youngest);
+        let mut oldest = plan
+            .interval
+            .end
+            .map_or(stationary, |end| stationary.min(u128::from(end)));
+        let mut branches = super::super::singleton((branch, false))?;
+        loop {
+            self.tick()?;
+            let mut next = Vec::new();
+            for (branch, older) in branches {
+                for (branch, left, right) in self.virtual_operands(
+                    branch,
+                    plan,
+                    occurrence,
+                    age.checked_add(oldest)
+                        .ok_or(TemporalError::CountOverflow)?,
+                    depth + 1,
+                )? {
+                    let value = past::transform(plan.kind, left, right).apply(older);
+                    self.push_branch(&mut next, (branch, value))?;
+                }
+            }
+            branches = next;
+            if oldest == youngest {
+                break;
+            }
+            oldest -= 1;
+        }
+        let mut results = Vec::new();
+        for (branch, value) in branches {
+            self.push_branch(
+                &mut results,
+                (branch, Some(past::dual_result(plan.kind, value))),
             )?;
         }
-        self.require(branch, row, positive, Some(owner))
+        Ok(results)
+    }
+
+    fn virtual_future(
+        &mut self,
+        branch: Branch,
+        row: u64,
+        owner: LiveHistoryOwner,
+        age: u128,
+        depth: u32,
+    ) -> ReadResult<Vec<(Branch, Option<bool>)>, E> {
+        let threshold = self
+            .plan
+            .virtual_thresholds
+            .get(row as usize)
+            .copied()
+            .ok_or(TemporalError::InvalidProgramRow)?;
+        let mut output = Vec::new();
+        for positive in [false, true] {
+            let mut virtual_branch = Branch::empty(LivePhase::Origin);
+            self.require(&mut virtual_branch, row, positive, Some(owner))?;
+            let mut wave = super::super::singleton(virtual_branch)?;
+            let mut remaining = age.min(threshold);
+            while remaining != 0 && !wave.is_empty() {
+                self.tick()?;
+                let mut next = Vec::new();
+                while let Some(mut part) = wave.pop() {
+                    self.tick()?;
+                    if let Some(work) = part.work.pop() {
+                        self.expand(work, part, &mut wave, Some(remaining), depth + 1)?;
+                        continue;
+                    }
+                    self.normalize(&mut part.next)?;
+                    for &assertion in part.next.iter().rev() {
+                        let task = self.program.live_task(assertion)?;
+                        append(
+                            &mut part.work,
+                            Work {
+                                task: temporal_continuation(task, 1),
+                                history: assertion.history,
+                            },
+                        )?;
+                    }
+                    part.next.clear();
+                    part.discharged.clear();
+                    self.push_branch(&mut next, part)?;
+                }
+                next.reverse();
+                wave = next;
+                remaining -= 1;
+            }
+            for part in wave.into_iter().rev() {
+                let mut result = branch.try_clone()?;
+                result
+                    .work
+                    .try_reserve(part.work.len())
+                    .map_err(|_| TemporalError::Allocation)?;
+                result.work.extend(part.work);
+                self.push_branch(&mut output, (result, Some(positive)))?;
+            }
+        }
+        Ok(output)
     }
 
     fn past_value(&self, branch: &Branch, row: u64) -> Result<Option<bool>, TemporalError> {
@@ -429,24 +648,27 @@ impl<'p, 'v, 'a, E> LiveProgress<'p, 'v, 'a, E> {
             AtomCell::Missing(identity) => (identity.value(), true),
             AtomCell::Conflicting(identity) => (identity.value(), false),
         };
-        if let Some(existing) = branch
+        let known = branch
             .resolutions
             .iter()
             .find(|value| value.identity == identity)
-            .copied()
-        {
-            if existing.missing != missing {
+            .map(|choice| (choice.missing, choice.value))
+            .or_else(|| {
+                branch
+                    .correlations
+                    .binary_search_by_key(&identity, |choice| choice.identity.value())
+                    .ok()
+                    .map(|index| {
+                        let choice = branch.correlations[index];
+                        (choice.missing, choice.value)
+                    })
+            });
+        if let Some((known_missing, value)) = known {
+            if known_missing != missing {
                 return Err(TemporalError::InvalidProgramRow.into());
             }
-            record_resolution_slot(
-                &mut branch.resolutions,
-                slot,
-                identity,
-                missing,
-                existing.value,
-            )?;
-            return super::super::singleton((branch, Some(existing.value == positive)))
-                .map_err(Into::into);
+            record_resolution_slot(&mut branch.resolutions, slot, identity, missing, value)?;
+            return super::super::singleton((branch, Some(value == positive))).map_err(Into::into);
         }
         if let Some(required) = required {
             record_resolution_slot(
@@ -478,10 +700,17 @@ impl<'p, 'v, 'a, E> LiveProgress<'p, 'v, 'a, E> {
         work: Work,
         mut branch: Branch,
         stack: &mut Vec<Branch>,
+        virtual_age: Option<u128>,
+        depth: u32,
     ) -> ReadResult<(), E> {
+        if depth > crate::MAX_RECURSION_DEPTH {
+            return Err(TemporalError::WorkLimit.into());
+        }
         let task = work.task;
         let kind = self.program.live_formula(task.row)?.kind;
         let least = matches!(kind, Formula::Future { .. } | Formula::Until { .. }) == task.positive;
+        let may_carry = task.end != Some(0)
+            || (virtual_age.is_none() && self.plan.scope.context.distance == DistanceMode::Counted);
         if task.expired {
             if !least {
                 self.push_branch(stack, branch)?;
@@ -491,6 +720,11 @@ impl<'p, 'v, 'a, E> LiveProgress<'p, 'v, 'a, E> {
         match kind {
             Formula::False | Formula::True => {
                 if matches!(kind, Formula::True) == task.positive {
+                    self.push_branch(stack, branch)?;
+                }
+            }
+            Formula::Literal { positive, .. } if virtual_age.is_some() => {
+                if positive != task.positive {
                     self.push_branch(stack, branch)?;
                 }
             }
@@ -517,9 +751,9 @@ impl<'p, 'v, 'a, E> LiveProgress<'p, 'v, 'a, E> {
             }
             Formula::Future { operand, .. } | Formula::Globally { operand, .. } => {
                 if least {
-                    self.least(work, None, operand, branch, stack)?;
+                    self.least(work, None, operand, may_carry, branch, stack)?;
                 } else {
-                    if self.may_carry(task) {
+                    if may_carry {
                         self.carry(work, &mut branch)?;
                     }
                     if task.start == 0 {
@@ -530,11 +764,11 @@ impl<'p, 'v, 'a, E> LiveProgress<'p, 'v, 'a, E> {
             }
             Formula::Until { left, right, .. } | Formula::Release { left, right, .. } => {
                 if least {
-                    self.least(work, Some(left), right, branch, stack)?;
+                    self.least(work, Some(left), right, may_carry, branch, stack)?;
                 } else {
                     if task.start == 0 {
                         self.require(&mut branch, right, task.positive, work.history)?;
-                        if self.may_carry(task) {
+                        if may_carry {
                             let mut discharge = branch.try_clone()?;
                             self.require(&mut discharge, left, task.positive, work.history)?;
                             self.carry(work, &mut branch)?;
@@ -542,7 +776,7 @@ impl<'p, 'v, 'a, E> LiveProgress<'p, 'v, 'a, E> {
                             self.push_branch(stack, discharge)?;
                             return Ok(());
                         }
-                    } else if self.may_carry(task) {
+                    } else if may_carry {
                         self.carry(work, &mut branch)?;
                     }
                     self.push_branch(stack, branch)?;
@@ -554,7 +788,13 @@ impl<'p, 'v, 'a, E> LiveProgress<'p, 'v, 'a, E> {
             | Formula::Triggered { .. }
             | Formula::StrongPrevious { .. }
             | Formula::WeakPrevious { .. } => {
-                if self.past_value(&branch, task.row)? == Some(task.positive) {
+                if let Some(age) = virtual_age {
+                    for (branch, value) in self.virtual_past(branch, task.row, age, depth + 1)? {
+                        if value == Some(task.positive) {
+                            self.push_branch(stack, branch)?;
+                        }
+                    }
+                } else if self.past_value(&branch, task.row)? == Some(task.positive) {
                     self.push_branch(stack, branch)?;
                 }
             }
@@ -567,6 +807,7 @@ impl<'p, 'v, 'a, E> LiveProgress<'p, 'v, 'a, E> {
         work: Work,
         guard: Option<u64>,
         witness: u64,
+        may_carry: bool,
         mut branch: Branch,
         stack: &mut Vec<Branch>,
     ) -> Result<(), TemporalError> {
@@ -576,9 +817,12 @@ impl<'p, 'v, 'a, E> LiveProgress<'p, 'v, 'a, E> {
             self.require(&mut fulfilled, witness, task.positive, work.history)?;
             append(
                 &mut fulfilled.discharged,
-                self.program.live_occurrence(task.row, task.positive)?,
+                (
+                    self.program.live_occurrence(task.row, task.positive)?,
+                    work.history,
+                ),
             )?;
-            if self.may_carry(task) {
+            if may_carry {
                 self.carry(work, &mut branch)?;
                 if let Some(guard) = guard {
                     self.require(&mut branch, guard, task.positive, work.history)?;
@@ -586,18 +830,11 @@ impl<'p, 'v, 'a, E> LiveProgress<'p, 'v, 'a, E> {
                 self.push_branch(stack, branch)?;
             }
             self.push_branch(stack, fulfilled)?;
-        } else if self.may_carry(task) {
+        } else if may_carry {
             self.carry(work, &mut branch)?;
-            if let Some(guard) = guard {
-                self.require(&mut branch, guard, task.positive, work.history)?;
-            }
             self.push_branch(stack, branch)?;
         }
         Ok(())
-    }
-
-    fn may_carry(&self, task: TemporalTask) -> bool {
-        task.end != Some(0) || self.plan.scope.context.distance == DistanceMode::Counted
     }
 
     fn carry(&self, work: Work, branch: &mut Branch) -> Result<(), TemporalError> {
@@ -617,8 +854,7 @@ impl<'p, 'v, 'a, E> LiveProgress<'p, 'v, 'a, E> {
     }
 
     fn finish(&self, mut branch: Branch) -> Result<TemporalLiveTransition, TemporalError> {
-        branch.next.sort_unstable();
-        branch.next.dedup();
+        self.normalize(&mut branch.next)?;
         let mut accepting = Vec::new();
         let mut marks = Vec::new();
         accepting
@@ -635,12 +871,9 @@ impl<'p, 'v, 'a, E> LiveProgress<'p, 'v, 'a, E> {
         for (index, &set) in self.plan.acceptance.iter().enumerate() {
             let member = match set {
                 LiveAcceptance::Activation => branch.phase != LivePhase::Waiting,
-                LiveAcceptance::Least(occurrence) => {
-                    branch.discharged.contains(&occurrence)
-                        || !branch
-                            .next
-                            .iter()
-                            .any(|assertion| assertion.occurrence == occurrence)
+                LiveAcceptance::Least(occurrence) => self.accepts(&branch, occurrence, None),
+                LiveAcceptance::HistoryLeast { occurrence, owner } => {
+                    self.accepts(&branch, occurrence, Some(owner))
                 }
             };
             accepting.push(member);
@@ -652,6 +885,28 @@ impl<'p, 'v, 'a, E> LiveProgress<'p, 'v, 'a, E> {
         branch
             .resolutions
             .sort_unstable_by_key(|value| (value.slot, value.identity));
+        for value in &branch.resolutions {
+            let identity = AtomCellIdentity::new(value.identity);
+            if self.plan.recurring.binary_search(&identity).is_ok() {
+                if let Err(index) = branch
+                    .correlations
+                    .binary_search_by_key(&identity, |choice| choice.identity)
+                {
+                    branch
+                        .correlations
+                        .try_reserve(1)
+                        .map_err(|_| TemporalError::Allocation)?;
+                    branch.correlations.insert(
+                        index,
+                        LiveCellChoice {
+                            identity,
+                            missing: value.missing,
+                            value: value.value,
+                        },
+                    );
+                }
+            }
+        }
         marks.extend(
             branch
                 .resolutions
@@ -670,8 +925,87 @@ impl<'p, 'v, 'a, E> LiveProgress<'p, 'v, 'a, E> {
                 assertions: branch.next,
                 history: branch.history,
                 accepting,
+                recurring: try_clone_vec(&self.plan.recurring)?,
+                correlations: branch.correlations,
             },
             marks,
         })
+    }
+
+    fn accepts(
+        &self,
+        branch: &Branch,
+        occurrence: LiveOccurrence,
+        history: Option<LiveHistoryOwner>,
+    ) -> bool {
+        branch.discharged.contains(&(occurrence, history))
+            || !branch
+                .next
+                .iter()
+                .any(|assertion| assertion.occurrence == occurrence && assertion.history == history)
+    }
+
+    fn normalize(&self, assertions: &mut Vec<LiveAssertion>) -> Result<(), TemporalError> {
+        assertions.sort_unstable_by_key(|fact| (fact.occurrence, fact.history, fact.interval));
+        assertions.dedup();
+        let mut retained = Vec::<LiveAssertion>::new();
+        retained
+            .try_reserve_exact(assertions.len())
+            .map_err(|_| TemporalError::Allocation)?;
+        for &assertion in assertions.iter() {
+            let previous = retained.last_mut().filter(|prev| {
+                prev.occurrence == assertion.occurrence
+                    && prev.history == assertion.history
+                    && prev.interval.start == 0
+                    && assertion.interval.start == 0
+                    && prev.interval.end.is_some()
+                    && assertion.interval.end.is_some()
+            });
+            if let Some(previous) = previous {
+                let task = self.program.live_task(assertion)?;
+                let eligible = match self.program.live_formula(task.row)?.kind {
+                    Formula::Future { interval, operand }
+                    | Formula::Globally { interval, operand }
+                        if interval.start == 0
+                            && !self.program.formula_contains_future(operand)? =>
+                    {
+                        Some(matches!(
+                            self.program.live_formula(task.row)?.kind,
+                            Formula::Future { .. }
+                        ))
+                    }
+                    Formula::Until {
+                        interval,
+                        left,
+                        right,
+                    }
+                    | Formula::Release {
+                        interval,
+                        left,
+                        right,
+                    } if interval.start == 0
+                        && !self.program.formula_contains_future(left)?
+                        && !self.program.formula_contains_future(right)? =>
+                    {
+                        Some(matches!(
+                            self.program.live_formula(task.row)?.kind,
+                            Formula::Until { .. }
+                        ))
+                    }
+                    _ => None,
+                };
+                if let Some(least) = eligible {
+                    // The sorted first endpoint is earliest; a greatest debt
+                    // absorbs it into the later required extent.
+                    if !least {
+                        *previous = assertion;
+                    }
+                    continue;
+                }
+            }
+            retained.push(assertion);
+        }
+        *assertions = retained;
+        Ok(())
     }
 }

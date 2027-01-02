@@ -5,15 +5,17 @@ use tl_syntax::formula::discrete::{
 };
 
 use super::{
-    AtomCell, ReadResult, TemporalActivationMode, TemporalAtoms, TemporalBindingContext,
-    TemporalBindingIdentity, TemporalCancellation, TemporalCellResolution, TemporalClosure,
-    TemporalError, TemporalFormulaKind, TemporalLimits, TemporalMark, TemporalPastPlan,
-    TemporalProgram, TemporalReadError, TemporalTask, TemporalVisit, VisitAtoms,
-    check_cancellation, temporal_continuation, try_clone_vec,
+    check_cancellation, temporal_continuation, try_clone_vec, AtomCell, ReadResult,
+    TemporalActivationMode, TemporalAtoms, TemporalBindingContext, TemporalBindingIdentity,
+    TemporalCancellation, TemporalCellResolution, TemporalClosure, TemporalError,
+    TemporalFormulaKind, TemporalLimits, TemporalMark, TemporalPastPlan, TemporalProgram,
+    TemporalReadError, TemporalTask, TemporalVisit, VisitAtoms,
 };
-use crate::discrete::{DistanceMode, PreparedPropertyKey};
+use crate::discrete::{AtomCellIdentity, DistanceMode, PreparedProperty, PreparedPropertyKey};
 
+#[path = "live/past.rs"]
 mod past;
+#[path = "live/progress.rs"]
 mod progress;
 pub use past::{HistoryBand, HistoryTransform, LivePastMemory, PreviousRegion};
 use progress::LiveProgress;
@@ -65,6 +67,24 @@ pub enum LiveAcceptance {
     Activation,
     /// A signed least obligation must be discharged or absent infinitely often.
     Least(LiveOccurrence),
+    /// A least obligation introduced by the truth chosen for a past operand.
+    HistoryLeast {
+        /// Signed source occurrence whose future work must discharge.
+        occurrence: LiveOccurrence,
+        /// The exact history assertion owner.
+        owner: LiveHistoryOwner,
+    },
+}
+
+/// The stable choice for a cell identity that can recur across positions.
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct LiveCellChoice {
+    /// The owner-declared recurring cell identity.
+    pub identity: AtomCellIdentity,
+    /// Whether the cell was missing, rather than conflicting.
+    pub missing: bool,
+    /// The correlated Boolean completion.
+    pub value: bool,
 }
 
 /// The proof-relevant finite facts of one reached configuration.
@@ -79,6 +99,8 @@ pub struct LiveProofView<'a> {
     pub history: &'a [(LiveOccurrence, LivePastMemory)],
     /// Acceptance membership in the prepared catalog's order.
     pub accepting: &'a [bool],
+    /// Binding-scoped choices for identities that the owner may supply again.
+    pub correlations: &'a [LiveCellChoice],
 }
 
 /// Original graph topology for recovering source paths, including shared aliases.
@@ -97,6 +119,8 @@ pub struct TemporalLiveState {
     assertions: Vec<LiveAssertion>,
     history: Vec<(LiveOccurrence, LivePastMemory)>,
     accepting: Vec<bool>,
+    recurring: Vec<AtomCellIdentity>,
+    correlations: Vec<LiveCellChoice>,
 }
 
 impl TemporalLiveState {
@@ -107,6 +131,7 @@ impl TemporalLiveState {
             assertions: &self.assertions,
             history: &self.history,
             accepting: &self.accepting,
+            correlations: &self.correlations,
         }
     }
 
@@ -117,6 +142,8 @@ impl TemporalLiveState {
             assertions: try_clone_vec(&self.assertions)?,
             history: clone_history(&self.history)?,
             accepting: try_clone_vec(&self.accepting)?,
+            recurring: try_clone_vec(&self.recurring)?,
+            correlations: try_clone_vec(&self.correlations)?,
         })
     }
 }
@@ -144,6 +171,8 @@ pub struct TemporalLiveness {
     root: u64,
     past: Vec<(LiveOccurrence, TemporalPastPlan)>,
     acceptance: Vec<LiveAcceptance>,
+    virtual_thresholds: Vec<u128>,
+    recurring: Vec<AtomCellIdentity>,
 }
 
 impl TemporalLiveness {
@@ -151,15 +180,35 @@ impl TemporalLiveness {
     pub fn acceptance_catalog(&self) -> &[LiveAcceptance] {
         &self.acceptance
     }
+
+    /// Declare the finite identities whose completion may be reused across visits.
+    ///
+    /// Other source identities are local to one visit. A binding must be
+    /// restarted if the owner changes this declaration.
+    pub fn with_recurring_cells(
+        mut self,
+        identities: &[AtomCellIdentity],
+    ) -> Result<Self, TemporalError> {
+        self.recurring = try_clone_vec(identities)?;
+        self.recurring.sort_unstable();
+        self.recurring.dedup();
+        Ok(self)
+    }
 }
 
 impl TemporalProgram {
     /// Lend the admitted source graph for proof export and alias resolution.
-    pub fn liveness_source_manifest(&self) -> LiveSourceManifest<'_> {
-        LiveSourceManifest {
-            root: self.source_root,
-            occurrences: &self.source_nodes,
+    pub fn liveness_source_manifest<'graph>(
+        &self,
+        property: PreparedProperty<'_, 'graph>,
+    ) -> Result<LiveSourceManifest<'graph>, TemporalError> {
+        if self.property != property.key() || self.source_root != property.root() {
+            return Err(TemporalError::PropertyMismatch);
         }
+        Ok(LiveSourceManifest {
+            root: self.source_root,
+            occurrences: property.plan().graph().nodes(),
+        })
     }
 
     /// Bind one signed root to an infinite discrete liveness configuration.
@@ -171,7 +220,10 @@ impl TemporalProgram {
     ) -> Result<TemporalLiveness, TemporalError> {
         if context.stream.extent != self.extent
             || self.property.profile != DiscreteProfile::InfiniteTraceV1
-            || !matches!(self.extent, DiscreteExtent::Open { .. })
+            || self.extent
+                != (DiscreteExtent::Open {
+                    origin: context.stream.origin,
+                })
             || context.stream.cutoff.is_some()
         {
             return Err(TemporalError::StreamExtentMismatch);
@@ -181,6 +233,9 @@ impl TemporalProgram {
         } else {
             self.negative_root
         };
+        if self.prepared_rows.get(root as usize) != Some(&true) {
+            return Err(TemporalError::InvalidProgramRow);
+        }
         let scope = LiveScope {
             property: self.property,
             root: self.live_occurrence(root, true)?,
@@ -204,6 +259,8 @@ impl TemporalProgram {
             root,
             past: history,
             acceptance,
+            virtual_thresholds: self.live_virtual_thresholds()?,
+            recurring: Vec::new(),
         })
     }
 
@@ -233,7 +290,7 @@ impl TemporalProgram {
         cancelled: &dyn TemporalCancellation,
     ) -> Result<Vec<TemporalLiveTransition>, TemporalReadError<S::Error>> {
         self.validate_live(plan, visit, false)?;
-        if state.scope != plan.scope {
+        if state.scope != plan.scope || state.recurring != plan.recurring {
             return Err(TemporalError::BindingMismatch.into());
         }
         if !visit.progressed {
@@ -276,7 +333,7 @@ impl TemporalProgram {
             return Err(TemporalError::InvalidNonvisit);
         }
         if plan.scope.context.activation == TemporalActivationMode::Origin
-            && visit.active != initial
+            && visit.active != (initial && plan.scope.context.stream.active)
         {
             return Err(TemporalError::InvalidActivation);
         }
@@ -319,6 +376,58 @@ impl TemporalProgram {
         })
     }
 
+    // Before these distances the synthetic prefix may affect the formula's
+    // relationship to the real suffix. Adding identical earlier samples
+    // past the threshold cannot change its truth. A bounded future adds its
+    // reach; an open recurrence adds its shift and one stationary sample.
+    fn live_virtual_thresholds(&self) -> Result<Vec<u128>, TemporalError> {
+        let mut thresholds = Vec::new();
+        thresholds
+            .try_reserve_exact(self.rows.len())
+            .map_err(|_| TemporalError::Allocation)?;
+        for formula in &self.rows {
+            use TemporalFormulaKind::*;
+            let child = |row: u64| {
+                thresholds
+                    .get(row as usize)
+                    .copied()
+                    .ok_or(TemporalError::InvalidProgramRow)
+            };
+            let (children, future) = match formula.kind {
+                False | True | Literal { .. } => (1, None),
+                And { left, right }
+                | Or { left, right }
+                | Since { left, right, .. }
+                | Triggered { left, right, .. } => (child(left)?.max(child(right)?), None),
+                Once { operand, .. }
+                | Historically { operand, .. }
+                | StrongPrevious { operand }
+                | WeakPrevious { operand } => (child(operand)?, None),
+                Future { interval, operand } | Globally { interval, operand } => {
+                    (child(operand)?, Some(interval))
+                }
+                Until {
+                    interval,
+                    left,
+                    right,
+                }
+                | Release {
+                    interval,
+                    left,
+                    right,
+                } => (child(left)?.max(child(right)?), Some(interval)),
+            };
+            let distance = match future {
+                Some(interval) => children
+                    .checked_add(u128::from(interval.end.unwrap_or(interval.start)) + 1)
+                    .ok_or(TemporalError::CountOverflow)?,
+                None => children,
+            };
+            thresholds.push(distance);
+        }
+        Ok(thresholds)
+    }
+
     fn live_acceptance(
         &self,
         root: u64,
@@ -326,6 +435,36 @@ impl TemporalProgram {
         context: TemporalBindingContext,
     ) -> Result<Vec<LiveAcceptance>, TemporalError> {
         let mut acceptance = Vec::new();
+        if context.activation == TemporalActivationMode::Each {
+            append(&mut acceptance, LiveAcceptance::Activation)?;
+        }
+        self.collect_live_acceptance(&mut acceptance, root, None, context)?;
+        for (occurrence, plan) in history {
+            let left = LiveHistoryOwner {
+                past: *occurrence,
+                operand: 0,
+            };
+            self.collect_live_acceptance(&mut acceptance, plan.left, Some(left), context)?;
+            if let Some(right) = plan.right.filter(|&row| row != plan.left) {
+                let right_owner = LiveHistoryOwner {
+                    past: *occurrence,
+                    operand: 1,
+                };
+                self.collect_live_acceptance(&mut acceptance, right, Some(right_owner), context)?;
+            }
+        }
+        acceptance.sort_unstable();
+        acceptance.dedup();
+        Ok(acceptance)
+    }
+
+    fn collect_live_acceptance(
+        &self,
+        acceptance: &mut Vec<LiveAcceptance>,
+        root: u64,
+        owner: Option<LiveHistoryOwner>,
+        context: TemporalBindingContext,
+    ) -> Result<(), TemporalError> {
         let mut work = Vec::new();
         let mut visited = Vec::new();
         visited
@@ -333,14 +472,8 @@ impl TemporalProgram {
             .map_err(|_| TemporalError::Allocation)?;
         visited.resize(self.rows.len(), [false; 2]);
         append(&mut work, (root, true))?;
-        if context.activation == TemporalActivationMode::Each {
-            append(&mut acceptance, LiveAcceptance::Activation)?;
-        }
-        for (_, plan) in history {
-            for row in [Some(plan.left), plan.right].into_iter().flatten() {
-                append(&mut work, (row, true))?;
-                append(&mut work, (row, false))?;
-            }
+        if owner.is_some() {
+            append(&mut work, (root, false))?;
         }
         while let Some((row, positive)) = work.pop() {
             let formula = self.live_formula(row)?;
@@ -358,9 +491,12 @@ impl TemporalProgram {
                         && (interval.end.is_none()
                             || context.distance == DistanceMode::Counted) =>
                 {
+                    let occurrence = self.live_occurrence(row, positive)?;
                     append(
-                        &mut acceptance,
-                        LiveAcceptance::Least(self.live_occurrence(row, positive)?),
+                        acceptance,
+                        owner.map_or(LiveAcceptance::Least(occurrence), |owner| {
+                            LiveAcceptance::HistoryLeast { occurrence, owner }
+                        }),
                     )?;
                 }
                 _ => {}
@@ -369,26 +505,25 @@ impl TemporalProgram {
                 And { left, right }
                 | Or { left, right }
                 | Until { left, right, .. }
-                | Release { left, right, .. }
-                | Since { left, right, .. }
-                | Triggered { left, right, .. } => {
+                | Release { left, right, .. } => {
                     append(&mut work, (right, positive))?;
                     append(&mut work, (left, positive))?;
                 }
-                Future { operand, .. }
-                | Globally { operand, .. }
-                | Once { operand, .. }
-                | Historically { operand, .. }
-                | StrongPrevious { operand }
-                | WeakPrevious { operand } => {
+                Future { operand, .. } | Globally { operand, .. } => {
                     append(&mut work, (operand, positive))?;
                 }
-                False | True | Literal { .. } => {}
+                False
+                | True
+                | Literal { .. }
+                | Once { .. }
+                | Historically { .. }
+                | Since { .. }
+                | Triggered { .. }
+                | StrongPrevious { .. }
+                | WeakPrevious { .. } => {}
             }
         }
-        acceptance.sort_unstable();
-        acceptance.dedup();
-        Ok(acceptance)
+        Ok(())
     }
 }
 

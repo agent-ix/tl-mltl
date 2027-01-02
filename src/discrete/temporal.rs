@@ -2,7 +2,7 @@
 
 use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicBool, Ordering};
-use tl_syntax::formula::discrete::{DiscreteExtent, DiscreteInterval, DiscreteNode, DiscreteNodeKind};
+use tl_syntax::formula::discrete::{DiscreteExtent, DiscreteInterval, DiscreteNodeKind};
 
 use super::{AtomCell, ExecutionStream, PreparedProperty};
 use crate::discrete::DistanceMode;
@@ -12,9 +12,10 @@ mod atoms;
 pub use atoms::{AtomAnswer, TemporalAtoms, TemporalPullLoopAdmission, TemporalReadError};
 use atoms::{AtomColumn, NestedOutcome, ReadResult, VisitAtoms};
 
+#[path = "temporal/live.rs"]
 mod live;
 pub use live::{
-    HistoryBand, HistoryTransform, LiveAcceptance, LiveAssertion, LiveHistoryOwner, LiveOccurrence,
+    HistoryBand, HistoryTransform, LiveAcceptance, LiveAssertion, LiveCellChoice, LiveHistoryOwner, LiveOccurrence,
     LivePastMemory, LivePhase, LiveProofView, LiveSourceManifest, PreviousRegion, TemporalLiveness,
     TemporalLiveState, TemporalLiveTransition,
 };
@@ -124,7 +125,6 @@ pub struct TemporalProgram {
     rows: Vec<TemporalFormulaRow>,
     source_roots: Vec<[u64; 2]>,
     source_root: u64,
-    source_nodes: Vec<DiscreteNode>,
     acceptance: Vec<TemporalAcceptanceObligation>,
     past_plans: Vec<TemporalPastPlan>,
 }
@@ -749,9 +749,6 @@ impl TemporalProgram {
             .try_reserve_exact(source_len)
             .map_err(|_| TemporalCompileError::Allocation)?;
         let slots = graph.atom_slots();
-        let mut source_nodes = Vec::new();
-        source_nodes.try_reserve_exact(source_len).map_err(|_| TemporalCompileError::Allocation)?;
-        source_nodes.extend_from_slice(source);
         let mut atom_columns = Vec::new();
         atom_columns
             .try_reserve_exact(slots.len())
@@ -1131,7 +1128,6 @@ impl TemporalProgram {
             rows,
             source_roots: roots,
             source_root: property.root(),
-            source_nodes,
             acceptance,
             past_plans: combined_past_plans,
         })

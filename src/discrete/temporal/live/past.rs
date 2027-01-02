@@ -22,7 +22,7 @@ impl HistoryTransform {
         }
     }
 
-    fn apply(self, previous: bool) -> bool {
+    pub(super) fn apply(self, previous: bool) -> bool {
         match self {
             Self::Carry => previous,
             Self::Reject => false,
@@ -47,6 +47,8 @@ pub struct HistoryBand {
     pub oldest: u64,
     /// The ordered recurrence at each occupied distance.
     pub transform: HistoryTransform,
+    /// Ordered operand truths for a positional history.
+    pub operands: Option<[bool; 2]>,
 }
 
 /// Presence and the Boolean summaries of a distance region.
@@ -99,11 +101,18 @@ pub enum LivePastMemory {
         tail: Option<bool>,
         /// The first virtual distance and its recurrence, for bounded windows.
         virtual_history: Option<(u64, HistoryTransform)>,
+        /// Ordered virtual operand truths for a positional history.
+        virtual_operands: Option<[bool; 2]>,
     },
 }
 
 impl LivePastMemory {
-    pub(super) fn initial(plan: TemporalPastPlan, virtual_left: bool, virtual_right: bool) -> Self {
+    pub(super) fn initial(
+        plan: TemporalPastPlan,
+        virtual_left: bool,
+        virtual_right: bool,
+        positional: bool,
+    ) -> Self {
         use TemporalPastKind::{StrongPrevious, WeakPrevious};
         if matches!(plan.kind, StrongPrevious | WeakPrevious) {
             return Self::Previous {
@@ -125,9 +134,70 @@ impl LivePastMemory {
             virtual_history: plan
                 .interval
                 .end
-                .filter(|&end| end >= 1 && virtual_transform.apply(false))
+                .filter(|&end| end >= 1)
                 .map(|_| (1, virtual_transform)),
+            virtual_operands: (positional && plan.interval.end.is_some_and(|end| end >= 1))
+                .then_some([virtual_left, virtual_right]),
         }
+    }
+
+    pub(super) fn clear_virtual(&mut self) {
+        match self {
+            Self::Previous { origin, .. } => *origin = None,
+            Self::Latest { age } => *age = None,
+            Self::Window {
+                virtual_history,
+                virtual_operands,
+                ..
+            } => {
+                *virtual_history = None;
+                *virtual_operands = None;
+            }
+        }
+    }
+
+    pub(super) fn seed_virtual(
+        &mut self,
+        plan: TemporalPastPlan,
+        youngest: u64,
+        oldest: u64,
+        left: bool,
+        right: bool,
+        positional: bool,
+    ) -> Result<(), TemporalError> {
+        let transform = transform(plan.kind, left, right);
+        match self {
+            Self::Previous { origin, .. } => *origin = Some(left),
+            Self::Latest { age } => match transform {
+                HistoryTransform::Witness => *age = Some(youngest),
+                HistoryTransform::Reject => *age = None,
+                HistoryTransform::Carry => {}
+            },
+            Self::Window { bands, .. } => {
+                let operands = positional.then_some([left, right]);
+                if let Some(first) = bands.first_mut().filter(|first| {
+                    first.youngest.checked_sub(1) == Some(oldest)
+                        && first.transform == transform
+                        && first.operands == operands
+                }) {
+                    first.youngest = youngest;
+                } else {
+                    bands
+                        .try_reserve(1)
+                        .map_err(|_| TemporalError::Allocation)?;
+                    bands.insert(
+                        0,
+                        HistoryBand {
+                            youngest,
+                            oldest,
+                            transform,
+                            operands,
+                        },
+                    );
+                }
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn try_clone(&self) -> Result<Self, TemporalError> {
@@ -136,10 +206,12 @@ impl LivePastMemory {
                 bands,
                 tail,
                 virtual_history,
+                virtual_operands,
             } => Ok(Self::Window {
                 bands: super::super::try_clone_vec(bands)?,
                 tail: *tail,
                 virtual_history: *virtual_history,
+                virtual_operands: *virtual_operands,
             }),
             Self::Previous {
                 current,
@@ -170,6 +242,7 @@ impl LivePastMemory {
                 bands,
                 tail,
                 virtual_history,
+                ..
             } => bands.len() + usize::from(tail.is_some()) + usize::from(virtual_history.is_some()),
         }
     }
@@ -178,6 +251,7 @@ impl LivePastMemory {
         &mut self,
         plan: TemporalPastPlan,
         counted: bool,
+        positional: bool,
         left: bool,
         right: bool,
         max_regions: usize,
@@ -196,7 +270,11 @@ impl LivePastMemory {
                 current.append(left);
                 let weak = plan.kind == TemporalPastKind::WeakPrevious;
                 if previous.present {
-                    if weak { previous.all } else { previous.any }
+                    if weak {
+                        previous.all
+                    } else {
+                        previous.any
+                    }
                 } else {
                     origin.unwrap_or(weak)
                 }
@@ -217,6 +295,7 @@ impl LivePastMemory {
                 bands,
                 tail,
                 virtual_history,
+                virtual_operands,
             } => {
                 let lower = plan.interval.start;
                 if counted {
@@ -227,6 +306,9 @@ impl LivePastMemory {
                                 .filter(|&age| age <= end)
                                 .map(|age| (age, value))
                         });
+                        if virtual_history.is_none() {
+                            *virtual_operands = None;
+                        }
                     } else if lower != 0 {
                         let have_tail = tail.as_mut().ok_or(TemporalError::InvalidProgramRow)?;
                         if let Some(band) = bands.last().filter(|band| band.oldest == lower - 1) {
@@ -239,7 +321,7 @@ impl LivePastMemory {
                     let tail = tail.as_mut().ok_or(TemporalError::InvalidProgramRow)?;
                     *tail = sample.apply(*tail);
                 } else {
-                    append(bands, sample)?;
+                    append(bands, sample, positional.then_some([left, right]))?;
                 }
                 let mut value = tail.unwrap_or_else(|| {
                     virtual_history.is_some_and(|(_, transform)| transform.apply(false))
@@ -259,7 +341,7 @@ impl LivePastMemory {
     }
 }
 
-fn transform(kind: TemporalPastKind, left: bool, right: bool) -> HistoryTransform {
+pub(super) fn transform(kind: TemporalPastKind, left: bool, right: bool) -> HistoryTransform {
     use TemporalPastKind::*;
     match kind {
         Once => HistoryTransform::sample(true, left),
@@ -270,7 +352,7 @@ fn transform(kind: TemporalPastKind, left: bool, right: bool) -> HistoryTransfor
     }
 }
 
-fn dual_result(kind: TemporalPastKind, value: bool) -> bool {
+pub(super) fn dual_result(kind: TemporalPastKind, value: bool) -> bool {
     value
         ^ matches!(
             kind,
@@ -289,11 +371,15 @@ fn shift(bands: &mut Vec<HistoryBand>, end: u64) {
     });
 }
 
-fn append(bands: &mut Vec<HistoryBand>, sample: HistoryTransform) -> Result<(), TemporalError> {
+fn append(
+    bands: &mut Vec<HistoryBand>,
+    sample: HistoryTransform,
+    operands: Option<[bool; 2]>,
+) -> Result<(), TemporalError> {
     let mut combined = sample;
     if let Some(first) = bands.first_mut().filter(|first| first.youngest == 0) {
         combined = sample.after(first.transform);
-        if combined == first.transform {
+        if combined == first.transform && operands == first.operands {
             return Ok(());
         }
         if first.oldest == 0 {
@@ -302,10 +388,9 @@ fn append(bands: &mut Vec<HistoryBand>, sample: HistoryTransform) -> Result<(), 
             first.youngest = 1;
         }
     }
-    if let Some(first) = bands
-        .first_mut()
-        .filter(|first| first.youngest == 1 && first.transform == combined)
-    {
+    if let Some(first) = bands.first_mut().filter(|first| {
+        first.youngest == 1 && first.transform == combined && first.operands == operands
+    }) {
         first.youngest = 0;
     } else {
         bands
@@ -317,6 +402,7 @@ fn append(bands: &mut Vec<HistoryBand>, sample: HistoryTransform) -> Result<(), 
                 youngest: 0,
                 oldest: 0,
                 transform: combined,
+                operands,
             },
         );
     }

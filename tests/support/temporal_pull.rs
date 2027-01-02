@@ -123,8 +123,8 @@ fn temporal_live_once_stabilizes_at_equal_keys_without_absolute_ages() {
 #[doc = "Trace: FR-114-AC-10"]
 #[test]
 fn temporal_live_plateau_keeps_the_order_of_witness_and_guard() {
-    use DiscreteNodeKind::{Atom, Since};
     use tl_mltl::discrete::{HistoryTransform, LivePastMemory, LivePhase};
+    use DiscreteNodeKind::{Atom, Since};
 
     let extent = DiscreteExtent::Open { origin: 0 };
     let program = property_with_profile(
@@ -192,6 +192,170 @@ fn temporal_live_plateau_keeps_the_order_of_witness_and_guard() {
         assert_eq!(bands[0].youngest, 0);
         assert_eq!(bands[0].oldest, 0);
     }
+}
+
+#[doc = "Trace: FR-114-AC-11"]
+#[test]
+fn temporal_live_waiting_tracks_mixed_history_after_the_sample_expires() {
+    use tl_mltl::discrete::{LiveAcceptance, LivePhase};
+    use DiscreteNodeKind::{Atom, Future, Once};
+
+    let extent = DiscreteExtent::Open { origin: 0 };
+    let program = property_with_profile(
+        "mltl.infinite-trace/v1",
+        &[
+            Atom { slot: 0 },
+            Future {
+                interval: DiscreteInterval {
+                    start: 0,
+                    end: None,
+                },
+                operand: 0,
+            },
+            Once {
+                interval: DiscreteInterval {
+                    start: 1,
+                    end: Some(1),
+                },
+                operand: 1,
+            },
+        ],
+        &[74],
+        extent,
+    );
+    let mut context = context(extent, DistanceMode::Position);
+    context.activation = TemporalActivationMode::Each;
+    let plan = program.prepare_liveness(true, BINDING, context).unwrap();
+    let eventual_history = plan
+        .acceptance_catalog()
+        .iter()
+        .position(|entry| {
+            matches!(
+                entry, LiveAcceptance::HistoryLeast { occurrence, .. }
+                    if occurrence.source == 1 && occurrence.positive
+            )
+        })
+        .expect("the sampled eventuality has its own acceptance set");
+    let cancel = AtomicBool::new(false);
+    let limits = TemporalLimits {
+        max_states: 128,
+        max_work: 1024,
+        max_marks: 1024,
+        ..BOUNDS
+    };
+    let visit = |position, active| TemporalVisit {
+        position,
+        active,
+        ..origin(TemporalClosure::Open)
+    };
+    let answers = |value| [(74, Ok(AtomAnswer::Cell(AtomCell::Known(value))))];
+    let start = program
+        .initial_live(
+            &plan,
+            visit(0, false),
+            &mut Reads::new(&answers(false)),
+            limits,
+            &cancel,
+        )
+        .unwrap();
+    let pending = start
+        .iter()
+        .find(|branch| {
+            let proof = branch.state.proof_view();
+            proof.phase == LivePhase::Waiting
+                && !proof.accepting[eventual_history]
+                && proof
+                    .assertions
+                    .iter()
+                    .any(|fact| fact.history.is_some() && fact.occurrence.positive)
+        })
+        .expect("waiting still owes a positive history assertion");
+    let second = program
+        .advance_live(
+            &plan,
+            &pending.state,
+            visit(1, false),
+            &mut Reads::new(&answers(false)),
+            limits,
+            &cancel,
+        )
+        .unwrap();
+    let third = program
+        .advance_live(
+            &plan,
+            &second
+                .iter()
+                .find(|candidate| !candidate.state.proof_view().accepting[eventual_history])
+                .expect("no witness on the second letter")
+                .state,
+            visit(2, false),
+            &mut Reads::new(&answers(false)),
+            limits,
+            &cancel,
+        )
+        .unwrap();
+    let pending = third
+        .iter()
+        .find(|candidate| !candidate.state.proof_view().accepting[eventual_history])
+        .expect("the first sample has been evicted while its eventuality is live");
+    let witnessed = program
+        .advance_live(
+            &plan,
+            &pending.state,
+            visit(3, true),
+            &mut Reads::new(&answers(true)),
+            limits,
+            &cancel,
+        )
+        .unwrap();
+    assert!(witnessed.iter().any(|branch| {
+        let proof = branch.state.proof_view();
+        proof.phase == LivePhase::Active && proof.accepting[eventual_history]
+    }));
+}
+
+#[doc = "Trace: FR-114-AC-11"]
+#[test]
+fn temporal_live_virtual_future_consumes_its_false_letter_before_origin() {
+    use DiscreteNodeKind::{Atom, Future, Once};
+    let extent = DiscreteExtent::Open { origin: 0 };
+    let program = property_with_profile(
+        "mltl.infinite-trace/v1",
+        &[
+            Atom { slot: 0 },
+            Future {
+                interval: DiscreteInterval {
+                    start: 0,
+                    end: Some(0),
+                },
+                operand: 0,
+            },
+            Once {
+                interval: DiscreteInterval {
+                    start: 1,
+                    end: Some(1),
+                },
+                operand: 1,
+            },
+        ],
+        &[75],
+        extent,
+    );
+    let plan = program
+        .prepare_liveness(true, BINDING, context(extent, DistanceMode::Position))
+        .unwrap();
+    let mut source = Reads::new(&[(75, Ok(AtomAnswer::Cell(AtomCell::Known(true))))]);
+    assert!(program
+        .initial_live(
+            &plan,
+            origin(TemporalClosure::Open),
+            &mut source,
+            BOUNDS,
+            &AtomicBool::new(false),
+        )
+        .unwrap()
+        .is_empty());
+    assert_eq!(source.keys(), [(0, 75)]);
 }
 
 fn context(extent: DiscreteExtent, distance: DistanceMode) -> TemporalBindingContext {
