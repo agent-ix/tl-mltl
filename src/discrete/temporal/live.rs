@@ -173,6 +173,7 @@ pub struct TemporalLiveness {
     acceptance: Vec<LiveAcceptance>,
     virtual_thresholds: Vec<u128>,
     recurring: Vec<AtomCellIdentity>,
+    endpoint_subsumption: Vec<Option<bool>>,
 }
 
 impl TemporalLiveness {
@@ -261,6 +262,7 @@ impl TemporalProgram {
             acceptance,
             virtual_thresholds: self.live_virtual_thresholds()?,
             recurring: Vec::new(),
+            endpoint_subsumption: self.live_endpoint_subsumptions()?,
         })
     }
 
@@ -426,6 +428,57 @@ impl TemporalProgram {
             thresholds.push(distance);
         }
         Ok(thresholds)
+    }
+
+    fn live_endpoint_subsumptions(&self) -> Result<Vec<Option<bool>>, TemporalError> {
+        let mut state_formulas = Vec::<bool>::new();
+        let mut subsumptions = Vec::new();
+        state_formulas
+            .try_reserve_exact(self.rows.len())
+            .map_err(|_| TemporalError::Allocation)?;
+        subsumptions
+            .try_reserve_exact(self.rows.len())
+            .map_err(|_| TemporalError::Allocation)?;
+        for formula in &self.rows {
+            use TemporalFormulaKind::*;
+            let is_state = |row: u64| {
+                state_formulas
+                    .get(row as usize)
+                    .copied()
+                    .ok_or(TemporalError::InvalidProgramRow)
+            };
+            let (state, subsumption) = match formula.kind {
+                False | True | Literal { .. } => (true, None),
+                And { left, right } | Or { left, right } => {
+                    (is_state(left)? && is_state(right)?, None)
+                }
+                Future { interval, operand } | Globally { interval, operand }
+                    if interval.start == 0 && interval.end.is_some() && is_state(operand)? =>
+                {
+                    (false, Some(matches!(formula.kind, Future { .. })))
+                }
+                Until {
+                    interval,
+                    left,
+                    right,
+                }
+                | Release {
+                    interval,
+                    left,
+                    right,
+                } if interval.start == 0
+                    && interval.end.is_some()
+                    && is_state(left)?
+                    && is_state(right)? =>
+                {
+                    (false, Some(matches!(formula.kind, Until { .. })))
+                }
+                _ => (false, None),
+            };
+            state_formulas.push(state);
+            subsumptions.push(subsumption);
+        }
+        Ok(subsumptions)
     }
 
     fn live_acceptance(

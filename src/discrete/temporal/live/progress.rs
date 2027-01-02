@@ -948,53 +948,20 @@ impl<'p, 'v, 'a, E> LiveProgress<'p, 'v, 'a, E> {
     fn normalize(&self, assertions: &mut Vec<LiveAssertion>) -> Result<(), TemporalError> {
         assertions.sort_unstable_by_key(|fact| (fact.occurrence, fact.history, fact.interval));
         assertions.dedup();
-        let mut retained = Vec::<LiveAssertion>::new();
-        retained
-            .try_reserve_exact(assertions.len())
-            .map_err(|_| TemporalError::Allocation)?;
-        for &assertion in assertions.iter() {
-            let previous = retained.last_mut().filter(|prev| {
+        let mut retained = 0usize;
+        for index in 0..assertions.len() {
+            let assertion = assertions[index];
+            let previous = retained.checked_sub(1).map(|index| &mut assertions[index]);
+            if let Some(previous) = previous.filter(|prev| {
                 prev.occurrence == assertion.occurrence
                     && prev.history == assertion.history
                     && prev.interval.start == 0
                     && assertion.interval.start == 0
                     && prev.interval.end.is_some()
                     && assertion.interval.end.is_some()
-            });
-            if let Some(previous) = previous {
+            }) {
                 let task = self.program.live_task(assertion)?;
-                let eligible = match self.program.live_formula(task.row)?.kind {
-                    Formula::Future { interval, operand }
-                    | Formula::Globally { interval, operand }
-                        if interval.start == 0
-                            && !self.program.formula_contains_future(operand)? =>
-                    {
-                        Some(matches!(
-                            self.program.live_formula(task.row)?.kind,
-                            Formula::Future { .. }
-                        ))
-                    }
-                    Formula::Until {
-                        interval,
-                        left,
-                        right,
-                    }
-                    | Formula::Release {
-                        interval,
-                        left,
-                        right,
-                    } if interval.start == 0
-                        && !self.program.formula_contains_future(left)?
-                        && !self.program.formula_contains_future(right)? =>
-                    {
-                        Some(matches!(
-                            self.program.live_formula(task.row)?.kind,
-                            Formula::Until { .. }
-                        ))
-                    }
-                    _ => None,
-                };
-                if let Some(least) = eligible {
+                if let Some(least) = self.plan.endpoint_subsumption[task.row as usize] {
                     // The sorted first endpoint is earliest; a greatest debt
                     // absorbs it into the later required extent.
                     if !least {
@@ -1003,9 +970,10 @@ impl<'p, 'v, 'a, E> LiveProgress<'p, 'v, 'a, E> {
                     continue;
                 }
             }
-            retained.push(assertion);
+            assertions[retained] = assertion;
+            retained += 1;
         }
-        *assertions = retained;
+        assertions.truncate(retained);
         Ok(())
     }
 }

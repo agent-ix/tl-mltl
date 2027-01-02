@@ -236,6 +236,12 @@ fn temporal_live_waiting_tracks_mixed_history_after_the_sample_expires() {
             )
         })
         .expect("the sampled eventuality has its own acceptance set");
+    let owes_witness = |candidate: &tl_mltl::discrete::TemporalLiveTransition| {
+        let proof = candidate.state.proof_view();
+        !proof.accepting[eventual_history]
+            && proof.assertions.iter().all(|fact| fact.occurrence.positive)
+            && proof.assertions.iter().any(|fact| fact.history.is_some())
+    };
     let cancel = AtomicBool::new(false);
     let limits = TemporalLimits {
         max_states: 128,
@@ -261,13 +267,7 @@ fn temporal_live_waiting_tracks_mixed_history_after_the_sample_expires() {
     let pending = start
         .iter()
         .find(|branch| {
-            let proof = branch.state.proof_view();
-            proof.phase == LivePhase::Waiting
-                && !proof.accepting[eventual_history]
-                && proof
-                    .assertions
-                    .iter()
-                    .any(|fact| fact.history.is_some() && fact.occurrence.positive)
+            branch.state.proof_view().phase == LivePhase::Waiting && owes_witness(branch)
         })
         .expect("waiting still owes a positive history assertion");
     let second = program
@@ -285,7 +285,7 @@ fn temporal_live_waiting_tracks_mixed_history_after_the_sample_expires() {
             &plan,
             &second
                 .iter()
-                .find(|candidate| !candidate.state.proof_view().accepting[eventual_history])
+                .find(|candidate| owes_witness(candidate))
                 .expect("no witness on the second letter")
                 .state,
             visit(2, false),
@@ -296,7 +296,7 @@ fn temporal_live_waiting_tracks_mixed_history_after_the_sample_expires() {
         .unwrap();
     let pending = third
         .iter()
-        .find(|candidate| !candidate.state.proof_view().accepting[eventual_history])
+        .find(|candidate| owes_witness(candidate))
         .expect("the first sample has been evicted while its eventuality is live");
     let witnessed = program
         .advance_live(
@@ -355,7 +355,156 @@ fn temporal_live_virtual_future_consumes_its_false_letter_before_origin() {
         )
         .unwrap()
         .is_empty());
-    assert_eq!(source.keys(), [(0, 75)]);
+    assert!(source.keys().is_empty());
+}
+
+#[doc = "Trace: FR-114-AC-11"]
+#[test]
+fn temporal_live_mixed_cycles_match_the_infinite_suffix_oracle() {
+    use tl_mltl::discrete::{TemporalLiveState, TemporalLiveness};
+    use DiscreteNodeKind::{Atom, Future, Globally, Once};
+
+    let extent = DiscreteExtent::Open { origin: 0 };
+    let open = DiscreteInterval {
+        start: 0,
+        end: None,
+    };
+    let program = property_with_profile(
+        "mltl.infinite-trace/v1",
+        &[
+            Atom { slot: 0 },
+            Future {
+                interval: open,
+                operand: 0,
+            },
+            Once {
+                interval: DiscreteInterval {
+                    start: 1,
+                    end: Some(1),
+                },
+                operand: 1,
+            },
+            Globally {
+                interval: open,
+                operand: 2,
+            },
+        ],
+        &[76],
+        extent,
+    );
+    let plan = program
+        .prepare_liveness(true, BINDING, context(extent, DistanceMode::Position))
+        .unwrap();
+    let limits = TemporalLimits {
+        max_states: 128,
+        max_work: 1024,
+        max_marks: 1024,
+        ..BOUNDS
+    };
+    let cancel = AtomicBool::new(false);
+    let answer = |value| [(76, Ok(AtomAnswer::Cell(AtomCell::Known(value))))];
+    let cases: &[(&[bool], &[bool])] = &[
+        (&[], &[false]),
+        (&[], &[true]),
+        (&[], &[false, true]),
+        (&[true, true], &[false]),
+        (&[false, false], &[true, false]),
+    ];
+    for &(prefix, period) in cases {
+        let letters = [prefix, period].concat();
+        let initial = program
+            .initial_live(
+                &plan,
+                origin(TemporalClosure::Open),
+                &mut Reads::new(&answer(letters[0])),
+                limits,
+                &cancel,
+            )
+            .unwrap();
+        let mut keyed: Vec<(usize, TemporalLiveState)> = initial
+            .into_iter()
+            .map(|branch| (0, branch.state))
+            .collect();
+        let mut edges = Vec::<Vec<usize>>::new();
+        while edges.len() < keyed.len() {
+            assert!(
+                keyed.len() < 128,
+                "the finite product must close for {prefix:?}/{period:?}"
+            );
+            let index = edges.len();
+            let (phase, previous) = &keyed[index];
+            let next = if *phase + 1 < letters.len() {
+                *phase + 1
+            } else {
+                prefix.len()
+            };
+            let visit = TemporalVisit {
+                position: index as u64 + 1,
+                active: false,
+                counted_edge: true,
+                ..origin(TemporalClosure::Open)
+            };
+            let states = program
+                .advance_live(
+                    &plan,
+                    previous,
+                    visit,
+                    &mut Reads::new(&answer(letters[next])),
+                    limits,
+                    &cancel,
+                )
+                .unwrap();
+            let mut outgoing = Vec::new();
+            for branch in states {
+                let pair = (next, branch.state);
+                let target = keyed
+                    .iter()
+                    .position(|state| state == &pair)
+                    .unwrap_or_else(|| {
+                        keyed.push(pair);
+                        keyed.len() - 1
+                    });
+                outgoing.push(target);
+            }
+            edges.push(outgoing);
+        }
+
+        // Independent finite-relation closure. The word satisfies G(Y F p)
+        // exactly when its repeating suffix contains at least one p.
+        let accepted = accepts_repeating_component(&keyed, &edges, &plan);
+        assert_eq!(accepted, period.contains(&true), "{prefix:?}/{period:?}");
+    }
+
+    fn accepts_repeating_component(
+        states: &[(usize, TemporalLiveState)],
+        edges: &[Vec<usize>],
+        plan: &TemporalLiveness,
+    ) -> bool {
+        let mut reaches = vec![vec![false; states.len()]; states.len()];
+        for (source, targets) in edges.iter().enumerate() {
+            for &target in targets {
+                reaches[source][target] = true;
+            }
+        }
+        for via in 0..states.len() {
+            for source in 0..states.len() {
+                for target in 0..states.len() {
+                    let through_via = reaches[source][via] && reaches[via][target];
+                    reaches[source][target] |= through_via;
+                }
+            }
+        }
+        (0..states.len()).any(|source| {
+            reaches[source][source]
+                && (0..plan.acceptance_catalog().len()).all(|mark| {
+                    (0..states.len()).any(|target| {
+                        reaches[source][target]
+                            && reaches[target][source]
+                            && states[target].1.proof_view().accepting[mark]
+                    })
+                })
+        })
+    }
 }
 
 fn context(extent: DiscreteExtent, distance: DistanceMode) -> TemporalBindingContext {
