@@ -128,6 +128,10 @@ impl<'a, E> VisitAtoms<'a, E> {
         }
     }
 
+    pub(super) fn is_pulled(&self) -> bool {
+        matches!(&self.source, Source::Pull { .. })
+    }
+
     pub(super) fn has_loop_admission(&self) -> bool {
         matches!(
             &self.source,

@@ -65,8 +65,9 @@ finite false-extension positions SHALL use TL-owned values.
 The source may supply a typed cell, abort execution with an opaque error, or
 mark a demanded cell as blocked without a Boolean reading. An abort SHALL
 stop immediately. A block SHALL propagate through dependent work without
-choosing a value. Independent alternatives and past samples may still demand
-cells under the existing limits and cancellation. A blocked or aborted visit
+choosing a value. TL SHALL continue independently justified alternatives and
+past samples under the existing limits and cancellation. A TL refusal or
+source abort takes precedence over a deferred blockage. A blocked or aborted visit
 SHALL publish no successor. TL returns the blocked key as a locus and leaves
 semantic diagnostic priority to the embedding. Cells and the source SHALL
 stay scoped to the visit. Dense and pulled cells SHALL use one progression

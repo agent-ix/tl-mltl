@@ -208,6 +208,272 @@ fn temporal_pull_blocks_only_dependent_demands_and_preserves_abort() {
 
 #[doc = "Trace: FR-114-AC-8"]
 #[test]
+fn temporal_pull_keeps_reading_when_the_relevant_past_anchor_is_known() {
+    use DiscreteNodeKind::{And, Atom, Future, Once};
+    let extent = DiscreteExtent::Open { origin: 0 };
+    let one = DiscreteInterval {
+        start: 1,
+        end: Some(1),
+    };
+    let program = property(
+        &[
+            Atom { slot: 0 },
+            Atom { slot: 1 },
+            Once {
+                interval: one,
+                operand: 0,
+            },
+            And { left: 2, right: 1 },
+            Future {
+                interval: one,
+                operand: 3,
+            },
+        ],
+        &[71, 29],
+        extent,
+    );
+    let initial_answers = [(71, Ok(AtomAnswer::Cell(AtomCell::Known(true))))];
+    let mut initial = Reads::new(&initial_answers);
+    let start = program
+        .initial_pull_for_binding_cancellable(
+            program.positive_root(),
+            BINDING,
+            context(extent, DistanceMode::Position),
+            origin(TemporalClosure::Open),
+            &mut initial,
+            BOUNDS,
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+    assert_eq!(initial.keys(), [(0, 71)]);
+
+    let next_answers = [
+        (71, Ok(AtomAnswer::Blocked)),
+        (29, Ok(AtomAnswer::Cell(AtomCell::Known(true)))),
+    ];
+    let mut source = Reads::new(&next_answers);
+    let visit = TemporalVisit {
+        position: 1,
+        active: false,
+        ..origin(TemporalClosure::Open)
+    };
+    assert_eq!(
+        program.advance_pull_for_binding_cancellable(
+            BINDING,
+            &start[0].state,
+            visit,
+            &mut source,
+            BOUNDS,
+            &AtomicBool::new(false),
+        ),
+        Err(TemporalReadError::Blocked {
+            key: AtomCellKey {
+                position: 1,
+                slot: AtomSlotIdentity::new(71),
+            }
+        }),
+    );
+    assert_eq!(source.keys(), [(1, 71), (1, 29)]);
+}
+
+#[doc = "Trace: FR-114-AC-8"]
+#[test]
+fn temporal_pull_keeps_a_decisive_nested_branch_after_its_sibling_blocks() {
+    use DiscreteNodeKind::{And, Atom, Future, Once, Or, True};
+    let extent = DiscreteExtent::Open { origin: 0 };
+    let now = DiscreteInterval {
+        start: 0,
+        end: Some(0),
+    };
+    let program = property(
+        &[
+            Atom { slot: 0 },
+            True,
+            Or { left: 0, right: 1 },
+            Future {
+                interval: now,
+                operand: 2,
+            },
+            Once {
+                interval: now,
+                operand: 3,
+            },
+            Atom { slot: 1 },
+            And { left: 4, right: 5 },
+        ],
+        &[71, 29],
+        extent,
+    );
+    let answers = [
+        (71, Ok(AtomAnswer::Blocked)),
+        (29, Ok(AtomAnswer::Cell(AtomCell::Known(true)))),
+    ];
+    let mut source = Reads::new(&answers);
+    assert_eq!(
+        program.initial_pull_for_binding_cancellable(
+            program.positive_root(),
+            BINDING,
+            context(extent, DistanceMode::Position),
+            origin(TemporalClosure::Open),
+            &mut source,
+            BOUNDS,
+            &AtomicBool::new(false),
+        ),
+        Err(TemporalReadError::Blocked {
+            key: AtomCellKey {
+                position: 0,
+                slot: AtomSlotIdentity::new(71),
+            }
+        }),
+    );
+    assert_eq!(source.keys(), [(0, 71), (0, 29)]);
+}
+
+#[doc = "Trace: FR-114-AC-8"]
+#[test]
+fn temporal_pull_does_not_force_an_expired_past_sample() {
+    use DiscreteNodeKind::{Atom, Future, Once};
+    let extent = DiscreteExtent::Open { origin: 0 };
+    let program = property(
+        &[
+            Atom { slot: 0 },
+            Future {
+                interval: DiscreteInterval {
+                    start: 1,
+                    end: Some(1),
+                },
+                operand: 0,
+            },
+            Once {
+                interval: DiscreteInterval {
+                    start: 0,
+                    end: Some(0),
+                },
+                operand: 1,
+            },
+            Future {
+                interval: DiscreteInterval {
+                    start: 2,
+                    end: Some(2),
+                },
+                operand: 2,
+            },
+        ],
+        &[71],
+        extent,
+    );
+    let mut source = Reads::new(&[]);
+    let start = program
+        .initial_pull_for_binding_cancellable(
+            program.positive_root(),
+            BINDING,
+            context(extent, DistanceMode::Position),
+            origin(TemporalClosure::Open),
+            &mut source,
+            BOUNDS,
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+    let visit = TemporalVisit {
+        position: 1,
+        active: false,
+        ..origin(TemporalClosure::Open)
+    };
+    let advanced = program
+        .advance_pull_for_binding_cancellable(
+            BINDING,
+            &start[0].state,
+            visit,
+            &mut source,
+            BOUNDS,
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+    assert_eq!(
+        advanced,
+        program
+            .advance_for_binding(
+                BINDING,
+                &start[0].state,
+                dense(visit, &[AtomCell::Known(true)]),
+                BOUNDS,
+            )
+            .unwrap(),
+    );
+    assert!(source.seen.is_empty());
+}
+
+#[doc = "Trace: FR-114-AC-8"]
+#[test]
+fn temporal_pull_memoization_ends_at_the_visit_boundary() {
+    let extent = DiscreteExtent::Open { origin: 0 };
+    let program = property(
+        &[
+            DiscreteNodeKind::Atom { slot: 0 },
+            DiscreteNodeKind::Globally {
+                interval: DiscreteInterval {
+                    start: 0,
+                    end: Some(1),
+                },
+                operand: 0,
+            },
+        ],
+        &[47],
+        extent,
+    );
+    let positive = [(47, Ok(AtomAnswer::Cell(AtomCell::Known(true))))];
+    let negative = [(47, Ok(AtomAnswer::Cell(AtomCell::Known(false))))];
+    let mut source = Reads::new(&positive);
+    let cancel = AtomicBool::new(false);
+    let first = program
+        .initial_pull_for_binding_cancellable(
+            program.positive_root(),
+            BINDING,
+            context(extent, DistanceMode::Position),
+            origin(TemporalClosure::Open),
+            &mut source,
+            BOUNDS,
+            &cancel,
+        )
+        .unwrap();
+    source.answers = &negative;
+    let unchanged = program
+        .advance_pull_for_binding_cancellable(
+            BINDING,
+            &first[0].state,
+            TemporalVisit {
+                progressed: false,
+                active: false,
+                ..origin(TemporalClosure::Open)
+            },
+            &mut source,
+            BOUNDS,
+            &cancel,
+        )
+        .unwrap();
+    assert_eq!(unchanged[0].state, first[0].state);
+    assert_eq!(source.keys(), [(0, 47)]);
+    let second = program
+        .advance_pull_for_binding_cancellable(
+            BINDING,
+            &unchanged[0].state,
+            TemporalVisit {
+                position: 1,
+                active: false,
+                counted_edge: true,
+                ..origin(TemporalClosure::Open)
+            },
+            &mut source,
+            BOUNDS,
+            &cancel,
+        )
+        .unwrap();
+    assert!(second.is_empty());
+    assert_eq!(source.keys(), [(0, 47), (1, 47)]);
+}
+
+#[doc = "Trace: FR-114-AC-8"]
+#[test]
 fn temporal_pull_memoizes_raw_cells_across_polarities_and_nested_residuals() {
     use DiscreteNodeKind::{Atom, Future, Not, Once, Or};
     let extent = DiscreteExtent::Open { origin: 0 };
@@ -401,20 +667,18 @@ impl TemporalLoopAdmission for DenseClosing {
 #[test]
 fn temporal_pull_checked_loop_requires_the_exact_source_authority_before_reading() {
     let extent = DiscreteExtent::Open { origin: 0 };
-    let program = property(
-        &[
-            DiscreteNodeKind::Atom { slot: 0 },
-            DiscreteNodeKind::Future {
-                interval: DiscreteInterval {
-                    start: 0,
-                    end: Some(0),
-                },
-                operand: 0,
+    let formula = [
+        DiscreteNodeKind::Atom { slot: 0 },
+        DiscreteNodeKind::Future {
+            interval: DiscreteInterval {
+                start: 0,
+                end: Some(0),
             },
-        ],
-        &[51],
-        extent,
-    );
+            operand: 0,
+        },
+    ];
+    let program = property(&formula, &[51], extent);
+    let foreign = property(&formula, &[52], extent);
     let cells = [AtomCell::Known(false)];
     let initial = program
         .initial_for_binding(
@@ -449,6 +713,26 @@ fn temporal_pull_checked_loop_requires_the_exact_source_authority_before_reading
     assert_eq!(stale.authorizations, 1);
     assert!(stale.atoms.seen.is_empty());
     let mut owner = source(1);
+    let foreign_initial = foreign
+        .initial_for_binding(
+            foreign.positive_root(),
+            BINDING,
+            context(extent, DistanceMode::Counted),
+            dense(origin(TemporalClosure::Open), &cells),
+            BOUNDS,
+        )
+        .unwrap();
+    assert_eq!(
+        program.advance_pull_checked_loop(
+            BINDING,
+            &foreign_initial[0].state,
+            visit,
+            &mut owner,
+            BOUNDS,
+            None,
+        ),
+        Err(TemporalError::PropertyMismatch.into()),
+    );
     assert_eq!(
         program.advance_pull_checked_loop(
             BINDING,
@@ -480,6 +764,10 @@ fn temporal_pull_checked_loop_requires_the_exact_source_authority_before_reading
         .advance_pull_checked_loop(BINDING, target, visit, &mut owner, BOUNDS, None)
         .unwrap();
     assert_eq!(owner.authorizations, 1);
+    assert_eq!(owner.atoms.keys(), [(1, 51)]);
+    assert!(pulled.iter().any(|transition| {
+        transition.loop_target.as_ref() == Some(target) && !transition.marks.is_empty()
+    }));
     assert_eq!(
         pulled,
         program

@@ -1223,8 +1223,8 @@ impl TemporalProgram {
                     distance: sample.distance,
                     total_age: sample.total_age,
                     position: sample.position,
-                    left: sample.left,
-                    right: sample.right,
+                    left: sample.left.ok_or(TemporalError::InvalidProgramRow)?,
+                    right: sample.right.ok_or(TemporalError::InvalidProgramRow)?,
                     shared_future: sample.shared_future,
                     left_future_present: sample.left_future.is_some(),
                     right_future_present: sample.right_future.is_some(),
@@ -2123,7 +2123,7 @@ impl TemporalProgram {
         seed: &ExpansionBranch,
         used_work: &mut u64,
         cancelled: Option<&dyn TemporalCancellation>,
-    ) -> ReadResult<Option<TemporalFutureResidual>, E> {
+    ) -> ReadResult<TemporalFutureResidual, E> {
         let nested_observation = nested_residual_observation(observation);
         let plans = self.past_plans_for_root(root)?;
         let mut pending = Vec::new();
@@ -2176,35 +2176,23 @@ impl TemporalProgram {
         };
         let pending_state = state.try_clone_state()?;
         let blocked = atoms.blocked_reads();
-        let mut blocked_past = Vec::new();
-        blocked_past
-            .try_reserve_exact(seed.blocked_past.len())
-            .map_err(|_| TemporalError::Allocation)?;
-        blocked_past.extend(
-            seed.blocked_past
-                .iter()
-                .copied()
-                .filter(|row| plans.iter().any(|plan| plan.row == *row)),
-        );
         let transitions = self.progress_seeded(
             state,
             nested_observation,
             atoms,
-            &blocked_past,
             limits,
             checked_loop,
             used_work,
             cancelled,
         )?;
-        if atoms.blocked_reads() != blocked {
-            return Ok(None);
-        }
+        let blocked = atoms.blocked_reads() != blocked;
         let mut states = Vec::new();
         states
             .try_reserve_exact(transitions.len())
             .map_err(|_| TemporalError::Allocation)?;
         states.extend(transitions.into_iter().map(|transition| transition.state));
         if states.is_empty()
+            && !blocked
             && nested_observation.closure == TemporalClosure::Open
             && usize::try_from(root)
                 .ok()
@@ -2222,7 +2210,11 @@ impl TemporalProgram {
                 .map_err(|_| TemporalError::Allocation)?;
             states.push(pending_state);
         }
-        Ok(Some(TemporalFutureResidual { root, states }))
+        Ok(TemporalFutureResidual {
+            root,
+            states,
+            blocked,
+        })
     }
 
     fn advance_future_residual<E>(
@@ -2234,7 +2226,7 @@ impl TemporalProgram {
         checked_loop: bool,
         used_work: &mut u64,
         cancelled: Option<&dyn TemporalCancellation>,
-    ) -> ReadResult<bool, E> {
+    ) -> ReadResult<(), E> {
         // The loop target belongs to the enclosing past/property state. An
         // anchored future residual has a different root and must retain an
         // open suffix here; the enclosing transition performs the loop check.
@@ -2248,7 +2240,7 @@ impl TemporalProgram {
                 nested_observation,
                 atoms,
                 limits,
-                None,
+                false,
                 checked_loop,
                 used_work,
                 cancelled,
@@ -2266,7 +2258,8 @@ impl TemporalProgram {
             next.extend(transitions.into_iter().map(|transition| transition.state));
         }
         residual.states = next;
-        Ok(atoms.blocked_reads() == blocked)
+        residual.blocked |= atoms.blocked_reads() != blocked;
+        Ok(())
     }
 
     fn progress<E>(
@@ -2284,7 +2277,7 @@ impl TemporalProgram {
             observation,
             atoms,
             limits,
-            None,
+            false,
             checked_loop,
             &mut used_work,
             cancelled,
@@ -2296,7 +2289,6 @@ impl TemporalProgram {
         state: TemporalState,
         observation: TemporalVisit<'_>,
         atoms: &mut VisitAtoms<'_, E>,
-        blocked_past: &[u64],
         limits: TemporalLimits,
         checked_loop: bool,
         used_work: &mut u64,
@@ -2307,7 +2299,7 @@ impl TemporalProgram {
             observation,
             atoms,
             limits,
-            Some(blocked_past),
+            true,
             checked_loop,
             used_work,
             cancelled,
@@ -2320,12 +2312,11 @@ impl TemporalProgram {
         observation: TemporalVisit<'_>,
         atoms: &mut VisitAtoms<'_, E>,
         limits: TemporalLimits,
-        seeded: Option<&[u64]>,
+        already_seeded: bool,
         checked_loop: bool,
         used_work: &mut u64,
         cancelled: Option<&dyn TemporalCancellation>,
     ) -> ReadResult<Vec<TemporalTransition>, E> {
-        let already_seeded = seeded.is_some();
         check_cancellation(cancelled, *used_work)?;
         let loop_target = match observation.closure {
             TemporalClosure::Loop { target } => {
@@ -2405,7 +2396,6 @@ impl TemporalProgram {
             },
             past_memory: state.past_memory,
             deferred_past: state.deferred_past,
-            blocked_past: try_clone_vec(seeded.unwrap_or_default())?,
             age,
             total_age,
         };
@@ -2430,7 +2420,7 @@ impl TemporalProgram {
                 cancelled,
             )?;
         }
-        stack = settle_deferred_past(stack, &active_plans, limits, &mut work, cancelled)?;
+        stack = settle_deferred_past(stack, &active_plans, atoms, limits, &mut work, cancelled)?;
         while let Some(mut branch) = stack.pop() {
             work = work.checked_add(1).ok_or(TemporalError::CountOverflow)?;
             check_cancellation(cancelled, work)?;
@@ -2438,10 +2428,6 @@ impl TemporalProgram {
                 return Err(TemporalError::WorkLimit.into());
             }
             let Some(task) = branch.work.pop() else {
-                if !branch.blocked_past.is_empty() {
-                    atoms.use_blocked_sample()?;
-                    continue;
-                }
                 let mut marks = branch_marks(&branch, &active_acceptance)?;
                 let next_state = TemporalState {
                     property: self.property,
@@ -2549,7 +2535,7 @@ impl TemporalProgram {
                     synthetic,
                     &mut false_atoms,
                     limits,
-                    None,
+                    false,
                     false,
                     used_work,
                     cancelled,
@@ -2840,10 +2826,6 @@ impl TemporalProgram {
             | TemporalFormulaKind::WeakPrevious { .. }
             | TemporalFormulaKind::Since { .. }
             | TemporalFormulaKind::Triggered { .. } => {
-                if branch.blocked_past.contains(&task.row) {
-                    atoms.use_blocked_sample()?;
-                    return Ok(());
-                }
                 let memory = branch
                     .past_memory
                     .iter()
@@ -2862,6 +2844,7 @@ impl TemporalProgram {
                 ) {
                     TemporalTruth::True => push_branch(stack, branch, limits)?,
                     TemporalTruth::False => {}
+                    TemporalTruth::Blocked => atoms.use_blocked_sample()?,
                     TemporalTruth::Pending => {
                         branch
                             .deferred_past
@@ -2966,8 +2949,6 @@ struct ExpansionBranch {
     resolutions: Vec<TemporalCellResolution>,
     past_memory: Vec<TemporalPastMemory>,
     deferred_past: Vec<TemporalDeferredPast>,
-    /// Samples unavailable only while draining this visit's independent work.
-    blocked_past: Vec<u64>,
     age: u64,
     total_age: u64,
 }
@@ -2989,7 +2970,6 @@ impl ExpansionBranch {
                 memories
             },
             deferred_past: try_clone_vec(&self.deferred_past)?,
-            blocked_past: try_clone_vec(&self.blocked_past)?,
             age: self.age,
             total_age: self.total_age,
         })
@@ -3031,11 +3011,28 @@ struct TemporalPastSample {
     distance: u64,
     total_age: u64,
     position: u64,
-    left: bool,
-    right: bool,
+    // An absent value represents a blocked anchor during the current visit.
+    left: Option<bool>,
+    right: Option<bool>,
     shared_future: bool,
     left_future: Option<TemporalFutureResidual>,
     right_future: Option<TemporalFutureResidual>,
+}
+
+impl TemporalPastSample {
+    fn left_truth(&self) -> TemporalTruth {
+        self.left_future.as_ref().map_or_else(
+            || self.left.map_or(TemporalTruth::Blocked, bool_truth),
+            residual_truth,
+        )
+    }
+
+    fn right_truth(&self) -> TemporalTruth {
+        self.right_future.as_ref().map_or_else(
+            || self.right.map_or(TemporalTruth::Blocked, bool_truth),
+            residual_truth,
+        )
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -3043,6 +3040,7 @@ enum TemporalTruth {
     False,
     True,
     Pending,
+    Blocked,
 }
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
@@ -3050,6 +3048,7 @@ enum TemporalTruth {
 struct TemporalFutureResidual {
     root: u64,
     states: Vec<TemporalState>,
+    blocked: bool,
 }
 
 fn try_clone_future_residual(
@@ -3065,6 +3064,7 @@ fn try_clone_future_residual(
     Ok(TemporalFutureResidual {
         root: source.root,
         states,
+        blocked: source.blocked,
     })
 }
 
@@ -3131,9 +3131,20 @@ fn branch_for_future_residual(
                 TemporalFutureResidual {
                     root: residual.root,
                     states,
+                    blocked: residual.blocked,
                 },
             ));
         }
+    }
+    if branches.is_empty() && residual.blocked {
+        branches.push((
+            branch,
+            TemporalFutureResidual {
+                root: residual.root,
+                states: Vec::new(),
+                blocked: true,
+            },
+        ));
     }
     Ok(branches)
 }
@@ -3185,6 +3196,8 @@ fn constrain_memory_residual(
             constrained.push((branch, memory));
             continue;
         }
+        let start = constrained.len();
+        let blocked = residual.blocked;
         for state in &residual.states {
             if constrained.len()
                 >= usize::try_from(limits.max_states).map_err(|_| TemporalError::CountOverflow)?
@@ -3237,6 +3250,29 @@ fn constrain_memory_residual(
                 .map_err(|_| TemporalError::Allocation)?;
             constrained.push((next_branch, next_memory));
         }
+        if blocked && constrained.len() == start {
+            let mut memory = memory;
+            let sample = &mut memory.samples[sample_index];
+            if left || sample.shared_future {
+                if let Some(residual) = &mut sample.left_future {
+                    residual.states.clear();
+                }
+            }
+            if !left || sample.shared_future {
+                if let Some(residual) = &mut sample.right_future {
+                    residual.states.clear();
+                }
+            }
+            if constrained.len()
+                >= usize::try_from(limits.max_states).map_err(|_| TemporalError::CountOverflow)?
+            {
+                return Err(TemporalError::StateLimit);
+            }
+            constrained
+                .try_reserve(1)
+                .map_err(|_| TemporalError::Allocation)?;
+            constrained.push((branch, memory));
+        }
     }
     Ok(constrained)
 }
@@ -3247,9 +3283,10 @@ struct TemporalPastMemory {
     samples: Vec<TemporalPastSample>,
 }
 
-fn settle_deferred_past(
+fn settle_deferred_past<E>(
     branches: Vec<ExpansionBranch>,
     past_plans: &[TemporalPastPlan],
+    atoms: &mut VisitAtoms<'_, E>,
     limits: TemporalLimits,
     work: &mut u64,
     cancelled: Option<&dyn TemporalCancellation>,
@@ -3267,10 +3304,6 @@ fn settle_deferred_past(
             .map_err(|_| TemporalError::Allocation)?;
         let mut viable = true;
         for deferred in branch.deferred_past.drain(..) {
-            if branch.blocked_past.contains(&deferred.task.row) {
-                retained.push(deferred);
-                continue;
-            }
             let plan = past_plans
                 .iter()
                 .find(|plan| plan.row == deferred.task.row)
@@ -3293,6 +3326,10 @@ fn settle_deferred_past(
                     break;
                 }
                 TemporalTruth::Pending => retained.push(deferred),
+                TemporalTruth::Blocked => {
+                    atoms.use_blocked_sample()?;
+                    retained.push(deferred);
+                }
             }
         }
         if viable {
@@ -3341,36 +3378,7 @@ fn seed_past_memory<E>(
                 .map(try_clone_past_memory)
                 .transpose()?
                 .ok_or(TemporalError::InvalidProgramRow)?;
-            let mut old_sample_blocked = false;
-            for sample in &mut memory.samples {
-                sample.distance = sample
-                    .distance
-                    .checked_add(delta)
-                    .ok_or(TemporalError::CountOverflow)?;
-                if let Some(residual) = &mut sample.left_future {
-                    old_sample_blocked |= !program.advance_future_residual(
-                        residual,
-                        *observation,
-                        atoms,
-                        limits,
-                        checked_loop,
-                        work,
-                        cancelled,
-                    )?;
-                }
-                if let Some(residual) = &mut sample.right_future {
-                    old_sample_blocked |= !program.advance_future_residual(
-                        residual,
-                        *observation,
-                        atoms,
-                        limits,
-                        checked_loop,
-                        work,
-                        cancelled,
-                    )?;
-                }
-            }
-            memory.samples.retain(|sample| {
+            let retain_sample = |sample: &TemporalPastSample| {
                 plan.interval.end.is_none_or(|end| sample.distance <= end)
                     || branch.deferred_past.iter().any(|deferred| {
                         deferred.task.row == plan.row
@@ -3382,7 +3390,39 @@ fn seed_past_memory<E>(
                                 .end
                                 .is_none_or(|end| deferred.anchor_age - sample.total_age <= end)
                     })
-            });
+            };
+            for sample in &mut memory.samples {
+                sample.distance = sample
+                    .distance
+                    .checked_add(delta)
+                    .ok_or(TemporalError::CountOverflow)?;
+                if atoms.is_pulled() && !retain_sample(sample) {
+                    continue;
+                }
+                if let Some(residual) = &mut sample.left_future {
+                    program.advance_future_residual(
+                        residual,
+                        *observation,
+                        atoms,
+                        limits,
+                        checked_loop,
+                        work,
+                        cancelled,
+                    )?;
+                }
+                if let Some(residual) = &mut sample.right_future {
+                    program.advance_future_residual(
+                        residual,
+                        *observation,
+                        atoms,
+                        limits,
+                        checked_loop,
+                        work,
+                        cancelled,
+                    )?;
+                }
+            }
+            memory.samples.retain(retain_sample);
             let mut choices = Vec::new();
             choices
                 .try_reserve_exact(1)
@@ -3391,11 +3431,9 @@ fn seed_past_memory<E>(
             let sample_count = choices
                 .first()
                 .map_or(0, |(_, memory)| memory.samples.len());
-            if !old_sample_blocked {
-                for sample_index in 0..sample_count {
-                    choices = constrain_memory_residual(choices, sample_index, true, limits)?;
-                    choices = constrain_memory_residual(choices, sample_index, false, limits)?;
-                }
+            for sample_index in 0..sample_count {
+                choices = constrain_memory_residual(choices, sample_index, true, limits)?;
+                choices = constrain_memory_residual(choices, sample_index, false, limits)?;
             }
             for (branch, memory) in choices {
                 let left_branches = read_past_operand(
@@ -3434,39 +3472,31 @@ fn seed_past_memory<E>(
                         None => singleton((left_branch, left.without_future()))?,
                     };
                     for (mut branch, right) in right_branches {
-                        let (branch_memory, blocked_past) =
-                            (&mut branch.past_memory, &mut branch.blocked_past);
-                        let branch_memory = branch_memory
+                        let branch_memory = branch
+                            .past_memory
                             .iter_mut()
                             .find(|memory| memory.row == plan.row)
                             .ok_or(TemporalError::InvalidProgramRow)?;
                         *branch_memory = try_clone_past_memory(&memory)?;
-                        if old_sample_blocked || left.is_blocked() || right.is_blocked() {
-                            blocked_past
-                                .try_reserve(1)
-                                .map_err(|_| TemporalError::Allocation)?;
-                            blocked_past.push(plan.row);
-                        } else {
-                            let (left, left_future) = left.try_clone()?.parts()?;
-                            let (right, right_future) = right.parts()?;
-                            branch_memory
-                                .samples
-                                .try_reserve(1)
-                                .map_err(|_| TemporalError::Allocation)?;
-                            branch_memory.samples.insert(
-                                0,
-                                TemporalPastSample {
-                                    distance: 0,
-                                    total_age: branch.total_age,
-                                    position: observation.position,
-                                    left,
-                                    right,
-                                    shared_future: plan.right == Some(plan.left),
-                                    left_future,
-                                    right_future,
-                                },
-                            );
-                        }
+                        let (left, left_future) = left.try_clone()?.parts();
+                        let (right, right_future) = right.parts();
+                        branch_memory
+                            .samples
+                            .try_reserve(1)
+                            .map_err(|_| TemporalError::Allocation)?;
+                        branch_memory.samples.insert(
+                            0,
+                            TemporalPastSample {
+                                distance: 0,
+                                total_age: branch.total_age,
+                                position: observation.position,
+                                left,
+                                right,
+                                shared_future: plan.right == Some(plan.left),
+                                left_future,
+                                right_future,
+                            },
+                        );
                         if branch_memory.samples.len()
                             > usize::try_from(limits.max_past_positions)
                                 .map_err(|_| TemporalError::CountOverflow)?
@@ -3499,10 +3529,6 @@ enum PastReading {
 }
 
 impl PastReading {
-    fn is_blocked(&self) -> bool {
-        matches!(self, Self::Blocked)
-    }
-
     fn try_clone(&self) -> Result<Self, TemporalError> {
         Ok(match self {
             Self::Known(value) => Self::Known(*value),
@@ -3519,11 +3545,11 @@ impl PastReading {
         }
     }
 
-    fn parts(self) -> Result<(bool, Option<TemporalFutureResidual>), TemporalError> {
+    fn parts(self) -> (Option<bool>, Option<TemporalFutureResidual>) {
         match self {
-            Self::Known(value) => Ok((value, None)),
-            Self::Future(residual) => Ok((false, Some(residual))),
-            Self::Blocked => Err(TemporalError::InvalidProgramRow),
+            Self::Known(value) => (Some(value), None),
+            Self::Future(residual) => (Some(false), Some(residual)),
+            Self::Blocked => (None, None),
         }
     }
 }
@@ -3555,14 +3581,10 @@ fn read_past_operand<E>(
             work,
             cancelled,
         )?;
-        if let Some(residual) = residual {
-            Ok(try_map_vec(
-                branch_for_future_residual(branch, residual)?,
-                |(branch, residual)| (branch, PastReading::Future(residual)),
-            )?)
-        } else {
-            Ok(singleton((branch, PastReading::Blocked))?)
-        }
+        Ok(try_map_vec(
+            branch_for_future_residual(branch, residual)?,
+            |(branch, residual)| (branch, PastReading::Future(residual)),
+        )?)
     } else {
         Ok(try_map_vec(
             resolve_formula(program, atoms, branch, row, plans, &visit, limits, 0)?,
@@ -3696,10 +3718,6 @@ fn resolve_formula<E>(
         | TemporalFormulaKind::WeakPrevious { .. }
         | TemporalFormulaKind::Since { .. }
         | TemporalFormulaKind::Triggered { .. } => {
-            if branch.blocked_past.contains(&row_id) {
-                atoms.use_blocked_sample()?;
-                return Ok(singleton((branch, None))?);
-            }
             let plan = plans
                 .iter()
                 .find(|plan| plan.row == row_id)
@@ -3717,6 +3735,10 @@ fn resolve_formula<E>(
             match value {
                 TemporalTruth::True => result.push((branch, Some(true))),
                 TemporalTruth::False => result.push((branch, Some(false))),
+                TemporalTruth::Blocked => {
+                    atoms.use_blocked_sample()?;
+                    result.push((branch, None));
+                }
                 TemporalTruth::Pending => {
                     return Err(TemporalError::PastProgressionUnavailable.into())
                 }
@@ -3746,12 +3768,7 @@ fn evaluate_past(
             distance >= plan.interval.start && plan.interval.end.is_none_or(|end| distance <= end)
         })
     };
-    let right = |sample: &TemporalPastSample| {
-        sample
-            .right_future
-            .as_ref()
-            .map_or_else(|| bool_truth(sample.right), residual_truth)
-    };
+    let right = TemporalPastSample::right_truth;
     let pre_origin_start = anchor_age.checked_add(1);
     let has_pre_origin =
         pre_origin_start.is_some_and(|start| plan.interval.end.is_some_and(|end| end >= start));
@@ -3862,6 +3879,8 @@ fn residual_truth(residual: &TemporalFutureResidual) -> TemporalTruth {
         .any(|state| state.pending.is_empty() && state.deferred_past.is_empty())
     {
         TemporalTruth::True
+    } else if residual.blocked {
+        TemporalTruth::Blocked
     } else if residual.states.is_empty() {
         TemporalTruth::False
     } else {
@@ -3874,6 +3893,7 @@ fn truth_not(value: TemporalTruth) -> TemporalTruth {
         TemporalTruth::False => TemporalTruth::True,
         TemporalTruth::True => TemporalTruth::False,
         TemporalTruth::Pending => TemporalTruth::Pending,
+        TemporalTruth::Blocked => TemporalTruth::Blocked,
     }
 }
 
@@ -3881,6 +3901,7 @@ fn truth_and(left: TemporalTruth, right: TemporalTruth) -> TemporalTruth {
     match (left, right) {
         (TemporalTruth::False, _) | (_, TemporalTruth::False) => TemporalTruth::False,
         (TemporalTruth::True, TemporalTruth::True) => TemporalTruth::True,
+        (TemporalTruth::Blocked, _) | (_, TemporalTruth::Blocked) => TemporalTruth::Blocked,
         _ => TemporalTruth::Pending,
     }
 }
@@ -3889,40 +3910,31 @@ fn truth_or(left: TemporalTruth, right: TemporalTruth) -> TemporalTruth {
     match (left, right) {
         (TemporalTruth::True, _) | (_, TemporalTruth::True) => TemporalTruth::True,
         (TemporalTruth::False, TemporalTruth::False) => TemporalTruth::False,
+        (TemporalTruth::Blocked, _) | (_, TemporalTruth::Blocked) => TemporalTruth::Blocked,
         _ => TemporalTruth::Pending,
     }
 }
 
 fn existential_truth(values: impl IntoIterator<Item = TemporalTruth>) -> TemporalTruth {
-    let mut pending = false;
+    let mut result = TemporalTruth::False;
     for value in values {
-        match value {
-            TemporalTruth::True => return TemporalTruth::True,
-            TemporalTruth::Pending => pending = true,
-            TemporalTruth::False => {}
+        result = truth_or(result, value);
+        if result == TemporalTruth::True {
+            break;
         }
     }
-    if pending {
-        TemporalTruth::Pending
-    } else {
-        TemporalTruth::False
-    }
+    result
 }
 
 fn universal_truth(values: impl IntoIterator<Item = TemporalTruth>) -> TemporalTruth {
-    let mut pending = false;
+    let mut result = TemporalTruth::True;
     for value in values {
-        match value {
-            TemporalTruth::False => return TemporalTruth::False,
-            TemporalTruth::Pending => pending = true,
-            TemporalTruth::True => {}
+        result = truth_and(result, value);
+        if result == TemporalTruth::False {
+            break;
         }
     }
-    if pending {
-        TemporalTruth::Pending
-    } else {
-        TemporalTruth::True
-    }
+    result
 }
 
 fn since_truth(
@@ -3941,7 +3953,7 @@ fn since_truth(
             None
         }
     };
-    let mut pending_candidate = false;
+    let mut result = TemporalTruth::False;
     for (candidate_index, candidate) in memory.samples.iter().enumerate() {
         let Some(candidate_distance) = distance(candidate) else {
             continue;
@@ -3951,10 +3963,7 @@ fn since_truth(
         {
             continue;
         }
-        let candidate_right = candidate
-            .right_future
-            .as_ref()
-            .map_or_else(|| bool_truth(candidate.right), residual_truth);
+        let candidate_right = candidate.right_truth();
         let candidate_right = if negate_right {
             truth_not(candidate_right)
         } else {
@@ -3971,10 +3980,7 @@ fn since_truth(
                 })
             })
             .map(|sample| {
-                let value = sample
-                    .left_future
-                    .as_ref()
-                    .map_or_else(|| bool_truth(sample.left), residual_truth);
+                let value = sample.left_truth();
                 if negate_left {
                     truth_not(value)
                 } else {
@@ -3982,10 +3988,9 @@ fn since_truth(
                 }
             });
         let guard = universal_truth(guards);
-        match (candidate_right, guard) {
-            (TemporalTruth::True, TemporalTruth::True) => return TemporalTruth::True,
-            (TemporalTruth::False, _) | (_, TemporalTruth::False) => {}
-            _ => pending_candidate = true,
+        result = truth_or(result, truth_and(candidate_right, guard));
+        if result == TemporalTruth::True {
+            return result;
         }
     }
     let pre_origin_start = anchor_age.checked_add(1);
@@ -4023,10 +4028,7 @@ fn since_truth(
                         })
                     })
                     .map(|sample| {
-                        let value = sample
-                            .left_future
-                            .as_ref()
-                            .map_or_else(|| bool_truth(sample.left), residual_truth);
+                        let value = sample.left_truth();
                         if negate_left {
                             truth_not(value)
                         } else {
@@ -4034,22 +4036,13 @@ fn since_truth(
                         }
                     }),
             );
-            match (candidate_right, virtual_guard, real_guard) {
-                (TemporalTruth::True, TemporalTruth::True, TemporalTruth::True) => {
-                    return TemporalTruth::True;
-                }
-                (TemporalTruth::False, _, _)
-                | (_, TemporalTruth::False, _)
-                | (_, _, TemporalTruth::False) => {}
-                _ => pending_candidate = true,
-            }
+            result = truth_or(
+                result,
+                truth_and(candidate_right, truth_and(virtual_guard, real_guard)),
+            );
         }
     }
-    if pending_candidate {
-        TemporalTruth::Pending
-    } else {
-        TemporalTruth::False
-    }
+    result
 }
 
 fn push_branch(
